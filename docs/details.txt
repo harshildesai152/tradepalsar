@@ -1,0 +1,742 @@
+➡️ STOCK SELECTION PROCESS PART 1
+
+• Open Dashboard then show sector scope
+• if in that perticular day market is bullish then sector scope showing Top gainers sector & stocks most if bearish then sector scope showing Top looser sector & stocks
+
+➡️ Example - If today Nifty and other indices bullish from 9:15Am
+
+Sector scope showing - Nifty IT +1.8% , Nifty Finance +1.6%, Nifty Media +1.5% , Nifty FMCG +1.4% , Nifty Auto +1.35% etc...
+
+Now I will see highest gainer sector then I will tap on that sector
+Here is Nifty IT is + 1.8% highest now I tap on that after that Nifty IT shows their stocks in proper assending way from bottom to top highest Movers stock at 1st then 2nd highest Movers then 3rd highest Movers etc...
+
+Here Nifty IT showing -
+1. OFSS +3.5% 
+2. INFY +3%
+3. TCS +2.5%
+4. WIPRO +1.5%
+5. HCLTECH +1.2%
+
+Like this format in every sector's stocks will be display 
+🔵 Note - This Data not only for Nifty index but for every FUTURE & OPTION stocks that comes under NIFTY BANK , NIFTYNEXT 50 , NIFTY NEXT 100 etc.. counting all Indices future & option stocks in same sector 
+
+
+➡️ Now example for BEARISH market 
+
+Now Market at 9:15 Am showing bearish strength 
+
+Sector scope showing - Nifty Pharma -1.8% , Nifty Finance -1.6%, Nifty Media -1.5% , Nifty FMCG -1.4% , Nifty Auto -1.35% etc...
+
+Now I will see highest loosers sector then I will tap on that sector
+Here is Nifty PHARMA is - 1.8% highest now I tap on that after that Nifty PHARMA shows their stocks in proper assending way from bottom to top highest loosers stock at 1st then 2nd highest Loosers then 3rd highest loosers etc...
+
+Here Nifty Pharma showing -
+
+1. SUN PHARMA -2%
+2. CIPLA -1.8%
+3. DIVISLAB -1.5%
+4. DRREDDY -1.4%
+5. MANKIND -1.3%
+
+In this format stocks Will be display from every sector that I tap 
+
+Now Main things is this stocks will be in my radar for intraday stock F&O trading
+
+
+• So this type of stock selection will be prefer as per bullish strength or bearish strength of market
+➡️ STOCKS SELECTION PROCESS PART 2
+
+• After doing calculation of sectors scope now this will be most important calculative parameters 
+
+• After understanding importance of Sectors scope stocks at bullish strength or bearish strength now we use this sector for different stretegical mechanism 
+
+• In this mechanism we use Time frame [ 5M, 10M, 15M, 30M, 1H ] & Using LENGTH of HIGH, LOW & CLOSING 
+
+
+• Formula for strength calculation - ( PERTICULAR TIME FRAME STOCK RANGE's CLOSING PRICE - LOW PRICE / HIGH PRICE - LOW PRICE ) × 100
+• Now strength will be showing in Percentage 
+• Now we will consider this percentage as a STRENGTH OF PRICE for 5M, 10M , 15M, 30M, 1H 
+
+➡️ STRENGTH OF PRICE ( SP ) CALCULATION 
+
+Ex. STOCK - MCX
+
+At 9:15 Am MCX open price is 1000
+
+• Now 9:20 Am 1st 5M candle close at 1005 between 9:15am to 9:20am Low is 990 & High is 1010
+
+Strength of Price ( SP ) = [ 1005 - 990 / 1010 - 990 ] × 100 = [ 15 / 20 ] × 100 = 75%
+
+1st 5M ➡️ 75%
+
+• Now for 1st 10M candle open at 9:15 Am and close at 9:25 Am 
+• Between this Time frame High is 1020 & Low is 990  close at 1010
+
+SP = [ 1010 - 990 / 1020 - 990 ] × 100 = [ 20/30 ] × 100 = 67% 
+
+1st 10M ➡️ 67%
+
+
+• Now for 1st 15M 
+• Range 9:15 Am to 9:30 Am 
+• between this range HIGH - 1040 , LOW - 990, CLOSE 1035
+
+SP = [ 1035 - 990 / 1040 - 990 ] × 100 = [ 45 / 100 ] × 100 = 90%
+
+1st 15M ➡️ 90%
+
+• Now for 1st 30M
+• Range 9:15 Am to 9:45 Am
+• between this range HIGH - 1040, LOW - 990 , CLOSE - 1020
+
+SP = [ 1020 - 990 / 1040 - 990 ] × 100 = [ 30/50 ] × 100 = 60%
+
+1st 30M ➡️ 60%
+
+• Now for 1st 1H
+• Range 9:15 Am to 10:15 Am
+• between this range HIGH - 1045, LOW - 990 , CLOSE - 1040
+
+SP = [ 1040 - 990 / 1045 - 990 ] × 100 = [ 50/55 ] × 100 = 91%
+
+1st 1H ➡️ 91%
+
+🔵 Note - If percentage is like 66.67% , 90.4% then round of into next integer if percentage > 0.5% if less than < 0.5% then remain first or two digit as it is 
+
+🔰  for Top gainers sector scope & stocks 
+
+• Market is bullish today so Top gainers sector stocks are aggressive bullish
+• Now I tap on Nifty IT sector & IT sector stocks display like below
+
+1. OFSS +3.5% 
+2. INFY +3%
+3. TCS +2.5%
+4. WIPRO +1.5%
+5. HCLTECH +1.2%
+
+🔰 IMPORTANT 
+
+• FORMAT : -
+( Sector IT )-   5M | 10M | 15M | 30M | 1H
+
+➡️ Rank sector's stocks by 1st 5M SP 
+
+EX.- OFSS SP = 97% , INFY SP = 95% , TCS SP = 92% , WIPRO SP = 89% , HCLTECH SP = 84%
+
+Now Rank will be like this 
+
+1. OFSS
+2. INFY 
+3. TCS
+4. WIPRO
+5. HCLTECH 
+
+🟢 MOST IMPORTANT 
+
+• All stocks Rank by 1st 5M SP then it will remain same until 1H will be close no matter how strong will other Time frame SP like 10M , 15M , 30M 
+• After Rank by 1st 5M SP then we will again give Rank According 1H only 
+
+➡️ Ex. for 1H SP 
+
+• INFY SP = 99% , TCS SP = 91% , WIPRO = 86%, OFSS = 71% , HCLTECH = 66%
+
+• Now Rank will be like this for 1H
+
+1. INFY 
+2. TCS
+3. WIPRO 
+4. OFSS
+5. HCLTECH 
+
+This Rank will be consider as a Final Rank
+
+➡️ 1st 5M SP RANK
+1. OFSS
+2. INFY 
+3. TCS
+4. WIPRO
+5. HCLTECH 
+
+➡️ 1st 10M SP RANK 
+1. OFSS
+2. INFY 
+3. TCS
+4. WIPRO
+5. HCLTECH
+
+➡️ 1st 15M SP RANK 
+1. OFSS
+2. INFY 
+3. TCS
+4. WIPRO
+5. HCLTECH
+
+➡️ 1st 30M SP RANK 
+1. OFSS
+2. INFY 
+3. TCS
+4. WIPRO
+5. HCLTECH
+
+➡️ 1st 1H SP RANK 
+1. INFY 
+2. TCS
+3. WIPRO 
+4. OFSS
+5. HCLTECH 
+
+
+🔰 Now understand with proper example 
+
+•  OFSS
+
+5M SP - 97%
+10M SP - 89%
+15M SP - 84%
+30M SP - 78%
+1H SP - 71%
+
+• INFY
+
+5M SP - 95%
+10M SP - 91%
+15M SP - 86%
+30M SP - 70%
+1H SP - 99%
+
+• TCS 
+
+5M SP - 92%
+10M SP - 82%
+15M SP - 87%
+30M SP -89%
+1H SP - 91%
+
+• WIPRO 
+
+5M SP - 89%
+10M SP - 70%
+15M SP - 65%
+30M SP - 80%
+1H SP - 86%
+
+• HCLTECH 
+
+5M SP - 84%
+10M SP - 95%
+15M SP - 90%
+30M SP - 80%
+1H SP - 66%
+
+
+➡️ For 5M SP collum Ranking 
+
+1. OFSS - 97%
+2. INFY - 95%
+3. TCS - 92%
+4. WIPRO - 89%
+5. HCLTECH - 84%
+
+🟢 when 9:20 Am done then sector stocks Rank by 1st 5M SP it can generate Hawkeye Stocks view 
+• This 5M Ranking is initial Ranking 
+
+
+➡️ For 10M SP collum Ranking 
+
+1. OFSS - 89%
+2. INFY - 91%
+3. TCS - 82%
+4. WIPRO - 70%
+5. HCLTECH - 95%
+
+🟢 When 9:25 Am done then sector stocks Ranking like this not according for 10M SP but according only 5M
+OFSS & INFY looking Strong from 5M SP to 10M SP so this will be my lookout stocks
+
+
+➡️ For 15M SP collum Ranking 
+
+1. OFSS - 84%
+2. INFY - 86% 
+3. TCS - 87%
+4. WIPRO - 65% 
+5. HCLTECH - 90% 
+
+🟢 When 9:30 Am done then sector stocks Ranking like this 
+
+• Now stock selection process start from here 
+OFSS & INFY showing strong strength in 5M , 10M, 15M now I will open this stocks chart and analysing price action of these till 9:45 Am close if strong conviction happen before then I will directly Trade in this stocks otherwise I will wait for more strong conviction 
+
+➡️ For 30M SP collum Ranking 
+
+1. OFSS - 78%
+2. INFY - 70%
+3. TCS - 89%
+4. WIPRO - 80%
+5. HCLTECH - 80%
+
+🟢 When 9:45 Am done then sector stocks Ranking like this 
+
+• Ideal phase of intraday Trading starting from here
+• At 9:45 Am I see something different when I consider OFSS & INFY according 5M 10M 15M SP but I ignored WIPRO because low SP than OFSS & INFY but here WIPRO bounce back from (  70% to 65% SP ) so it can create reversal too 
+• If I can't found any Trade in OFSS & INFY then I will prefer WIPRO from this stage according STRENGTH OF PRICE REVERSAL 
+• Now WIPRO in my watchlist and wait for 1H closing for strong conviction otherwise it happens before 1H close I can also place Trade in this 
+
+
+➡️ For 1H SP collum Ranking 
+
+1. INFY - 99%
+2. TCS - 91%
+3. WIPRO - 86%
+4. OFSS - 71%
+5. HCLTECH - 66%
+
+🟢 When 10:15 Am done then sector stocks Ranking like this 
+• This 1H Ranking is final Ranking after 5M SP Ranking 
+• This Ranking matters most because of high percentage of 1H SP showing it can break 1 Hour Consolidation breakout 
+• Now I use this data for Breakout trade when I tracked data of 5M 10M 15M 30M but still I can't found any good set in morning then this 1H SP stocks can be a game changer 
+• Here is INFY & TCS is showing super strength at 1H SP now I tap on this stocks chart then If I see it traded on crucial level so it will confirm me to take trade here because 1H SP showing more than 90% strength 
+• If 1H SP showing strength like 50% , 60%, 45% so now I do open that Stocks chart and wait for 1 Hour Range breakout if it created good price action 
+
+🔵 Now if I unable to find any set up between 5M 10M 15M 30M 1H Then I will wait for consolidation zone 
+• I will explain Calculation of consolidation zone in next part 3
+
+
+
+🔰 IMPORTANT 🔰
+
+• Above the calculation is for only 1 selected sector 
+• Now one more Data we have to calculate and that is OVERALL SECTOR F&O STOCKS SP RANKING 
+
+➡️ How it works ?
+
+• It will be works as according this IT sector calculation but now it for overall sectors & overall F&O STOCKS Ranking 
+• In this Ranking I will show only Top 10 NIFTY STOCKS & Top 20 NON NIFTY & NON NIFTY LIQUID STOCKS 
+• This Top 30 STOCKS will be showing in same display but when you Tap it NIFTY then it will show only Top 10 NIFTY STOCKS by it SP Ranking , when you Tap it NON NIFTY it will only show Top 10  NON NIFTY STOCKS, When you Tap it NON NIFTY LIQUID it will only show Top 10 NON NIFTY LIQUID STOCKS 
+
+Ex. - In Top 30 STOCKS 
+NIFTY - 7 STOCKS | NON NIFTY - 23 STOCKS |
+
+• Tap on NIFTY  
+- RESULT SHOWING TOP 7 STOCKS because there is only 7 stocks in top 30 if Nifty stocks is more than 10 in top 30 still when you Tap it NIFTY it only show up to 10 stocks according Ranking 
+
+• Tap on NON NIFTY 
+- RESULT SHOWING TOP 10 STOCKS because there is a limit of 10 STOCKS according Ranking 
+- In NON NIFTY STOCKS some of are also NON NIFTY LIQUID STOCKS in this
+
+• When you Tap on NON NIFTY LIQUID then it will show up to top 10 Stocks of it 
+• it is subject to availability of non nifty liquid stocks if it is more than 10 still it will be show up to top 10 Stocks 
+• Assume here is 6 NON NIFTY LIQUID STOCKS in Non Nifty criteria then it shows only 6 stocks by it's Ranking 
+
+🔵 Remember again calculation is still same as according  we calculate for NIFTY IT SECTOR by example 
+- Here also use 5M SP, 10M SP, 15M SP, 30M SP, 1H SP and Ranking also as it is 1st 5M SP then 1H SP nothing else 
+
+🟢 EXAMPLE -
+
+• Today market is showing bullish strength most of the sectors
+are positive 
+• Now I show IT SECTOR so positive now I tap on it and showing IT sector stocks it's looking like this 
+• 1. OFSS +3.5% 
+2. INFY +3%
+3. TCS +2.5%
+4. WIPRO +1.5%
+5. HCLTECH +1.2%
+
+• Now I show 1st 5M SP Ranking it showing like this 
+1. OFSS - 97%
+2. INFY - 95%
+3. TCS - 92%
+4. WIPRO - 89%
+5. HCLTECH - 84%
+
+🟢 At same 5M SP OVERALL SECTOR RANKING look like this 
+
+1. OFSS ( SP 97% )
+2. TATA MOTERS ( SP 95% )
+3. DLF ( SP 94% )
+4. TATA STEEL ( SP 92% )
+5. NESTLEIND ( SP 90% )
+6. CHOLAFIN ( SP 89% )
+7. PNB ( SP 88% )
+.
+.
+.
+.
+.
+Up to Number 30 by 1st 5M SP Ranking 
+
+• Now when you Tap on NIFTY it will show Top 10 stocks from above the list that comes in NIFTY 
+• when you Tap on NON NIFTY it will show you Top 10 stocks from above the list that comes in NON NIFTY ( Non Nifty means those stocks who are not under in NIFTY )
+• when you Tap on NON NIFTY LIQUID it will show you Top 10 NON NIFTY LIQUID STOCKS from above the list that comes in NON NIFTY LIQUID STOCKS 
+
+
+• Now I show 1H SP Ranking for IT sector looking like this 
+1. INFY - 99%
+2. TCS - 91%
+3. WIPRO - 86%
+4. OFSS - 71%
+5. HCLTECH - 66%
+
+
+🟢 At same 1H SP OVERALL SECTOR RANKING look like this 
+
+1. INFY ( SP 99% )
+2. VEDL ( SP 96% )
+3. MARUTI ( SP 95% )
+4. LODHA ( SP 94% )
+5. DABUR ( SP 92% )
+6. TCS ( SP 91% )
+7. CHOLAFIN ( SP 90% )
+.
+.
+.
+.
+.
+Up to Top 30 by 1H SP Ranking 
+
+
+• Now when you Tap on NIFTY it will show Top 10 stocks from above the list that comes in NIFTY 
+• when you Tap on NON NIFTY it will show you Top 10 stocks from above the list that comes in NON NIFTY ( Non Nifty means those stocks who are not under in NIFTY )
+• when you Tap on NON NIFTY LIQUID it will show you Top 10 NON NIFTY LIQUID STOCKS from above the list that comes in NON NIFTY LIQUID STOCKS 
+
+
+
+➡️ Understanding in simple way
+
+• At 9:15 Am I will check Market strength in this example market is bullish so I will check which sector scope is top positive then I will tap on that sectors here is IT sector is bullish 
+
+• At 9:20 Am stock Ranking according 5M SP so high percentage SP stocks will be showing first in sector wise display & Overall sectors Stocks display 
+- Here is I selected IT sector and I can clearly see OFSS is top of the table in 5M SP & also top of the table in overall sectors Stocks display so I will add in watchlist 
+
+
+• At 9:25 Am stocks Ranking according 10M SP but Rank remain unchanged till 1H complete because Ranking only consider for 5M SP & 1H SP 
+- Now I will check OVERALL SECTOR stocks display & selected sector stocks display if I found any kind of Similarity then I will add that stocks in watchlist 
+
+
+• At 9:30 Am stocks showing 15M SP but Rank still as it is from 5M SP 
+- Now I will check which stocks following their strength from 5M SP to 15M SP in sectors wise then also checking Overall sectors Stocks display if those sectors Stocks will leading in this display so it's very powerful confirmation go with those stocks 
+- So now I will add these stocks in watchlist and will open the chart and analysis price action if price action is favourable then I will Trade 
+
+• At 9:45 Am stocks showing 30M SP 
+- If 30M SP also favourable then I will prefer to Trade here because if previous SP make some confusion regarding price action 30M SP can solve easier 
+- Ex. Here IT sector stock WIPRO 10M SP 70% & 15M SP 65% SP dropping continuously but at 9:45 Am 30M SP showing 80% Suddenly spike in SP that means WIPRO showing Reversal price action 
+- It is very good to Trade in this kind of price action to find good trade set up 
+
+• At 10:15 Am stocks showing 1H SP but now it's final SP so stocks Ranking will change according 1H SP 
+- Here INFY stocks Ranking was 2nd Rank in 5M SP but after closing 1H SP it climb to 1st Rank not only sector wise but also OVERALL SECTOR stocks display 
+- Now I will open the chart of INFY and checking price action if INFY showing breakout kind of structure I will definitely Buying it 
+
+
+➡️ So This is Our STOCK selection process from this stretegy 
+
+[ 🔰 HIGHLY IMPORTANT 🔰 ]
+
+🟢 Process of selecting stock from Top positive sectors is valid for only
+Bullish Market but what about market will bearish 
+
+🟢 How we can define bullish stocks calculation and bearish Stocks calculation?
+
+Explanation - IF WE SELECT TOP POSITIVE SECTORS THEN CALCULATION OF ( SP ) WILL REMAIN SAME BUT WHEN WE SELECT BEARISH SECTOR THEN CALCULATION WILL BE NOT DIFFERENT BUT SHOWING SP WILL BE DIFFERENT 
+
+
+🔵 CONDITION 1 - If closing price of stock > opening price of stock then calculation as it is that I explained from starting 
+
+🔵 CONDITION 2 - If closing price of stock < Opening price of stock then calculation will be Not change but SP will be change
+
+Calculation - [ 100 - Calculated SP  ] % = BEARISH SECTOR STOCKS SP 
+
+❌ MOST IMPORTANT ❌ 
+
+➡️ Bullish or Bearish Stocks SP will be apply for where SECTOR is POSITIVE or  SECTOR is NEGATIVE 
+
+🔰 Example -
+
+• Here I selected IT sector because IT SECTOR positive +1.8%
+- Now Every stocks SP will be as it is because for POSITIVE SECTORS STOCKS SP CALCULATION REMAIN SAME
+
+EX - Here IT SECTOR bullish and most of stocks showing positive strength but Among them 1 Stocks is not bullish so if we calculate it's SP then it's CLOSING PRICE < OPENING PRICE so it's calculation will be not according 
+[ 100 - Calculated SP  ]% Because this calculation is only for SELECTING BEARISH SECTOR 
+
+• 1. OFSS +3.5% 
+2. INFY +3%
+3. TCS +2.5%
+4. WIPRO +1.5%
+5. HCLTECH +1.2%
+6. LTIM -0.2% 
+
+• Here Every stocks bullish because of IT sector is positive but LTIM is negative 
+• When we calculate SP of LTIM suppose it's 20%  
+• so it's never consider as a [ 100 - 20 ]% = 80% because of CLOSING PRICE < OPENING PRICE 
+• CLOSING PRICE < OPENING PRICE SP CALCULATION is valid for which kind of SECTORS you select if You select positive sectors then SP will be not change despite some Stocks condition are CLOSING PRICE < OPENING PRICE 
+
+
+• CLOSING PRICE < OPENING PRICE  is only for SELECTING BEARISH SECTOR and Bearish sectors Stocks SP = [ 100 - calculated SP ] %
+
+- Here RANK of IT stocks 5M SP 
+
+1. OFSS - 97%
+2. INFY - 95%
+3. TCS - 92%
+4. WIPRO - 89%
+5. HCLTECH - 84%
+6. LTIM - 20%
+
+❌ IMPORTANT POINTS ❌
+
+➡️ For OVERALL SECTORS STOCKS DISPLAY have 2 option 
+1. Bullish 
+2. Bearish 
+
+➡️ When you select positive sectors then SP of OVERALL SECTORS STOCKS DISPLAY is calculating as it and Rank as it is it will NOT SHOW BEARISH SECTOR STOCKS SP Because we PUT 2 OPTION  BULLISH  & BEARISH so it not create a confusion of  Showing All sectors SP Calculation in OVERALL SECTORS STOCKS DISPLAY 
+
+
+✅ So this is the over stretegy's perspective After complete this document I will add BEARISH Market perspective example in next document so it help to understand bullish or Bearish calculation 
+✅ Above all calculation  we did for IT sector is for how we playing breakout Trade with using our stretegy 
+
+✅ For Bearish sectors Stocks calculation we will make different documents on it
+🔰 Before we jump to the part 3 I have a task for you. Make a another doc file but this time you have to make according bearish market perspective. You have to use example above the file I shared you same copy to copy example but this time you have to make for Bearish sectors Stocks so I can asure that you got my stretegy idea . Now make it properly
+➡️ After calculating SP stretegy for 5M 10M 15M 30M 1H Now it's time for CONSOLIDATION ZONE [ CZ ]
+
+➡️ Before we jump to the CZ we have one more task pending and that is 1H SP breakout filter section 
+
+🔰 After closing 1H SP and Stocks Ranking according 1H then we have to wait for stock breakout 1H zone that stocks will be directly showing in Breakout filter section 
+
+Ex - OFSS 1 hour Range = High of the 1H zone - Low of the 1H zone 
+
+Here 1H zone = 9:15 Am to 10:15 Am HIGH & LOW that creates 1H zone 
+
+Ex - OFSS 9:15 Am opening price = 10520
+10:15 Am closings price = 10570
+Between this Time frame HIGH = 10630 & LOW = 10410
+
+• According SP = [ 10570 - 10410 / 10630 - 10410 ] × 100 = [ 160/220 ] × 100 = 73%
+
+1H SP = 73% 
+
+• Now this 1H SP Ranking according what percentage above from OFSS 
+• But after Ranking all sectors stocks at 1H SP we have to wait for Breakout of this 1H SP's HIGH after breaking HIGH then this stocks will be display on BREAKOUT FILTER SECTION 
+
+• Here OFSS High is 10630 now any 1 Minute candle will close above 10630 then breakout of 1H SP will be count and showing in display of BREAKOUT FILTER SECTION 
+
+➡️ Condition for breakout - ANY 1 MINUTE CANDLE CLOSING > 1H ZONE HIGH AFTER 10:15 AM 
+• IF this condition will be fulfill stocks display on BREAKOUT FILTER SECTION 
+
+
+Ex - OFSS High = 10630 at 10:15 Am 
+At 10:22 Am 1 MINUTE CANDLE CLOSED at 10640 means closed above 10630 now OFSS will be display on BREAKOUT FILTER SECTION 
+
+
+🔵 Condition -
+
+• STOCKS will be display according timing if any stocks breakout first then it will be Rank 1st with timing & 1H SP then 2nd Rank will be according it's timing..... This cycle will be running upto 11 AM 
+• when 11 AM done then this cycle will be stop 
+
+Ex-
+
+• OFSS 1H SP= 73% & 1M BREAKOUT at 10:22 Am
+• INFY 1H SP = 99% & 1M BREAKOUT at 10:17 Am
+• MCX 1H SP= 89% & 1M BREAKOUT at 10:19 Am 
+• TRENT 1H SP= 70% & 1M BREAKOUT at 10:34 Am 
+• VEDL 1H SP = 81% & 1M BREAKOUT at 10:25 Am 
+
+
+🔸 BREAKOUT FILTER SECTION 🔸
+
+1. INFY ( 99% ) & T 10:17 AM
+2. MCX ( 89% ) & T 10:19 AM 
+3. OFSS ( 73% ) & T 10:22 AM 
+4. VEDL ( 81% ) & T 10:25 AM 
+5. TRENT ( 70% ) & T 10:34 AM
+➡️ STOCK SELECTION PROCESS PART 3
+
+
+• Process of Finding CONSOLIDATION ZONE [ CZ ]  start at 11:15 Am 
+• Range of consolidation zone base on 1 Hour candle 
+• 9:15 Am to 10:15 Am= 1st 1 Hour Range = 1st 1H CANDLE 
+• 10:15 Am to 11:15 Am= 2nd 1 Hour Range = 2nd 1H CANDLE 
+• 11:15 Am to 12:15 Am= 3rd 1 Hour Range = 3rd 1H CANDLE 
+• 12:15 Am to 1:15 Pm = 4th 1 Hour Range = 4th 1H CANDLE 
+• 1:15 Pm to 2:15 Pm = 5th 1 Hour Range = 5th 1H CANDLE 
+• 2:15 Pm to 3:15 Pm = 6th 1 Hour Range = 6th 1H CANDLE 
+
+➡️ CZ RANGE FORMULA = [ HIGH of CZ- LOW of CZ /HIGH of CZ ] × 100
+
+EX - GJPROP CZ HIGH = 1853 | LOW = 1832 | 
+
+• CZ RANGE = [ 1853 - 1832 / 1853 ] × 100 = [ 21 / 1853 ] × 100 = 1.13% 
+
+
+❌ IMPORTANT ❌
+
+•  calculation of CZ start at 11:15 Am 
+
+🔸 Condition 
+
+➡️ THE HIGH  OF 2nd 1 HOUR CANDLE < 1st 1 HOUR CANDLE & THE LOW of 2nd 1 Hour CANDLE > THE LOW OF 1st 1 HOUR CANDLE 
+
+Ex. STOCK = GJPROP
+ 1st 1H CANDLE HIGH = 1853 | LOW = 1832 
+2nd 1H CANDLE HIGH = 1850 | LOW = 1836
+
+• Whenever this condition fulfill at 11:15Am then  CONSOLIDATION ZONE will form
+
+❌ What do after CZ form ?
+
+➡️ When 1st CZ of stock form at 11:15 Am will be showing FORMATION SIGNAL 🔵
+
+➡️ Now if any 1 Minute candle close above 1st 1H CANDLE HIGH then BREAKOUT of CZ ✅ & will be showing SIGNAL 🟢
+
+➡️ Here GJPROP's 1st CZ is formed at 11:15 Am so CZ formation signal showing 🔵 then 11:42 Am 1M candle close above 1st candle High means BREAKOUT OF CZ ✅ & SIGNAL SHOWING 🟢 
+
+
+❌ FORMATION OF CZ & EXECUTION OF CZ WILL BE DISPLAY ON SELECTED OVERALL CZ  SECTION 
+❌ ALSO SAME STOCKS WILL BE DISPLAY ON SECTOR WISE CZ TOO & OVERALL SECTORS CZ  WISE TOO 
+
+➡️ Here GJPROP is from CHEMICAL SECTOR so it will be display on CHEMICAL SECTOR & OVERALL SECTOR wise too
+
+🔰 Now it's time for 2nd CZ formation 
+
+• If 1st CZ breakout done then it call CZ1
+
+• Now if 1st CZ forms & Breakout not done then?
+- Then we will move to next 3rd 1H CANDLE criteria 
+
+➡️ At 12:15 Am  If 3rd 1H CANDLE HIGH < 1st 1H CANDLE HIGH &  3rd 1H CANDLE LOW > 1st 1H CANDLE Then CZ1 FORMATION CONTINUE 
+
+➡️ Now signal of CZ FORMATION WILL BE SHOWING 🔵 & If breakout done after 12:15 PM then CZ breakout signal showing 🟢
+
+• Now again
+
+❌ FORMATION OF CZ & EXECUTION OF CZ WILL BE DISPLAY ON SELECTED OVERALL CZ  SECTION 
+❌ ALSO SAME STOCKS WILL BE DISPLAY ON SECTOR WISE CZ TOO & OVERALL SECTORS CZ  WISE TOO 
+
+
+➡️ This process continuously running untill Formed CZ breakout will be not done 
+
+
+🔰 CASE -  1
+
+1. TATACONSUMER 
+
+• 1st 1H CANDLE HIGH 1109 & LOW 1100
+• 2nd 1H CANDLE HIGH 1107 & LOW 1101
+
+• CZ1 ✅ SIGNAL 🔵 
+• Breakout at 11:44 Am  1M candle 
+• BREAKOUT ✅ SIGNAL 🟢
+
+🔸 CZ BREAKOUT PANEL 
+
+1. TATACONSUMER 🔵 & 🟢 T 11:44 Am 
+.
+.
+.
+Nth . Selected CZ stocks 
+
+➡️ If breakout will not execute then Calculation of CZ shift to the next HOUR CANDLE untill 2:15 PM
+
+🔰 CASE -  2
+
+1. TATACONSUMER 
+
+• 1st 1H CANDLE HIGH 1109 & LOW 1100
+• 2nd 1H CANDLE HIGH 1107 & LOW 1101
+• 3rd 1H CANDLE HIGH 1106 & LOW 1102
+
+• CZ1 CONTINUE ✅ SIGNAL 🔵
+• BREAKOUT at 12:30 PM 1M candle 
+• BREAKOUT ✅ SIGNAL 🟢
+
+🔸 CZ BREAKOUT PANEL 
+
+1. TATACONSUMER 🔵 & 🟢 T 12:30 Pm 
+.
+.
+.
+Nth . Selected CZ stocks 
+
+🔰 THIS PROCESS RUNNING CONTINUOUSLY TILL ANY BREAKOUT FORM 🔰
+
+
+🔰 CASE - 3 
+
+• what If after forming 1st CZ & Breakout successfully done then again CZ found 
+
+• In this case we will consider Previous CZ breakout candle as a BASE CANDLE 
+
+Ex - If CZ1 formed at 11:15 AM & breakout happend at 11:30 Am then this 3rd 1H CANDLE HIGH & LOW WILL BE SET NEW CRITERIA FOR NEXT CZ & THIS NEXT CZ WILL BE DERIVE AS A CZ2 
+
+- CZ2 STOCKS DISPLAY same as per CZ1 
+- FORMATION TO BREAKOUT SIGNAL WIL BE SAME AS PER CZ1
+
+
+Ex.- TATACONSUMER 
+• 1st 1H CANDLE HIGH 1109 & LOW 1100
+• 2nd 1H CANDLE HIGH 1107 & LOW 1101
+• BREAKOUT at 11:44 Am means 3rd 1H CANDLE
+• Now If 3rd 1H CANDLE HIGH= 1125 & LOW = 1108
+• Now wait for next 1H CANDLE closing and that is 4th 1H CANDLE 
+• If 4th 1H CANDLE HIGH < 3rd candle 1H CANDLE HIGH & LOW of 4th 1H CANDLE > 3rd 1H CANDLE LOW
+
+• Ex - Here TATACONSUMER 
+• 3rd 1H CANDLE HIGH= 1125 & LOW = 1108 
+• 4th 1H CANDLE HIGH= 1123 & LOW = 1112
+RESULT ➡️ CZ2 FORM ✅ SIGNAL 🔵
+- IF breakout will happen after 1:15 PM suppose it's 1:19 PM for 5th 1H CANDLE Then SIGNAL 🟢 
+- IF 5th 1H CANDLE also follow CZ Criteria then CZ2 Again continue 
+
+🔸 CZ2 BREAKOUT PANEL 
+
+1. TATACONSUMER 🔵 & 🟢 T 1:19 Pm 
+.
+.
+.
+Nth . Selected CZ stocks 
+
+
+🔰 CASE 4
+
+• Now think what If Stocks directly break 2nd 1H CANDLE HIGH after closing it 11:15 PM
+• In this scenario nothing follow CZ Criteria so what should we do?
+
+• For this Time those 1H CANDLE didn't follow CZ Criteria then Make a BASE CANDLE of it try to find CZ Criteria condition 
+
+❌ NOTE -
+• CZ FORMATION CALCULATION START AT 11:15 PM ONLY NOT BEFORE IT
+
+Ex - TATACONSUMER 
+
+• 2nd 1H CANDLE HIGH 1107 & LOW 1101
+• 3rd 1H CANDLE HIGH 1111 & LOW 1105 
+
+- So in this case CZ Criteria not following 
+
+• Now wait for 4th 1H CANDLE closing at 1:15 PM 
+• If 1:15 PM condition fulfill CZ Criteria then it will be 1st CZ 
+
+Ex - TATACONSUMER 
+
+• 4th 1H CANDLE HIGH = 1110 & LOW = 1107
+
+RESULT ➡️ Condition applied & CZ FORM ✅ SIGNAL 🔵
+• If breakout done after 1:15 PM suppose here is 1:31 PM then signal 🟢 if not then Again CZ Criteria continue
+
+🔸 CZ BREAKOUT PANEL 
+
+1. TATACONSUMER 🔵 & 🟢 T 1:31 Pm 
+.
+.
+.
+Nth . Selected CZ stocks 
+
+
+🔰 IN SHORT SUMMARY 🔰
+
+🔸At 11:15 PM IF there is any CZ FORM Then IT will display in SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY with signal 🔵 & If breakout done ✅ then display on SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY with signal 🟢 and Call it CZ1
+
+🔸At 11:15 PM IF CZ FORM But breakout not done then follow CZ Criteria fulfill cycle again if another 1H CANDLE follow CZ Criteria then call it CZ1 FORMATION with signal 🔵 then display SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY & If breakout of this CZ1 done ✅ then display on SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY with signal 🟢
+
+🔸At 11:15 PM IF no CZ FORM Then follow NEXT 1H CANDLE till it follow CZ Criteria if any 1H CANDLE after 11:15 PM follow CZ Criteria then CZ FORM Then SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY with signal 🔵 & If breakout done ✅ then display on SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY with signal 🟢
+
+🔸At 11:15 PM IF CZ FORM and breakout also done ✅ then there is also chance of forming another CZ after next 1H CANDLE closing if any CZ will be form after CZ1 then it will derive as CZ2 then it will display on SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY with signal 🔵 & if breakout done ✅ then display on SECTOR WISE & OVERALL SECTORS STOCKS DISPLAY with signal 🟢 
+• in this case after CZ1 ,CZ2, CZ3, CZ4, CZ5 also forming
+🔸 I sent you all CZ calculation for only now you make same document for BEARISH PERSPECTIVE I applied logic for BULLISH PERSPECTIVE now I want to asure that can you justify my CZ calculation with BEARISH PERSPECTIVE

@@ -1,0 +1,12 @@
+{
+  "OFSS":    {"name": "Oracle Financial Services", "sector": "IT", "is_nifty": false, "is_liquid": true},
+  "INFY":    {"name": "Infosys", "sector": "IT", "is_nifty": true, "is_liquid": false},
+  "TCS":     {"name": "Tata Consultancy Services", "sector": "IT", "is_nifty": true, "is_liquid": false},
+  "WIPRO":   {"name": "Wipro", "sector": "IT", "is_nifty": true, "is_liquid": false},
+  "HCLTECH": {"name": "HCL Technologies", "sector": "IT", "is_nifty": true, "is_liquid": false},
+  "SUNPHARMA": {"name": "Sun Pharma", "sector": "PHARMA", "is_nifty": true, "is_liquid": false},
+  "CIPLA":   {"name": "Cipla", "sector": "PHARMA", "is_nifty": true, "is_liquid": false},
+  "DIVISLAB":{"name": "Divi's Labs", "sector": "PHARMA", "is_nifty": true, "is_liquid": false},
+  "DRREDDY": {"name": "Dr Reddy's", "sector": "PHARMA", "is_nifty": true, "is_liquid": false},
+  "TATACONSUMER": {"name": "Tata Consumer", "sector": "FMCG", "is_nifty": true, "is_liquid": false}
+}

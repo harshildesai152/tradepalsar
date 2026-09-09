@@ -1,0 +1,41 @@
+[project]
+name = "doge-trading-dashboard"
+version = "0.1.0"
+description = "Backend for the DOGE intraday F&O Trading Dashboard (Sector Scope, SP Engine, 1H Breakout Filter, Consolidation Zone)."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "sqlalchemy>=2.0.40",
+    "asyncpg>=0.29",
+    "aiosqlite>=0.20",
+    "apscheduler>=3.10",
+    "httpx>=0.27",
+    "websockets>=12.0",
+    "pyjwt>=2.8",
+    "bcrypt>=4.1",
+    "email-validator>=2.1",
+    "smartapi-python>=1.4",
+    "pyotp>=2.9",
+    "logzero>=1.7",
+    "websocket-client>=1.7",
+    "python-dotenv>=1.0",
+    "pytz>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.4",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

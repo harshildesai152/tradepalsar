@@ -1,0 +1,514 @@
+"""APScheduler wiring -- fires the engine at the documented IST moments.
+
+Schedule (all IST, weekdays):
+  09:20  -> SP 5M rank SET (initial, locked)
+  09:25  -> SP 10M (observe; rank unchanged)
+  09:30  -> SP 15M (observe)
+  09:45  -> SP 30M (observe)
+  10:15  -> SP 1H FINAL rank
+  10:15-15:59 (every minute) -> Breakout Filter scan
+  11:15-15:15 (every 5 min)  -> Consolidation Zone scan
+  10:08-15:08 (hourly, :08)  -> pre-sweep: books+DB broker-exact before :15 calcs
+  09:25-15:30 (every 2 min)  -> high/low differ-detector: targeted repairs
+  15:35  -> post-close reconcile: overwrite today's candles from getCandleData
+  16:00  -> EOD: OI baseline snapshot + candle TTL cleanup
+
+Sector Scope is refreshed every 30s during the session (it drives direction
+and the SP bullish/bearish inversion).
+"""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+
+import asyncio
+
+from app.core.timeframes import CZ_START, IST
+from app.engine.orchestrator import Orchestrator
+
+logger = logging.getLogger(__name__)
+
+
+def build_scheduler(
+    orch: Orchestrator,
+    on_update: Callable[[str], None] | None = None,
+    on_persist: Callable[[str], "object"] | None = None,
+    loop: "asyncio.AbstractEventLoop | None" = None,
+    source: "object | None" = None,
+) -> AsyncIOScheduler:
+    """Create (but do not start) the scheduler bound to an orchestrator.
+
+    `on_update(event)`  -- sync hook for WebSocket broadcast after each job.
+    `on_persist(event)` -- async coroutine-returning hook for DB write-behind.
+    `loop` -- the MAIN event loop; jobs run in a worker thread with no loop, so
+              coroutines must be marshalled back onto it via call_soon_threadsafe
+              (asyncio.get_running_loop() inside a job raises "no running loop").
+    `source` -- the live data source (AngelOneDataSource); enables the 15:35
+              post-close candle reconcile. None/replay -> job is a no-op.
+    """
+    scheduler = AsyncIOScheduler(timezone=IST)
+
+    def job(name: str, fn: Callable[[], None]):
+        def wrapped():
+            try:
+                fn()
+                logger.info("scheduler: ran %s", name)
+                if on_update:
+                    on_update(name)
+                if on_persist and loop is not None:
+                    coro = on_persist(name)
+                    if coro is not None:
+                        loop.call_soon_threadsafe(lambda: loop.create_task(coro))
+            except Exception:
+                logger.exception("scheduler job %s failed", name)
+        return wrapped
+
+    def cron(**kw) -> CronTrigger:
+        return CronTrigger(day_of_week="mon-fri", timezone=IST, **kw)
+
+    # Sector Scope: keep direction fresh through the session.
+    scheduler.add_job(
+        job("sector_scope", orch.run_sector_scope),
+        CronTrigger(day_of_week="mon-fri", hour="9-15", second="*/30", timezone=IST),
+        id="sector_scope",
+    )
+
+    # SP snapshots.
+    scheduler.add_job(job("sp_5m", lambda: orch.run_sp(finalized=False)),
+                      cron(hour=9, minute=20), id="sp_5m")
+    scheduler.add_job(job("sp_10m", lambda: orch.run_sp(finalized=False)),
+                      cron(hour=9, minute=25), id="sp_10m")
+    scheduler.add_job(job("sp_15m", lambda: orch.run_sp(finalized=False)),
+                      cron(hour=9, minute=30), id="sp_15m")
+    scheduler.add_job(job("sp_30m", lambda: orch.run_sp(finalized=False)),
+                      cron(hour=9, minute=45), id="sp_30m")
+    scheduler.add_job(job("sp_1h_final", lambda: orch.run_sp(finalized=True)),
+                      cron(hour=10, minute=15), id="sp_1h_final")
+
+    # SP reconcile: 1 minute after each snapshot, re-fetch getCandleData up to the
+    # snapshot close, inject broker-exact candles, re-run SP, and overwrite
+    # sp_ranking. The fetch is incremental (hwm → snapshot close): earlier minutes
+    # were already made exact by the prior reconcile, so each pull re-downloads
+    # only the new slice, never the whole 09:15→close window again.
+    #
+    # Why: WS tick aggregation can produce different H/L/close at minute
+    # boundaries vs Angel's official OHLC. The pre-sweep at 10:08 fixes the 1H
+    # books, but snapshots at 9:20-9:45 have no repair before they run. Each
+    # reconcile takes ~90s (210 symbols × 0.45s pace) and serialises behind
+    # sweep_lock so it never conflicts with the hl-detector or pre-sweep.
+    async def _sp_reconcile(sp_end_h: int, sp_end_m: int, finalized: bool) -> None:
+        if source is None or not hasattr(source, "fetch_historical_candles"):
+            return
+        now = _now_in_session()
+        if now is None:
+            return
+        to  = now.replace(hour=sp_end_h, minute=sp_end_m, second=0, microsecond=0)
+        frm = _incr_from(now, to)
+        # Snapshot finalization state BEFORE the slow fetch so we can detect
+        # if sp_1h_final fired while we were waiting (rare but possible under
+        # heavy rate-limit backoffs). Writing FINAL phase with incomplete books
+        # would corrupt the FINAL SP rank; bail instead.
+        finalized_before = orch.state.sp_finalized
+
+        collected: list = []
+        async with sweep_lock:
+            if frm is not None:  # None -> books already exact through the close
+                try:
+                    await source.fetch_historical_candles(
+                        frm, to, on_candles=_repair_sink(collected), pace=0.45)
+                    await _save_chunked(collected)
+                    _advance_hwm(now, to)
+                except Exception:
+                    logger.exception("sp_reconcile failed (%s-%02d:%02d)",
+                                     frm.strftime("%H:%M"), sp_end_h, sp_end_m)
+                    return
+
+        if orch.state.sp_finalized != finalized_before:
+            logger.warning(
+                "sp_reconcile: finalization changed during fetch — skipping re-run "
+                "to avoid overwriting FINAL SP (09:15-%02d:%02d)", sp_end_h, sp_end_m)
+            return
+
+        orch.run_sp(finalized=finalized)
+        logger.info("sp_reconcile: re-ran SP from broker candles (09:15-%02d:%02d)", sp_end_h, sp_end_m)
+        if on_update:
+            on_update("sp_reconcile")
+        from app.db.persistence import repersist_sp
+        await repersist_sp(orch)
+
+    # Fire 1 minute after each SP snapshot so the WS-based value is stored
+    # first; the reconcile then overwrites it with broker-exact data.
+    # AsyncIOScheduler accepts async coroutines directly (same as _pre_sweep).
+    async def _sp_5m_reconcile():  await _sp_reconcile(9,  20, False)
+    async def _sp_10m_reconcile(): await _sp_reconcile(9,  25, False)
+    async def _sp_15m_reconcile(): await _sp_reconcile(9,  30, False)
+    async def _sp_30m_reconcile(): await _sp_reconcile(9,  45, False)
+    async def _sp_1h_reconcile():  await _sp_reconcile(10, 15, True)
+
+    scheduler.add_job(_sp_5m_reconcile,  cron(hour=9,  minute=21), id="sp_5m_reconcile",  misfire_grace_time=120)
+    scheduler.add_job(_sp_10m_reconcile, cron(hour=9,  minute=26), id="sp_10m_reconcile", misfire_grace_time=120)
+    scheduler.add_job(_sp_15m_reconcile, cron(hour=9,  minute=31), id="sp_15m_reconcile", misfire_grace_time=120)
+    scheduler.add_job(_sp_30m_reconcile, cron(hour=9,  minute=46), id="sp_30m_reconcile", misfire_grace_time=120)
+    # 1H FINAL: pre-sweep at 10:08 covers 9:15-10:08; this reconcile closes
+    # the remaining 10:08-10:15 gap that the pre-sweep can't reach in time.
+    scheduler.add_job(_sp_1h_reconcile,  cron(hour=10, minute=16), id="sp_1h_reconcile",  misfire_grace_time=120)
+
+    # Breakout Filter: scan every minute from 10:15 to session close. A break
+    # can print any time after the 1H zone forms, so the scan must keep running
+    # all day, not stop at 11:00.
+    scheduler.add_job(
+        job("breakout_filter", orch.run_breakout_filter),
+        CronTrigger(day_of_week="mon-fri", hour=10, minute="15-59", timezone=IST),
+        id="breakout_10",
+    )
+    scheduler.add_job(
+        job("breakout_filter", orch.run_breakout_filter),
+        CronTrigger(day_of_week="mon-fri", hour="11-15", minute="*", timezone=IST),
+        id="breakout_rest",
+    )
+
+    # Consolidation Zone: scan every minute from 11:15 to session close.
+    # ponytail: was */5 — breakouts were silently delayed up to 5 min for every stock.
+    scheduler.add_job(
+        job("cz", orch.run_cz),
+        CronTrigger(day_of_week="mon-fri", hour="11-15", minute="*", timezone=IST),
+        id="cz",
+    )
+
+    # --- live accuracy layers (pre-sweep + high/low differ-detector) ----------
+    # Both repair the IN-MEMORY books (what SP/CZ actually read) via
+    # ingest_minute -- add_minute replaces same-start candles -- AND upsert the
+    # DB with overwrite=True on (symbol, start), so rows are updated in place,
+    # never duplicated.
+
+    sweep_lock = asyncio.Lock()      # detector defers to a running sweep
+    hl_suspects: set[str] = set()    # debounce state across detector runs
+    hl_running = False               # re-entrancy guard for the hl-detector
+
+    # Shared reconcile high-water mark: the instant through which the in-memory
+    # books + DB are already broker-exact (filled by a getCandleData sweep, not
+    # tick-sampled). The universe reconcile jobs -- the SP reconciles, the hourly
+    # pre-sweep, and the post-close pass -- re-fetch only (hwm -> their target]
+    # instead of the whole day from 09:15 every time: candles before the hwm were
+    # already made exact by an earlier job, and getCandleData never revises a
+    # settled minute, so re-downloading them is pure bandwidth waste. Reset to the
+    # 09:15 open each new IST day; advanced ONLY after a successful fetch+save, so
+    # a failed sweep self-heals (the next job re-fetches the wider gap).
+    # NB: this narrows the PAYLOAD per getCandleData call (fewer minutes), not the
+    # call COUNT (still one per symbol) -- exactly the bandwidth lever, and it
+    # leaves the rate-limit budget and sweep wall-time unchanged.
+    reconcile_hwm: dict = {"date": None, "to": None}
+
+    def _incr_from(now, target_to):
+        """Start instant for an incremental universe fetch that must leave the
+        books broker-exact through target_to. Returns None when they already are
+        (caller skips the fetch entirely)."""
+        day_open = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        if reconcile_hwm["date"] != now.date() or reconcile_hwm["to"] is None:
+            return day_open  # new IST day, or never swept -> from the open
+        if reconcile_hwm["to"] >= target_to:
+            return None      # already broker-exact through the target
+        return reconcile_hwm["to"]
+
+    def _advance_hwm(now, target_to):
+        cur = reconcile_hwm["to"] if reconcile_hwm["date"] == now.date() else None
+        reconcile_hwm["date"] = now.date()
+        reconcile_hwm["to"] = max(target_to, cur) if cur else target_to
+
+    def _now_in_session() -> "object | None":
+        from datetime import datetime as _dt
+        now = _dt.now(IST)
+        from app.core.timeframes import MARKET_CLOSE, MARKET_OPEN
+        if now.weekday() >= 5 or not (MARKET_OPEN <= now.time() <= MARKET_CLOSE):
+            return None
+        return now
+
+    def _repair_sink(collected: list):
+        """Sink for fetch_historical_candles: fix books now, collect for a
+        batched persist. Collect (not one save per symbol) because a 210-symbol
+        sweep firing 210 concurrent save_candles_bulk calls each grabbed a pooled
+        connection and overran the DB pool (5 + 10 overflow) -- the in-memory
+        books got repaired but the DB writes partially timed out."""
+        def _sink(candles):
+            for c in candles:
+                orch.ingest_minute(c, source="reconcile")
+            collected.extend(candles)
+        return _sink
+
+    async def _save_chunked(candles: list) -> None:
+        """Persist reconcile candles a chunk at a time -- one connection in
+        flight, not one per symbol -- so a full-universe sweep can't exhaust the
+        pool. save_candles_bulk upserts any mix of symbols in a single statement."""
+        from app.db.repository import save_candles_bulk
+        for i in range(0, len(candles), 5000):
+            await save_candles_bulk(candles[i:i + 5000], overwrite=True)
+
+    # Hourly pre-sweep (:08): re-fetch the un-reconciled tail (hwm->now) for the
+    # whole universe so the :15 hour-close consumers (SP 1H final, breakout zone,
+    # CZ bases) compute on broker-exact candles AT their scheduled time. Only the
+    # just-closed hour is pulled -- earlier hours were made exact by prior sweeps
+    # and are unchanged -- so a 15:08 sweep fetches ~1h of candles, not ~6h.
+    # Started at :08 so the paced sweep (plus 429 backoffs) finishes well before
+    # :15. The final few minutes of the hour stay WS-built (they haven't closed
+    # yet) -- the detector below heals those within ~4 minutes.
+    async def _pre_sweep():
+        if source is None or not hasattr(source, "fetch_historical_candles"):
+            return
+        now = _now_in_session()
+        if now is None:
+            return
+        frm = _incr_from(now, now)
+        swept = False
+        async with sweep_lock:
+            collected: list = []
+            if frm is None:
+                swept = True  # books already broker-exact through now
+            else:
+                try:
+                    total = await source.fetch_historical_candles(
+                        frm, now, on_candles=_repair_sink(collected), pace=0.45)
+                    await _save_chunked(collected)
+                    _advance_hwm(now, now)
+                    logger.info("pre-sweep: %d candles reconciled into books+DB "
+                                "(from %s)", total, frm.strftime("%H:%M"))
+                    swept = True
+                except Exception:
+                    logger.exception("pre-sweep failed")
+        if swept and now.time() >= CZ_START:
+            orch.run_cz()
+            logger.info("pre-sweep: re-ran CZ after book repair")
+            if on_update:
+                on_update("cz")
+            if on_persist:
+                coro = on_persist("cz")
+                if coro is not None:
+                    await coro
+
+    scheduler.add_job(
+        _pre_sweep,
+        CronTrigger(day_of_week="mon-fri", hour="10-15", minute=8, timezone=IST),
+        id="pre_sweep",
+        misfire_grace_time=120,
+    )
+
+    # High/low differ-detector (every 2 min): 5 batched FULL-quote calls give the
+    # exchange's official day-high/low for all 210 stocks. Any symbol whose book
+    # missed an extreme gets a targeted 1-call getCandleData refetch. Debounced
+    # over two consecutive runs: a fresh extreme printed in the still-building
+    # minute isn't in the book yet and would otherwise false-positive.
+    async def _hl_detector():
+        nonlocal hl_running
+        from datetime import time as _time
+        # If the previous invocation's repair is still running (a rare slow run
+        # with many rate-limit backoffs), skip this tick outright -- the next
+        # one heals the same suspects. This keeps a long repair from overlapping
+        # itself and tripping APScheduler's max-instances WARNING.
+        if hl_running:
+            return
+        if source is None or not hasattr(source, "fetch_day_high_low"):
+            return
+        now = _now_in_session()
+        if now is None or now.time() < _time(9, 25):
+            return  # books too thin at the open -> every symbol would mismatch
+        if sweep_lock.locked():
+            return  # a sweep is already repairing everything
+        hl_running = True
+        try:
+            try:
+                feed = await source.fetch_day_high_low()
+            except Exception:
+                logger.exception("hl-detector: quote fetch failed")
+                return
+            mismatched: list[str] = []
+            for sym, (hi, lo) in feed.items():
+                book = orch.books.get(sym)
+                hl = book.day_high_low() if book is not None else None
+                if hl is None:
+                    continue
+                if hl[0] < hi - 0.001 or hl[1] > lo + 0.001:
+                    mismatched.append(sym)
+            to_fix = [s for s in mismatched if s in hl_suspects][:10]
+            hl_suspects.clear()
+            hl_suspects.update(mismatched)
+
+            # CZ breakout candidates: an ACTIVE zone whose live price has already
+            # crossed its base edge but has NO break recorded. That means the
+            # WS-sampled 1-min close missed the crossing, so the live CZ scan
+            # won't fire until the hourly :08 pre-sweep rewrites the candle
+            # (breakout shows ~10 min late at its true time). Refetch these NOW,
+            # broker-exact, so the break surfaces within the 2-min detector
+            # cadence. Not debounced (unlike hl suspects): the cross is already
+            # confirmed by the live price, so one hit is enough.
+            cz_candidates: list[str] = []
+            for sym, evts in orch.state.cz_events.items():
+                book = orch.books.get(sym)
+                if book is None:
+                    continue
+                ltp = book.last_price
+                if ltp <= 0:
+                    continue
+                for e in evts:
+                    if e.status.value in ("BREAKOUT", "BREAKDOWN"):
+                        continue  # already broken
+                    bearish = orch._sector_is_bearish.get(e.sector, False)
+                    if (ltp <= e.base_low) if bearish else (ltp >= e.base_high):
+                        cz_candidates.append(sym)
+                        break
+
+            # hl repairs + cz candidates, deduped, capped to protect the API
+            # budget (the shared _rest_gate still spaces every call).
+            to_fix = list(dict.fromkeys(to_fix + cz_candidates))[:15]
+            if not to_fix:
+                return
+            frm = now.replace(hour=9, minute=15, second=0, microsecond=0)
+            fixed = False
+            async with sweep_lock:
+                collected: list = []
+                try:
+                    await source.fetch_historical_candles(
+                        frm, now, symbols=to_fix, on_candles=_repair_sink(collected),
+                        pace=0.3)
+                    await _save_chunked(collected)
+                    logger.info("hl-detector: repaired %s", to_fix)
+                    fixed = True
+                except Exception:
+                    logger.exception("hl-detector: repair failed for %s", to_fix)
+            if fixed and now.time() >= CZ_START:
+                orch.run_cz()
+                logger.info("hl-detector: re-ran CZ after repair of %s", to_fix)
+                if on_update:
+                    on_update("cz")
+                if on_persist:
+                    coro = on_persist("cz")
+                    if coro is not None:
+                        await coro
+        finally:
+            hl_running = False
+
+    scheduler.add_job(
+        _hl_detector,
+        CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*/2", timezone=IST),
+        id="hl_detector",
+        # Overlap is prevented inside _hl_detector by the hl_running flag: a
+        # queued tick that fires while a slow repair is still running returns
+        # immediately. max_instances=2 gives that guard room to run (so the
+        # overlapping tick is admitted and no-ops) instead of APScheduler
+        # rejecting it with a "maximum number of running instances reached"
+        # WARNING. coalesce collapses any backlog into a single run.
+        max_instances=2,
+        coalesce=True,
+        misfire_grace_time=60,
+    )
+
+    # Post-close reconcile (15:35 IST): overwrite today's stored 1-min candles
+    # with Angel's authoritative getCandleData OHLCV (equity or futures per
+    # USE_FUTURES_PRICES). Live WS candles are tick-sampled and can miss an
+    # extreme by a tick; this daily pass makes the stored day EXACTLY match the
+    # broker's chart without any manual reconcile.
+    async def _post_close_reconcile():
+        from app.core.config import get_settings
+        if source is None or not hasattr(source, "fetch_historical_candles"):
+            return  # replay mode / no live source
+        cfg = get_settings()
+        if not (cfg.persistence_enabled and cfg.persist_candles):
+            return
+        from datetime import datetime as _dt
+
+        now = _dt.now(IST)
+        to = now.replace(hour=15, minute=30, second=0, microsecond=0)
+        # The 15:08 pre-sweep already made 09:15->15:08 broker-exact; this pass
+        # only needs the 15:08->15:30 tail. hwm reflects real exactness, so if any
+        # intraday sweep failed, frm falls back earlier and this fills the gap.
+        frm = _incr_from(now, to)
+        if frm is None:
+            logger.info("post-close reconcile: books already broker-exact "
+                        "through 15:30; skipped")
+            return
+        collected: list = []
+
+        def _sink(candles):
+            collected.extend(candles)
+
+        async with sweep_lock:
+            try:
+                total = await source.fetch_historical_candles(frm, to, on_candles=_sink)
+                await _save_chunked(collected)
+                _advance_hwm(now, to)
+                logger.info("post-close reconcile: %d candles overwritten from "
+                            "getCandleData (from %s)", total, frm.strftime("%H:%M"))
+            except Exception:
+                logger.exception("post-close reconcile failed")
+
+    scheduler.add_job(
+        _post_close_reconcile,
+        CronTrigger(day_of_week="mon-fri", hour=15, minute=35, timezone=IST),
+        id="post_close_reconcile",
+        misfire_grace_time=3600,
+    )
+
+    # MPI + DMPE: recompute every minute during market hours (09:15-15:30).
+    scheduler.add_job(
+        job("mpi", orch.run_mpi),
+        CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*", timezone=IST),
+        id="mpi",
+        misfire_grace_time=60,
+    )
+    scheduler.add_job(
+        job("dmpe", orch.run_dmpe),
+        CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*", timezone=IST),
+        id="dmpe",
+        misfire_grace_time=60,
+    )
+
+    # Daily post-market job (16:00 IST): snapshot today's OI as tomorrow's
+    # baseline, then delete 1-minute candles older than the retention window.
+    async def _eod():
+        from app.core.config import get_settings
+        if not get_settings().persistence_enabled:
+            return
+        from app.db.repository import (
+            cleanup_old_candles,
+            cleanup_old_index_oi,
+            load_stock_option_oi_close_today,
+            save_oi_baseline,
+            save_stock_option_oi_baseline,
+        )
+        # Save today's closing OI per stock as the next-day baseline.
+        oi_today = {s.symbol: s.oi for s in orch.state.stock_oi if s.oi}
+        if oi_today:
+            await save_oi_baseline(oi_today)
+        # Same for per-stock option-chain Call/Put OI totals (timed OI module).
+        stk_oi_close = await load_stock_option_oi_close_today()
+        if stk_oi_close:
+            await save_stock_option_oi_baseline(stk_oi_close)
+        await cleanup_old_candles()
+        # Prune index option-chain OI beyond its short trading-day window.
+        await cleanup_old_index_oi()
+
+    scheduler.add_job(
+        _eod,
+        CronTrigger(hour=16, minute=0, timezone=IST),
+        id="eod_job",
+    )
+
+    # Market-open job (09:20 IST): once the new session starts writing rows,
+    # delete the previous day's per-stock OI so only the last trading day is
+    # kept. Self-correcting -- if today has no rows yet it's a no-op.
+    async def _prune_stock_oi():
+        from app.core.config import get_settings
+        if not get_settings().persistence_enabled:
+            return
+        from app.db.repository import cleanup_stock_option_oi
+        await cleanup_stock_option_oi()
+
+    scheduler.add_job(
+        _prune_stock_oi,
+        CronTrigger(hour=9, minute=20, timezone=IST),
+        id="stock_oi_prune_job",
+        misfire_grace_time=300,
+    )
+
+    return scheduler

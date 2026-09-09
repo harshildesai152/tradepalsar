@@ -1,0 +1,1262 @@
+{
+  "ABB": {
+    "name": "ABB",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ABCAPITAL": {
+    "name": "ABCAPITAL",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ADANIENSOL": {
+    "name": "ADANIENSOL",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ADANIENT": {
+    "name": "ADANIENT",
+    "sector": "METAL",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "ADANIGREEN": {
+    "name": "ADANIGREEN",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ADANIPORTS": {
+    "name": "ADANIPORTS",
+    "sector": "INFRA",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "ADANIPOWER": {
+    "name": "ADANIPOWER",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ALKEM": {
+    "name": "ALKEM",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "AMBER": {
+    "name": "AMBER",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "AMBUJACEM": {
+    "name": "AMBUJACEM",
+    "sector": "CEMENT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ANGELONE": {
+    "name": "ANGELONE",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "APLAPOLLO": {
+    "name": "APLAPOLLO",
+    "sector": "METAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "APOLLOHOSP": {
+    "name": "APOLLOHOSP",
+    "sector": "HEALTHCARE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "ASHOKLEY": {
+    "name": "ASHOKLEY",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ASIANPAINT": {
+    "name": "ASIANPAINT",
+    "sector": "CONSUMER",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "ASTRAL": {
+    "name": "ASTRAL",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "AUBANK": {
+    "name": "AUBANK",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "AUROPHARMA": {
+    "name": "AUROPHARMA",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "AXISBANK": {
+    "name": "AXISBANK",
+    "sector": "BANK",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BAJAJ-AUTO": {
+    "name": "BAJAJ-AUTO",
+    "sector": "AUTO",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BAJAJFINSV": {
+    "name": "BAJAJFINSV",
+    "sector": "FINANCE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BAJAJHLDNG": {
+    "name": "BAJAJHLDNG",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BAJFINANCE": {
+    "name": "BAJFINANCE",
+    "sector": "FINANCE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BANDHANBNK": {
+    "name": "BANDHANBNK",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BANKBARODA": {
+    "name": "BANKBARODA",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BANKINDIA": {
+    "name": "BANKINDIA",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BDL": {
+    "name": "BDL",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BEL": {
+    "name": "BEL",
+    "sector": "INFRA",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BHARATFORG": {
+    "name": "BHARATFORG",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BHARTIARTL": {
+    "name": "BHARTIARTL",
+    "sector": "TELECOM",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BHEL": {
+    "name": "BHEL",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BIOCON": {
+    "name": "BIOCON",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BLUESTARCO": {
+    "name": "BLUESTARCO",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BOSCHLTD": {
+    "name": "BOSCHLTD",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "BPCL": {
+    "name": "BPCL",
+    "sector": "ENERGY",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BRITANNIA": {
+    "name": "BRITANNIA",
+    "sector": "FMCG",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "BSE": {
+    "name": "BSE",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CAMS": {
+    "name": "CAMS",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CANBK": {
+    "name": "CANBK",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CDSL": {
+    "name": "CDSL",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CGPOWER": {
+    "name": "CGPOWER",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CHOLAFIN": {
+    "name": "CHOLAFIN",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CIPLA": {
+    "name": "CIPLA",
+    "sector": "PHARMA",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "COALINDIA": {
+    "name": "COALINDIA",
+    "sector": "INFRA",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "COCHINSHIP": {
+    "name": "COCHINSHIP",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "COFORGE": {
+    "name": "COFORGE",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "COLPAL": {
+    "name": "COLPAL",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CONCOR": {
+    "name": "CONCOR",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CROMPTON": {
+    "name": "CROMPTON",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CUMMINSIND": {
+    "name": "CUMMINSIND",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "DABUR": {
+    "name": "DABUR",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "DALBHARAT": {
+    "name": "DALBHARAT",
+    "sector": "CEMENT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "DELHIVERY": {
+    "name": "DELHIVERY",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "DIVISLAB": {
+    "name": "DIVISLAB",
+    "sector": "PHARMA",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "DIXON": {
+    "name": "DIXON",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "DLF": {
+    "name": "DLF",
+    "sector": "REALTY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "DMART": {
+    "name": "DMART",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "DRREDDY": {
+    "name": "DRREDDY",
+    "sector": "PHARMA",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "EICHERMOT": {
+    "name": "EICHERMOT",
+    "sector": "AUTO",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "ETERNAL": {
+    "name": "ETERNAL",
+    "sector": "TELECOM",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "EXIDEIND": {
+    "name": "EXIDEIND",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "FEDERALBNK": {
+    "name": "FEDERALBNK",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "FORCEMOT": {
+    "name": "FORCEMOT",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "FORTIS": {
+    "name": "FORTIS",
+    "sector": "HEALTHCARE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "GAIL": {
+    "name": "GAIL",
+    "sector": "ENERGY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "GLENMARK": {
+    "name": "GLENMARK",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "GMRAIRPORT": {
+    "name": "GMRAIRPORT",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "GODFRYPHLP": {
+    "name": "GODFRYPHLP",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "GODREJCP": {
+    "name": "GODREJCP",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "GODREJPROP": {
+    "name": "GODREJPROP",
+    "sector": "REALTY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "GRASIM": {
+    "name": "GRASIM",
+    "sector": "CEMENT",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "GVT&D": {
+    "name": "GVT&D",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "HAL": {
+    "name": "HAL",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "HAVELLS": {
+    "name": "HAVELLS",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "HCLTECH": {
+    "name": "HCLTECH",
+    "sector": "IT",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "HDFCAMC": {
+    "name": "HDFCAMC",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "HDFCBANK": {
+    "name": "HDFCBANK",
+    "sector": "BANK",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "HDFCLIFE": {
+    "name": "HDFCLIFE",
+    "sector": "FINANCE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "HEROMOTOCO": {
+    "name": "HEROMOTOCO",
+    "sector": "AUTO",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "HINDALCO": {
+    "name": "HINDALCO",
+    "sector": "METAL",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "HINDPETRO": {
+    "name": "HINDPETRO",
+    "sector": "ENERGY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "HINDUNILVR": {
+    "name": "HINDUNILVR",
+    "sector": "FMCG",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "HINDZINC": {
+    "name": "HINDZINC",
+    "sector": "METAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "HYUNDAI": {
+    "name": "HYUNDAI",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ICICIBANK": {
+    "name": "ICICIBANK",
+    "sector": "BANK",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "ICICIGI": {
+    "name": "ICICIGI",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ICICIPRULI": {
+    "name": "ICICIPRULI",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "IDEA": {
+    "name": "IDEA",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "IDFCFIRSTB": {
+    "name": "IDFCFIRSTB",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "IEX": {
+    "name": "IEX",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "INDHOTEL": {
+    "name": "INDHOTEL",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "INDIANB": {
+    "name": "INDIANB",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "INDIGO": {
+    "name": "INDIGO",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "INDUSINDBK": {
+    "name": "INDUSINDBK",
+    "sector": "BANK",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "INDUSTOWER": {
+    "name": "INDUSTOWER",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "INFY": {
+    "name": "INFY",
+    "sector": "IT",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "INOXWIND": {
+    "name": "INOXWIND",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "IOC": {
+    "name": "IOC",
+    "sector": "ENERGY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "IREDA": {
+    "name": "IREDA",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "IRFC": {
+    "name": "IRFC",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ITC": {
+    "name": "ITC",
+    "sector": "FMCG",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "JINDALSTEL": {
+    "name": "JINDALSTEL",
+    "sector": "METAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "JIOFIN": {
+    "name": "JIOFIN",
+    "sector": "FINANCE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "JSWENERGY": {
+    "name": "JSWENERGY",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "JSWSTEEL": {
+    "name": "JSWSTEEL",
+    "sector": "METAL",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "JUBLFOOD": {
+    "name": "JUBLFOOD",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "KALYANKJIL": {
+    "name": "KALYANKJIL",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "KAYNES": {
+    "name": "KAYNES",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "KEI": {
+    "name": "KEI",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "KFINTECH": {
+    "name": "KFINTECH",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "KOTAKBANK": {
+    "name": "KOTAKBANK",
+    "sector": "BANK",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "KPITTECH": {
+    "name": "KPITTECH",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LAURUSLABS": {
+    "name": "LAURUSLABS",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LICHSGFIN": {
+    "name": "LICHSGFIN",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LICI": {
+    "name": "LICI",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LODHA": {
+    "name": "LODHA",
+    "sector": "REALTY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LT": {
+    "name": "LT",
+    "sector": "CONGLOMERATE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "LTF": {
+    "name": "LTF",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LTM": {
+    "name": "LTM",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LUPIN": {
+    "name": "LUPIN",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "M&M": {
+    "name": "M&M",
+    "sector": "AUTO",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "MANAPPURAM": {
+    "name": "MANAPPURAM",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MANKIND": {
+    "name": "MANKIND",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MARICO": {
+    "name": "MARICO",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MARUTI": {
+    "name": "MARUTI",
+    "sector": "AUTO",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "MAXHEALTH": {
+    "name": "MAXHEALTH",
+    "sector": "HEALTHCARE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MAZDOCK": {
+    "name": "MAZDOCK",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MCX": {
+    "name": "MCX",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MFSL": {
+    "name": "MFSL",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MOTHERSON": {
+    "name": "MOTHERSON",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MOTILALOFS": {
+    "name": "MOTILALOFS",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MPHASIS": {
+    "name": "MPHASIS",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "MUTHOOTFIN": {
+    "name": "MUTHOOTFIN",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NAM-INDIA": {
+    "name": "NAM-INDIA",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NATIONALUM": {
+    "name": "NATIONALUM",
+    "sector": "METAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NAUKRI": {
+    "name": "NAUKRI",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NBCC": {
+    "name": "NBCC",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NESTLEIND": {
+    "name": "NESTLEIND",
+    "sector": "FMCG",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "NHPC": {
+    "name": "NHPC",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NMDC": {
+    "name": "NMDC",
+    "sector": "METAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NTPC": {
+    "name": "NTPC",
+    "sector": "POWER",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "NUVAMA": {
+    "name": "NUVAMA",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NYKAA": {
+    "name": "NYKAA",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "OBEROIRLTY": {
+    "name": "OBEROIRLTY",
+    "sector": "REALTY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "OFSS": {
+    "name": "OFSS",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "OIL": {
+    "name": "OIL",
+    "sector": "ENERGY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ONGC": {
+    "name": "ONGC",
+    "sector": "ENERGY",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "PAGEIND": {
+    "name": "PAGEIND",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PATANJALI": {
+    "name": "PATANJALI",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PAYTM": {
+    "name": "PAYTM",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PERSISTENT": {
+    "name": "PERSISTENT",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PETRONET": {
+    "name": "PETRONET",
+    "sector": "ENERGY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PFC": {
+    "name": "PFC",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PGEL": {
+    "name": "PGEL",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PHOENIXLTD": {
+    "name": "PHOENIXLTD",
+    "sector": "REALTY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PIDILITIND": {
+    "name": "PIDILITIND",
+    "sector": "CHEMICAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PIIND": {
+    "name": "PIIND",
+    "sector": "CHEMICAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PNB": {
+    "name": "PNB",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PNBHOUSING": {
+    "name": "PNBHOUSING",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "POLICYBZR": {
+    "name": "POLICYBZR",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "POLYCAB": {
+    "name": "POLYCAB",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "POWERGRID": {
+    "name": "POWERGRID",
+    "sector": "POWER",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "POWERINDIA": {
+    "name": "POWERINDIA",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PREMIERENE": {
+    "name": "PREMIERENE",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "PRESTIGE": {
+    "name": "PRESTIGE",
+    "sector": "REALTY",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "RADICO": {
+    "name": "RADICO",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "RBLBANK": {
+    "name": "RBLBANK",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "RECLTD": {
+    "name": "RECLTD",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "RELIANCE": {
+    "name": "RELIANCE",
+    "sector": "ENERGY",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "RVNL": {
+    "name": "RVNL",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SAIL": {
+    "name": "SAIL",
+    "sector": "METAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SAMMAANCAP": {
+    "name": "SAMMAANCAP",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SBICARD": {
+    "name": "SBICARD",
+    "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SBILIFE": {
+    "name": "SBILIFE",
+    "sector": "FINANCE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "SBIN": {
+    "name": "SBIN",
+    "sector": "BANK",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "SHREECEM": {
+    "name": "SHREECEM",
+    "sector": "CEMENT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SHRIRAMFIN": {
+    "name": "SHRIRAMFIN",
+    "sector": "FINANCE",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "SIEMENS": {
+    "name": "SIEMENS",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SOLARINDS": {
+    "name": "SOLARINDS",
+    "sector": "CHEMICAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SONACOMS": {
+    "name": "SONACOMS",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SRF": {
+    "name": "SRF",
+    "sector": "CHEMICAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SUNPHARMA": {
+    "name": "SUNPHARMA",
+    "sector": "PHARMA",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "SUPREMEIND": {
+    "name": "SUPREMEIND",
+    "sector": "CONGLOMERATE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SUZLON": {
+    "name": "SUZLON",
+    "sector": "CONGLOMERATE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SWIGGY": {
+    "name": "SWIGGY",
+    "sector": "TELECOM",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "TATACONSUM": {
+    "name": "TATACONSUM",
+    "sector": "FMCG",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "TATAELXSI": {
+    "name": "TATAELXSI",
+    "sector": "CONGLOMERATE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "TATAPOWER": {
+    "name": "TATAPOWER",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "TATASTEEL": {
+    "name": "TATASTEEL",
+    "sector": "METAL",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "TCS": {
+    "name": "TCS",
+    "sector": "IT",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "TECHM": {
+    "name": "TECHM",
+    "sector": "IT",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "TIINDIA": {
+    "name": "TIINDIA",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "TITAN": {
+    "name": "TITAN",
+    "sector": "CONSUMER",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "TMPV": {
+    "name": "TMPV",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "TORNTPHARM": {
+    "name": "TORNTPHARM",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "TRENT": {
+    "name": "TRENT",
+    "sector": "CONSUMER",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "TVSMOTOR": {
+    "name": "TVSMOTOR",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ULTRACEMCO": {
+    "name": "ULTRACEMCO",
+    "sector": "CEMENT",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "UNIONBANK": {
+    "name": "UNIONBANK",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "UNITDSPR": {
+    "name": "UNITDSPR",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "UNOMINDA": {
+    "name": "UNOMINDA",
+    "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "UPL": {
+    "name": "UPL",
+    "sector": "CHEMICAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "VBL": {
+    "name": "VBL",
+    "sector": "FMCG",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "VEDL": {
+    "name": "VEDL",
+    "sector": "METAL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "VMM": {
+    "name": "VMM",
+    "sector": "CONGLOMERATE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "VOLTAS": {
+    "name": "VOLTAS",
+    "sector": "CONSUMER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "WAAREEENER": {
+    "name": "WAAREEENER",
+    "sector": "POWER",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "WIPRO": {
+    "name": "WIPRO",
+    "sector": "IT",
+    "is_nifty": true,
+    "is_liquid": true
+  },
+  "YESBANK": {
+    "name": "YESBANK",
+    "sector": "BANK",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ZYDUSLIFE": {
+    "name": "ZYDUSLIFE",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  }
+}

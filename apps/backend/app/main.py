@@ -1,0 +1,1509 @@
+"""FastAPI application entry point.
+
+Wires the chosen data source -> orchestrator -> scheduler, exposes the REST
+routes and a WebSocket channel. In REPLAY_MODE it streams a recorded day; else
+it connects to the Angel One live feed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import time as _time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from app.api.routes.auth import get_current_user
+from app.api.routes.auth import router as auth_router
+from app.api.routes.chat import router as chat_router
+from app.api.routes.dashboard import router as dashboard_router
+from app.api.routes.dmpe import router as dmpe_router
+from app.api.routes.journal import router as journal_router
+from app.api.routes.mpi import router as mpi_router
+from app.api.routes.news import router as news_router
+from app.api.routes.signals import router as signals_router
+from app.api.routes.watchlist import router as watchlist_router
+from app.api.ws import manager
+from app.api.chart_ws import chart_manager
+from app.core.config import get_settings
+from app.data.angel_one import _is_rate_limited, OPT_UNDERLYING
+from app.engine.orchestrator import Orchestrator
+from app.scheduler.schedule import build_scheduler
+
+logging.basicConfig(level=get_settings().log_level)
+logger = logging.getLogger(__name__)
+
+# In-memory cache for market status endpoint
+_market_status_cache = {
+    "data": None,
+    "expires_at": 0.0,
+}
+
+
+def _make_data_source(settings):
+    if settings.replay_mode:
+        from app.data.replay import ReplayDataSource
+
+        logger.info("REPLAY_MODE: streaming %s", settings.replay_file)
+        return ReplayDataSource(settings.replay_file)
+    from app.data.angel_one import AngelOneDataSource
+
+    logger.info("LIVE: connecting to Angel One SmartAPI")
+    return AngelOneDataSource()
+
+
+async def _consume_feed(app: FastAPI) -> None:
+    """Background task: pull candles + market data into the orchestrator."""
+    orch: Orchestrator = app.state.orchestrator
+    source = app.state.data_source
+    settings = get_settings()
+
+    instruments = await source.load_instruments()
+    orch.set_instruments(instruments)
+    logger.info("Engine tracking %d instruments", len(instruments))
+
+    # Replay/local runs off a small sample file (a couple of sectors), which
+    # makes the sector board show only those sectors. When the DB already holds
+    # the full persisted universe, prefer it so local mirrors production's full
+    # 18-sector set. Live mode already loads the full universe from Angel.
+    if settings.replay_mode and settings.persistence_enabled:
+        try:
+            from app.db import repository as _repo
+
+            db_instruments = await _repo.load_instruments()
+            if len(db_instruments) > len(instruments):
+                instruments = db_instruments
+                orch.set_instruments(instruments)
+                logger.info("Replay: using full %d-instrument universe from DB", len(instruments))
+        except Exception:
+            logger.exception("replay full-universe load failed (keeping sample)")
+
+    if settings.persistence_enabled:
+        from app.db import persistence, repository
+
+        await persistence.persist_instruments(orch)
+        # Rehydrate the most recent session's candles so a restart rebuilds
+        # state. Falls back to the last trading day (within retention) when
+        # today has none -- a weekend / pre-open redeploy then still shows the
+        # previous session's CZ/SP/breakout/prices instead of blank.
+        try:
+            session_date, recovered = await repository.load_latest_session_candles()
+            for c in recovered:
+                orch.ingest_minute(c)
+            if recovered:
+                logger.info(
+                    "Rehydrated %d candles from DB (session %s)", len(recovered), session_date
+                )
+                # Seed the day-open and last price from those candles. Both live
+                # paths that fill them (a Quote tick's open_price_of_the_day, or
+                # the intraday backfill) need market data, so a restart after
+                # close left the day-open unknown -- snapshot_pct_changes() then
+                # reported 0.00% for all 210 stocks, every sector averaged 0, and
+                # CZ BREAKDOWN became unreachable because a sector is only
+                # bearish when strength < 0.
+                if hasattr(source, "seed_day_baseline"):
+                    opens: dict[str, float] = {}
+                    lasts: dict[str, float] = {}
+                    for c in recovered:
+                        # Candles arrive ordered by time, so first write wins for
+                        # the open and last write wins for the close.
+                        opens.setdefault(c.symbol, c.open)
+                        lasts[c.symbol] = c.close
+                    try:
+                        n_seeded = source.seed_day_baseline(opens, lasts)
+                        idx = await source.index_pct_changes()
+                        orch.update_market_data(idx, await source.snapshot_pct_changes())
+                        logger.info(
+                            "Seeded day-open for %d symbols from rehydrated candles", n_seeded
+                        )
+                    except Exception:
+                        logger.exception("day-open seeding failed")
+                else:
+                    # Replay has no live day-baseline; derive each symbol's day %
+                    # straight from its rehydrated candles so sector strength and
+                    # ranking populate for the FULL universe (otherwise the board
+                    # lists sectors with no strengths / empty performance tiles).
+                    r_opens: dict[str, float] = {}
+                    r_lasts: dict[str, float] = {}
+                    for c in recovered:
+                        r_opens.setdefault(c.symbol, c.open)
+                        r_lasts[c.symbol] = c.close
+                    r_pct = {
+                        sym: round((r_lasts[sym] - r_opens[sym]) / r_opens[sym] * 100.0, 2)
+                        for sym in r_opens
+                        if r_opens[sym]
+                    }
+                    try:
+                        r_idx = await source.index_pct_changes()
+                    except Exception:
+                        r_idx = {}
+                    orch.update_market_data(r_idx, r_pct)
+                    logger.info(
+                        "Replay: seeded day %% for %d symbols from rehydrated candles",
+                        len(r_pct),
+                    )
+                # Recompute the pipeline off the rehydrated candles so SP/CZ/
+                # breakout/sectors are populated IMMEDIATELY on any restart --
+                # including AFTER market close, where auto_backfill deliberately
+                # skips. Without this, a restart (deploy/crash) leaves /api/cz
+                # and /api/sp empty until the next scheduled run (Monday), even
+                # though the candles and saved CZ rows are right here. run_cz/
+                # run_sp are deterministic from the candle books, so this
+                # reproduces the same zones that were persisted intraday.
+                from datetime import datetime as _dt0
+                from app.core.timeframes import IST as _IST0
+                from app.core.timeframes import SP_SNAPSHOTS, Timeframe
+
+                try:
+                    from app.db.persistence import repersist_sp
+
+                    orch.run_sector_scope()
+                    orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
+                    orch.run_breakout_filter()
+                    orch.run_cz()
+                    orch.run_mpi()
+                    orch.run_dmpe()
+                    await repersist_sp(orch)
+                    logger.info(
+                        "Pipeline recomputed from rehydrated candles "
+                        "(SP/CZ/breakout/sectors/MPI/DMPE restored)"
+                    )
+                except Exception:
+                    logger.exception("post-rehydration pipeline recompute failed")
+        except Exception:
+            logger.exception("rehydration failed (continuing fresh)")
+        # Seed the prev-day OI baseline so today's OI change is day-over-day.
+        try:
+            baseline = await repository.load_latest_oi_baseline()
+            if baseline:
+                orch.set_prev_day_oi(baseline)
+                logger.info("Seeded prev-day OI baseline for %d symbols", len(baseline))
+        except Exception:
+            logger.exception("OI baseline seed failed (will self-seed intraday)")
+        # CZ DB restore: merge DB rows for any symbol the engine missed (book had
+        # no 1m data yet) — not just when state is completely empty, because partial
+        # engine output previously caused these symbols to be silently skipped.
+        # Filters to today's events; if none exist (weekend/pre-open), falls back
+        # to the latest available so the API never shows empty CZ after a restart.
+        try:
+            from datetime import datetime as _dt3
+            from app.core.timeframes import IST as _IST3
+
+            db_cz = await repository.load_cz_events()
+            if db_cz:
+                added = 0
+                today = _dt3.now(_IST3).date()
+                _TERMINAL3 = frozenset(("BREAKOUT", "BREAKDOWN"))
+                for sym, events in db_cz.items():
+                    if sym not in orch.state.cz_events:
+                        # Prefer today's events; fall back to any available
+                        # (yesterday's) for weekend/pre-open display.
+                        filtered = [
+                            e for e in events if e.formation_time.astimezone(_IST3).date() == today
+                        ]
+                        orch.state.cz_events[sym] = filtered or events
+                        added += 1
+                    else:
+                        # Ratchet: engine may have downgraded a terminal event at
+                        # startup recompute (sector direction flip). Restore from DB.
+                        by_num = {e.cz_number: e for e in orch.state.cz_events[sym]}
+                        changed = False
+                        for db_e in events:
+                            if db_e.status.value not in _TERMINAL3:
+                                continue
+                            if db_e.formation_time.astimezone(_IST3).date() != today:
+                                continue
+                            ex = by_num.get(db_e.cz_number)
+                            if ex is not None and ex.status.value not in _TERMINAL3:
+                                ex.status = db_e.status
+                                ex.signal = db_e.signal
+                                ex.breakout_time = db_e.breakout_time
+                                changed = True
+                            elif ex is None:
+                                by_num[db_e.cz_number] = db_e
+                                changed = True
+                        if changed:
+                            orch.state.cz_events[sym] = sorted(
+                                by_num.values(), key=lambda e: e.cz_number
+                            )
+                            added += 1
+                if added:
+                    logger.info("CZ merged/ratcheted from DB for %d symbols", added)
+        except Exception:
+            logger.exception("CZ DB restore failed (continuing with empty CZ)")
+        # Breakout filter DB restore: past the 10:15-11:00 window the list is
+        # frozen and recomputing with a flipped sector direction is unreliable.
+        # DB rows recorded the correct direction at detection time.
+        try:
+            from datetime import datetime as _dt4
+            from app.core.timeframes import IST as _IST4, BREAKOUT_WINDOW_END as _BWE4
+
+            if _dt4.now(_IST4).time() >= _BWE4:
+                db_bf = await repository.load_breakouts()
+                if db_bf:
+                    for _bfe in db_bf:
+                        _lp = orch.last_prices.get(_bfe.symbol)
+                        if _lp:
+                            _bfe.current_price = _lp
+                    orch.state.breakout_filter = db_bf
+                    logger.info("Breakout filter restored from DB (%d entries)", len(db_bf))
+        except Exception:
+            logger.exception("breakout filter DB restore failed (continuing with recomputed)")
+
+    # Auto-backfill: on a mid-session restart, pull today's candles from 09:15 so
+    # SP/CZ/breakout have the full session immediately (no manual trigger needed).
+    # Runs in the background, paced + memory-safe, so it never blocks startup or
+    # OOMs. Skipped before 09:20 (nothing to recover) and after close.
+    if hasattr(source, "fetch_historical_candles"):
+        from datetime import datetime as _dt2
+
+        from app.core.timeframes import IST as _IST2
+        from app.core.timeframes import MARKET_CLOSE as _MC2
+
+        async def auto_backfill():
+            await asyncio.sleep(20)  # let the WS feed + instruments settle first
+            from datetime import time
+            from app.core.timeframes import SP_SNAPSHOTS, Timeframe
+
+            now = _dt2.now(_IST2)
+            if now.weekday() >= 5 or now.time() > _MC2 or (now.hour == 9 and now.minute < 20):
+                return
+
+            def _ingest(candles):
+                for c in candles:
+                    orch.ingest_minute(c, source="backfill")
+
+            def _missing_first_hour() -> list[str]:
+                # A symbol needs its 09:15-10:15 zone (hour_candle(0)) for the
+                # breakout filter + 1H SP. After 10:15 any symbol lacking it was
+                # dropped by a rate-limited backfill and must be re-pulled.
+                if _dt2.now(_IST2).time() < time(10, 15):
+                    return []
+                out = []
+                for inst in orch.instruments:
+                    book = orch.books.get(inst.symbol)
+                    if book is None or book.hour_candle(0) is None:
+                        out.append(inst.symbol)
+                return out
+
+            try:
+                # Round 1: full universe from 09:15. Then up to 3 targeted retry
+                # rounds for whatever the rate limiter skipped, so a mid-session
+                # restart reliably rebuilds the first-hour zone (else the
+                # breakout filter + 1H SP come back EMPTY).
+                for round_no in range(4):
+                    _now = _dt2.now(_IST2)
+                    frm = _now.replace(hour=9, minute=15, second=0, microsecond=0)
+                    syms = None if round_no == 0 else _missing_first_hour()
+                    if round_no > 0 and not syms:
+                        break  # first-hour zone fully rebuilt
+                    total = await source.fetch_historical_candles(
+                        frm, _now, symbols=syms, on_candles=_ingest
+                    )
+                    logger.info(
+                        "Auto-backfill round %d: ingested %d candles (%s symbols)",
+                        round_no,
+                        total,
+                        "all" if syms is None else len(syms),
+                    )
+                    if round_no < 3:
+                        await asyncio.sleep(5)  # let the rate limit cool between rounds
+
+                missing = _missing_first_hour()
+                if missing:
+                    logger.warning(
+                        "Auto-backfill: %d symbols still missing 09:15-10:15 zone: %s",
+                        len(missing),
+                        missing[:10],
+                    )
+                orch.run_sector_scope()
+                orch.run_sp(finalized=_dt2.now(_IST2).time() >= SP_SNAPSHOTS[Timeframe.H1])
+                orch.run_breakout_filter()
+                orch.run_cz()
+                orch.run_mpi()
+                orch.run_dmpe()
+                from app.db.persistence import repersist_sp
+
+                await repersist_sp(orch)
+                logger.info("Auto-backfill complete; pipeline recomputed")
+            except Exception:
+                logger.exception("auto-backfill failed")
+
+        app.state.tasks.append(asyncio.create_task(auto_backfill()))
+
+    async def refresh_market_data():
+        # snapshot_pct_changes() is in-memory (reads WS-fed prices, no network),
+        # so stock %s refresh every 15s. fetch_indices() is the only network call
+        # here -> run it every OTHER cycle (~30s) to halve index-board egress. The
+        # board still updates via the on-change broadcast and stays 30s-fresh;
+        # stock %s keep their 15s cadence. orch.index_pct retains the last fetch on
+        # skipped cycles, so update_market_data still feeds live values.
+        cycle = 0
+        while True:
+            try:
+                pct = await source.snapshot_pct_changes()
+                if hasattr(source, "fetch_indices"):
+                    # Live: index_pct_changes() is dead ({} -- _index_pct is never
+                    # populated). The real index %s come from fetch_indices, so
+                    # update indices FIRST (that sets orch.index_pct), then pass
+                    # that LIVE index_pct into update_market_data. Passing the dead
+                    # {} here (the old order) briefly wiped orch.index_pct, and a
+                    # concurrent sector-scope/MPI read then defaulted to BULLISH.
+                    if cycle % 2 == 0:
+                        indices = await source.fetch_indices()
+                        if indices:
+                            orch.update_indices(indices)
+                    orch.update_market_data(orch.index_pct, pct)
+                else:
+                    # Replay: index_pct_changes() carries the recorded index %s.
+                    idx = await source.index_pct_changes()
+                    orch.update_market_data(idx, pct)
+            except Exception as e:
+                if _is_rate_limited(e):
+                    logger.warning("market-data refresh rate-limited; backing off")
+                else:
+                    logger.exception("market-data refresh failed")
+            cycle += 1
+            await asyncio.sleep(15)
+
+    app.state.tasks.append(asyncio.create_task(refresh_market_data()))
+
+    # Live index broadcast: push index prices to all connected /ws clients
+    # every 10s (indices only — stock prices polled by frontend via /api/stocks).
+    async def broadcast_prices():
+        from datetime import datetime as _dtb
+        from app.core.timeframes import IST as _ISTb
+
+        last_sig = None
+        while True:
+            await asyncio.sleep(10)
+            try:
+                if not orch.indices or not manager._connections:
+                    continue
+                # Skip a no-op push: if nothing moved since the last broadcast the
+                # board is either genuinely flat or frozen (fetch failing). Either
+                # way re-sending identical prices just makes a stale board look
+                # live. Clients keep the last values; the stale flag tells them.
+                sig = (
+                    orch.feed_source,  # a WS<->REST-fallback flip must always emit
+                    tuple(
+                        (name, d.get("ltp"), d.get("pct_change"))
+                        for name, d in orch.indices.items()
+                    ),
+                )
+                if sig == last_sig:
+                    continue
+                last_sig = sig
+                fetched = orch.indices_updated_at
+                age = (_dtb.now(_ISTb) - fetched).total_seconds() if fetched else None
+                payload = {
+                    "event": "price_update",
+                    "ts": str(orch.last_candle_at),
+                    "feed_source": orch.feed_source,
+                    "indices_age_seconds": round(age, 1) if age is not None else None,
+                    "indices_stale": age is not None and age > 45,
+                    "indices": [
+                        {
+                            "name": name,
+                            "ltp": d.get("ltp") or 0.0,
+                            "pct_change": d.get("pct_change") or 0.0,
+                        }
+                        for name, d in orch.indices.items()
+                    ],
+                }
+                await manager.broadcast(payload)
+            except Exception:
+                logger.exception("price broadcast failed")
+
+    app.state.tasks.append(asyncio.create_task(broadcast_prices()))
+
+    # Full-state WebSocket push: the frontend's dashboards poll /api/stocks,
+    # /api/cz and /api/oi on overlapping ticks. On top of the in-memory response
+    # cache, push the SAME payloads (same builders, so byte-identical shape)
+    # over /ws whenever the engine state actually changes -- clients update
+    # instantly without a REST round-trip. Frames only fire on change, so a flat
+    # market sends nothing (clients keep their last good values).
+    async def broadcast_full_state():
+        from app.api.payloads import (
+            build_cz_payload,
+            build_oi_payload,
+            build_sp_meta,
+            build_stocks_payload,
+        )
+
+        last_state_ts = None
+        last_oi_ts = None
+        while True:
+            await asyncio.sleep(10)
+            try:
+                if not manager._connections:
+                    continue
+                state_ts = orch.state.updated_at
+                oi_ts = orch.state.oi_updated_at
+                state_changed = state_ts is not None and state_ts != last_state_ts
+                oi_changed = oi_ts is not None and oi_ts != last_oi_ts
+                if not state_changed and not oi_changed:
+                    continue
+
+                if state_changed:
+                    stocks = await build_stocks_payload(orch)
+                    await manager.broadcast(
+                        {
+                            "event": "stocks_update",
+                            "updated_at": state_ts,
+                            "count": stocks["count"],
+                            "sp_finalized": stocks["sp_finalized"],
+                            "active_timeframe": stocks["active_timeframe"],
+                            "stocks": stocks["stocks"],
+                        }
+                    )
+                    await manager.broadcast(
+                        {
+                            "event": "cz_update",
+                            "updated_at": state_ts,
+                            "cz": await build_cz_payload(orch),
+                        }
+                    )
+                    await manager.broadcast({"event": "sp_update", **build_sp_meta(orch)})
+                    last_state_ts = state_ts
+
+                if oi_changed:
+                    await manager.broadcast(
+                        {
+                            "event": "oi_update",
+                            "updated_at": oi_ts,
+                            "stocks": build_oi_payload(orch)["stocks"],
+                        }
+                    )
+                    last_oi_ts = oi_ts
+            except Exception:
+                logger.exception("full-state broadcast failed")
+
+    app.state.tasks.append(asyncio.create_task(broadcast_full_state()))
+
+    # Warm-up ping: Render's free tier idles the instance after ~15 min with no
+    # inbound traffic. A periodic hit on our own external /api/health counts as
+    # inbound traffic, so the instance stays awake once it is running. Runs on
+    # the event loop (not the scheduler thread) so it never contends with the
+    # engine jobs.
+    async def warm_ping():
+        cfg = get_settings()
+        if not cfg.warm_ping_enabled:
+            return
+        url = cfg.warm_ping_target
+        if not url:
+            logger.info("warm ping: no external URL configured; disabled")
+            return
+        import httpx
+
+        client = httpx.AsyncClient(timeout=8)
+        try:
+            while True:
+                await asyncio.sleep(cfg.warm_ping_interval_seconds)
+                try:
+                    r = await client.get(f"{url}/api/health")
+                    if r.status_code != 200:
+                        logger.warning("warm ping returned status %s", r.status_code)
+                    else:
+                        logger.info("warm ping ok (status %s)", r.status_code)
+                except Exception:
+                    logger.warning("warm ping failed", exc_info=True)
+        finally:
+            await client.aclose()
+
+    app.state.tasks.append(asyncio.create_task(warm_ping()))
+
+    # Idle flusher: close out any 1-min candle whose minute has already passed
+    # even if the symbol didn't tick again (sparse stocks) and the final 15:29
+    # candle that no 15:30 tick would otherwise flush. Complements the tick path,
+    # which only flushes minute X when a tick for X+1 arrives.
+    if hasattr(source, "flush_stale_building"):
+        from datetime import datetime as _dtf
+
+        from app.core.timeframes import IST as _ISTf
+
+        async def flush_stale():
+            while True:
+                await asyncio.sleep(20)
+                try:
+                    source.flush_stale_building(_dtf.now(_ISTf))
+                except Exception:
+                    logger.exception("stale-building flush failed")
+
+        app.state.tasks.append(asyncio.create_task(flush_stale()))
+
+    # WebSocket watchdog + REST fallback (live mode only). If the WS feed
+    # stalls (no candle for ~2 min) during market hours, poll LTP snapshots via
+    # REST to keep building candles so SP/breakout/CZ never go blind.
+    if hasattr(source, "fetch_ltp_snapshot"):
+        from datetime import datetime as _dt
+
+        from app.core.timeframes import IST as _IST
+        from app.core.timeframes import MARKET_CLOSE as _MC
+        from app.core.timeframes import MARKET_OPEN as _MO
+
+        STALL_SECONDS = 90
+
+        def _market_open_now() -> bool:
+            t = _dt.now(_IST).time()
+            return _MO <= t <= _MC and _dt.now(_IST).weekday() < 5
+
+        async def feed_watchdog():
+            # Poll every 15s so, once stalled, REST snapshots arrive frequently
+            # enough to build usable 1-min candles for SP/CZ/breakout.
+            while True:
+                await asyncio.sleep(15)
+                try:
+                    if not _market_open_now():
+                        continue
+                    age = orch.feed_health()["seconds_since_last_candle"]
+                    if age is None or age > STALL_SECONDS:
+                        snap = await source.fetch_ltp_snapshot()
+                        if snap:
+                            orch.ingest_ltp_snapshot(snap)
+                            logger.warning(
+                                "WS stalled (age=%ss) -> REST fallback fed %d LTPs",
+                                age,
+                                len(snap),
+                            )
+                except Exception:
+                    logger.exception("feed watchdog failed")
+
+        app.state.tasks.append(asyncio.create_task(feed_watchdog()))
+
+    # OI refresh (live mode only -- replay has no futures OI). Polls the
+    # batched getMarketData FULL feed every 60s and reclassifies buildup.
+    if hasattr(source, "fetch_oi"):
+        app.state.oi_status = {"last_error": None, "last_count": 0, "runs": 0}
+
+        async def refresh_oi():
+            # Small initial delay so the WS login settles before we fetch OI.
+            # Jitter so this heavy loop doesn't phase-align with the other sweeps.
+            await asyncio.sleep(20 + random.uniform(0, 10))
+            from datetime import datetime as _dtoi
+            from app.core.timeframes import IST as _ISToi
+            from app.core.timeframes import MARKET_CLOSE as _MCoi
+            from app.core.timeframes import MARKET_OPEN as _MOoi
+            from app.db import repository
+
+            last_oi_bucket = None  # last 5-min bucket persisted
+            while True:
+                try:
+                    oi_raw = await source.fetch_oi()
+                    app.state.oi_status["runs"] += 1
+                    app.state.oi_status["last_count"] = len(oi_raw)
+                    if oi_raw:
+                        orch.update_oi(oi_raw)
+                        app.state.oi_status["last_error"] = None
+                        # Persist a 5-minute OI snapshot: the refresh runs every
+                        # 60s but we only write when the 5-min bucket rolls over,
+                        # so a day is ~16k rows (not ~78k). Market hours only.
+                        if settings.persistence_enabled and settings.persist_candles:
+                            now = _dtoi.now(_ISToi)
+                            in_session = now.weekday() < 5 and _MOoi <= now.time() <= _MCoi
+                            bucket = now.replace(
+                                minute=(now.minute // 5) * 5, second=0, microsecond=0
+                            )
+                            if in_session and bucket != last_oi_bucket:
+                                try:
+                                    n = await repository.save_oi_5m(bucket, oi_raw)
+                                    last_oi_bucket = bucket
+                                    logger.info(
+                                        "Persisted %d OI rows @ %s", n, bucket.strftime("%H:%M")
+                                    )
+                                except Exception:
+                                    logger.exception("OI 5m persist failed")
+                except Exception as e:
+                    app.state.oi_status["last_error"] = repr(e)
+                    if _is_rate_limited(e):
+                        logger.warning("OI refresh rate-limited; backing off")
+                    else:
+                        logger.exception("OI refresh failed")
+                await asyncio.sleep(60 + random.uniform(0, 5))
+
+        app.state.tasks.append(asyncio.create_task(refresh_oi()))
+
+    # Options OI analytics (index options: PCR, Max Pain, strike-wise chain).
+    # Heavier fetch -> every 60s, only the index options the dashboard shows.
+    if hasattr(source, "fetch_option_chain"):
+        # Every index that actually has tradable options (NSE NFO + BSE BFO).
+        # Prioritise the main traded indices first (NIFTY 50, BANK NIFTY, SENSEX, FIN NIFTY)
+        _ALL_OPT_KEYS = list(OPT_UNDERLYING.keys())
+        _PRIORITY_ORDER = ["NIFTY 50", "BANK NIFTY", "SENSEX", "FIN NIFTY", "MIDCPNIFTY"]
+        OPT_INDICES = [i for i in _PRIORITY_ORDER if i in _ALL_OPT_KEYS] + [
+            i for i in _ALL_OPT_KEYS if i not in _PRIORITY_ORDER
+        ]
+
+        # Cache for available expiries per index (refreshed daily)
+        _expiry_cache: dict[str, list[str]] = {}
+        _expiry_cache_date: dict[str, date] = {}
+
+        async def refresh_oi_analytics():
+            from datetime import datetime as _dtoa, date as _date
+            from app.core.timeframes import IST as _IStoa
+            from app.core.timeframes import MARKET_CLOSE as _MCoa
+            from app.core.timeframes import MARKET_OPEN as _MOoa
+            from app.db import repository as _repo_oa
+
+            await asyncio.sleep(30 + random.uniform(0, 10))
+            last_idx_oi_bucket = None  # last 3-min bucket persisted
+            while True:
+                # --- FETCH (skip when budget is low to protect critical loops) ---
+                budget_ok = not (
+                    hasattr(source, "rest_budget_low")
+                    and await source.rest_budget_low()
+                )
+                for index in OPT_INDICES:
+                    try:
+                        # 1. Prefer WS RAM cache (SmartWebSocketV2 SNAP_QUOTE mode 3)
+                        ram_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
+                        if ram_chain and ram_chain.get("strikes"):
+                            orch.update_oi_analytics(index, ram_chain)
+                            continue
+
+                        # 2. Fallback to REST fetch if RAM cache is cold
+                        if budget_ok:
+                            today = _date.today()
+                            spot = orch.indices.get(index, {}).get("ltp", 0.0)
+
+                            if _expiry_cache.get(index) and _expiry_cache_date.get(index) == today:
+                                all_expiries = _expiry_cache[index]
+                            else:
+                                all_expiries = await source.get_available_expiries(index)
+                                _expiry_cache[index] = all_expiries
+                                _expiry_cache_date[index] = today
+
+                            selected_expiries = all_expiries[:2] if all_expiries else []
+
+                            if selected_expiries and hasattr(source, "fetch_option_chain_multi"):
+                                chain = await source.fetch_option_chain_multi(
+                                    index, selected_expiries, strikes_around=None, spot=spot
+                                )
+                                if chain.get("strikes_by_expiry"):
+                                    orch.update_oi_analytics(index, chain)
+                            else:
+                                chain = await source.fetch_option_chain(index, strikes_around=None, spot=spot)
+                                if chain.get("strikes"):
+                                    orch.update_oi_analytics(index, chain)
+                    except Exception as e:
+                        if _is_rate_limited(e):
+                            logger.warning("OI analytics rate-limited for %s; backing off", index)
+                        else:
+                            logger.exception("OI analytics refresh failed for %s", index)
+
+                # --- PERSIST (always, even when budget was low) ---
+                # Persist the FULL per-strike chain for every index on 3-min
+                # bucket rollover (loop runs every ~60s; we only write when the
+                # bucket changes). Market hours only. Reads whatever is already
+                # in-memory so data fetched in previous cycles still gets written
+                # to DB even when the current cycle's fetch was skipped.
+                if settings.persistence_enabled and settings.persist_candles:
+                    now = _dtoa.now(_IStoa)
+                    in_session = now.weekday() < 5 and _MOoa <= now.time() <= _MCoa
+                    bucket = now.replace(minute=(now.minute // 3) * 3, second=0, microsecond=0)
+                    if in_session and bucket != last_idx_oi_bucket:
+                        try:
+                            n = await _repo_oa.save_index_oi_5m(
+                                bucket, dict(orch.state.oi_analytics)
+                            )
+                            last_idx_oi_bucket = bucket
+                            logger.info(
+                                "Persisted %d index-OI strike rows @ %s",
+                                n,
+                                bucket.strftime("%H:%M"),
+                            )
+                        except Exception:
+                            logger.exception("index-OI 3m persist failed")
+                await asyncio.sleep(60 + random.uniform(0, 5))
+
+        app.state.tasks.append(asyncio.create_task(refresh_oi_analytics()))
+
+    # Full-expiry OI history collector (#5): persist ALL tradable expiries (not
+    # just the nearest ~6 that refresh_oi_analytics fetches), so a /history
+    # request for ANY expiry the dropdown offers is served straight from the DB
+    # instead of triggering the slow synchronous Angel live-fetch fallback.
+    # Low-priority + budget-guarded: it skips the cycle -- and pauses between
+    # indices -- when the shared REST budget is nearly spent, so it never starves
+    # the critical index board / WS-stall fallback / OI loops. Runs on a slower
+    # cadence than the 3-min bucket, so far-out expiries are captured at ~this
+    # cadence rather than every 3 min -- an acceptable trade for expiries that
+    # barely move (the nearest expiries users actually watch stay at 3-min via
+    # the fast loop). Persistence reuses save_index_oi_5m (same bucket upsert),
+    # so its rows overwrite nothing harmful and overlap with the fast loop's
+    # writes is a no-op.
+    if (
+        settings.oi_collector_enabled
+        and settings.persistence_enabled
+        and settings.persist_candles
+        and hasattr(source, "fetch_option_chain_multi")
+        and hasattr(source, "get_available_expiries")
+    ):
+        from datetime import date as _date_col
+
+        from app.core.timeframes import IST as _ISTcol
+        from app.core.timeframes import MARKET_CLOSE as _MCcol
+        from app.core.timeframes import MARKET_OPEN as _MOcol
+        from app.db import repository as _repo_col
+
+        _col_opt_indices = [i for i in _PRIORITY_ORDER if i in _ALL_OPT_KEYS] + [
+            i for i in _ALL_OPT_KEYS if i not in _PRIORITY_ORDER
+        ]
+        # Daily cache for available expiries per index (same pattern as the fast
+        # loop) so get_available_expiries isn't re-hit every cycle.
+        _col_expiry_cache: dict[str, list[str]] = {}
+        _col_expiry_cache_date: dict[str, _date_col] = {}
+
+        async def collect_full_oi_history():
+            await asyncio.sleep(45 + random.uniform(0, 15))  # let the fast loops settle
+            from datetime import datetime as _dtcol
+
+            last_bucket = None
+            while True:
+                try:
+                    now = _dtcol.now(_ISTcol)
+                    in_session = (
+                        now.weekday() < 5 and _MOcol <= now.time() <= _MCcol
+                    )
+                    bucket = now.replace(
+                        minute=(now.minute // 3) * 3, second=0, microsecond=0
+                    )
+                    if not (in_session and bucket != last_bucket):
+                        await asyncio.sleep(settings.oi_collector_interval_seconds)
+                        continue
+                    # Cycle-level budget guard: never start the heavy sweep when
+                    # the shared REST budget is nearly spent. We skip the FETCH,
+                    # but still persist whatever is already in-memory below so the
+                    # DB keeps filling even during budget-constrained cycles.
+                    budget_ok = not (
+                        hasattr(source, "rest_budget_low")
+                        and await source.rest_budget_low()
+                    )
+                    collected_any = False
+                    if budget_ok:
+                        today = _date_col.today()
+                        nonlocal _col_opt_indices
+                        _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
+                        for index in _col_opt_indices:
+                            # Per-index budget guard so one heavy index can't starve
+                            # the critical loops mid-cycle.
+                            if hasattr(source, "rest_budget_low") and await source.rest_budget_low():
+                                logger.info("OI history collector: budget low; pausing before %s", index)
+                                break
+                            try:
+                                if (
+                                    _col_expiry_cache.get(index)
+                                    and _col_expiry_cache_date.get(index) == today
+                                ):
+                                    all_expiries = _col_expiry_cache[index]
+                                else:
+                                    all_expiries = await source.get_available_expiries(index)
+                                    _col_expiry_cache[index] = all_expiries
+                                    _col_expiry_cache_date[index] = today
+                                if not all_expiries:
+                                    continue
+                                spot = orch.indices.get(index, {}).get("ltp", 0.0)
+                                chain = await source.fetch_option_chain_multi(
+                                    index, all_expiries, strikes_around=None, spot=spot
+                                )
+                                if chain.get("strikes_by_expiry"):
+                                    # Folds every fetched expiry into
+                                    # state.oi_analytics["INDEX:EXPIRY"]; the existing
+                                    # 3-min persistence below then writes them all.
+                                    orch.update_oi_analytics(index, chain)
+                                    collected_any = True
+                            except Exception as e:
+                                if _is_rate_limited(e):
+                                    logger.warning(
+                                        "OI history collector rate-limited for %s; backing off", index
+                                    )
+                                    break
+                                logger.exception("OI history collector failed for %s", index)
+                    else:
+                        logger.info("OI history collector: REST budget low; skipping fetch (persisting in-memory data)")
+                    # Persist whatever is in-memory (fetched this cycle OR carried
+                    # over from previous cycles) on bucket rollover. Decoupled from
+                    # `collected_any` so a budget-skipped cycle still writes data.
+                    if dict(orch.state.oi_analytics):
+                        try:
+                            n = await _repo_col.save_index_oi_5m(
+                                bucket, dict(orch.state.oi_analytics)
+                            )
+                            last_bucket = bucket
+                            logger.info(
+                                "OI history collector: persisted %d index-OI strike rows @ %s "
+                                "(all expiries)",
+                                n,
+                                bucket.strftime("%H:%M"),
+                            )
+                        except Exception:
+                            logger.exception("OI history collector persist failed")
+                except Exception:
+                    logger.exception("OI history collector cycle failed")
+                await asyncio.sleep(settings.oi_collector_interval_seconds)
+
+        app.state.tasks.append(asyncio.create_task(collect_full_oi_history()))
+
+        # Warm the valid-expiry cache in the BACKGROUND so a cold boot never makes
+        # the first history request block on an Angel scrip-master download (that
+        # was a ~20s synchronous call in the request path). Non-blocking.
+        try:
+            from app.engine.oi_backfill import warm_valid_expiries
+
+            for _idx in OPT_INDICES:
+                warm_valid_expiries(app, _idx)
+        except Exception:
+            logger.exception("failed to warm OI valid-expiry cache")
+
+    # Per-stock option-chain OI (Total Call/Put OI per F&O stock, ATM +/- 5).
+    # Sampled every ~60s and persisted on 1-min bucket rollover so the timed
+    # snapshot module can read each stock's OI at 09:15/09:30/... and at its
+    # breakout / CZ-breakout minute. Spots come from the futures-OI loop's last
+    # fetch (orch._latest_oi_raw) -- no extra futures call.
+    if hasattr(source, "fetch_stock_option_oi"):
+
+        async def refresh_stock_option_oi():
+            import time as _t
+            from datetime import datetime as _dts
+            from app.core.timeframes import IST as _ISTs
+            from app.core.timeframes import MARKET_CLOSE as _MCs
+            from app.core.timeframes import MARKET_OPEN as _MOs
+            from app.db import repository as _repo_s
+
+            # Jitter so the heaviest sweep doesn't phase-align with the others.
+            await asyncio.sleep(40 + random.uniform(0, 10))  # let refresh_oi populate spots first
+            last_bucket = None
+            while True:
+                started = _t.monotonic()
+                # Heaviest, lowest-priority sweep (~90 calls). Skip a cycle when
+                # the REST budget is nearly spent so critical calls keep headroom.
+                if hasattr(source, "rest_budget_low") and await source.rest_budget_low():
+                    logger.warning("stock-OI: REST budget low; skipping cycle")
+                    await asyncio.sleep(60)
+                    continue
+                try:
+                    spots = {
+                        s: r.get("ltp", 0.0)
+                        for s, r in (getattr(orch, "_latest_oi_raw", {}) or {}).items()
+                        if r.get("ltp")
+                    }
+                    if spots:
+                        data = await source.fetch_stock_option_oi(spots, strikes_around=5)
+                        if data and settings.persistence_enabled and settings.persist_candles:
+                            now = _dts.now(_ISTs)
+                            in_session = now.weekday() < 5 and _MOs <= now.time() <= _MCs
+                            bucket = now.replace(second=0, microsecond=0)  # 1-min bucket
+                            if in_session and bucket != last_bucket:
+                                try:
+                                    n = await _repo_s.save_stock_option_oi(bucket, data)
+                                    last_bucket = bucket
+                                    logger.info(
+                                        "Persisted %d stock-OI rows @ %s",
+                                        n,
+                                        bucket.strftime("%H:%M"),
+                                    )
+                                except Exception:
+                                    logger.exception("stock-OI persist failed")
+                except Exception as e:
+                    if _is_rate_limited(e):
+                        logger.warning("stock-OI refresh rate-limited; backing off")
+                    else:
+                        logger.exception("stock-OI refresh failed: %r", e)
+                # Aim for one sweep per minute; the sweep itself takes ~50s.
+                await asyncio.sleep(max(2.0, 60.0 - (_t.monotonic() - started)))
+
+        app.state.tasks.append(asyncio.create_task(refresh_stock_option_oi()))
+
+    # Candle persistence is BUFFERED and flushed in batches -- one DB connection
+    # per flush, not one per candle. A task-per-candle exhausted the Neon pool
+    # (QueuePool limit reached) under 210-stock live load.
+    candle_buffer: list = []
+    if settings.persistence_enabled and settings.persist_candles:
+        from app.db import repository
+
+        async def flush_candles():
+            while True:
+                await asyncio.sleep(10)
+                if not candle_buffer:
+                    continue
+                batch = candle_buffer[:]
+                candle_buffer.clear()
+                try:
+                    await repository.save_candles_bulk(batch)
+                except Exception:
+                    logger.exception("candle batch flush failed (%d candles)", len(batch))
+                    # Re-queue (in front, keeping order) so a DB blip retries next
+                    # cycle instead of losing the window. save_candles_bulk is
+                    # ON CONFLICT DO NOTHING, so a partial-then-retry can't dup.
+                    candle_buffer[:0] = batch
+
+        app.state.tasks.append(asyncio.create_task(flush_candles()))
+
+    # Supervised consume loop: a crash in the stream (or a clean end in live
+    # mode) must NOT kill this task permanently -- that would leave the app up
+    # but serving frozen state forever. Restart with a short delay. Replay is
+    # finite, so it exits after one pass instead of looping the recorded day.
+    while True:
+        try:
+            async for candle in source.stream_minute_candles():
+                orch.ingest_minute(candle)
+                if settings.persistence_enabled and settings.persist_candles:
+                    candle_buffer.append(candle)
+                await chart_manager.push_candle(candle)
+        except Exception:
+            logger.exception("candle stream crashed")
+        if settings.replay_mode:
+            break
+        logger.warning("candle stream ended; restarting in 5s")
+        await asyncio.sleep(5)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    orch = Orchestrator()
+    app.state.orchestrator = orch
+    app.state.data_source = _make_data_source(settings)
+    app.state.tasks = []
+
+    # Auth needs the DB (users/otp), so the schema is ensured whenever a DB is
+    # configured. Retry briefly, then let the app boot even if the DB is still
+    # down -- e.g. a cold start landing during provider maintenance. A hard
+    # failure here would take the WHOLE service down (health + non-DB routes
+    # too); instead we come up and serve non-DB traffic. In prod the tables
+    # already exist (create_all is a no-op on an existing schema), so once the
+    # DB is reachable again the DB-backed paths work without re-running this;
+    # only a brand-new empty DB that was unreachable at boot would need a
+    # restart to create tables.
+    from app.db.session import init_models
+
+    for _attempt in range(3):
+        try:
+            await init_models()
+            break
+        except Exception:
+            logger.exception("init_models failed (attempt %d/3)", _attempt + 1)
+            if _attempt < 2:
+                await asyncio.sleep(5)
+    else:
+        logger.error(
+            "DB unreachable at startup -- booting anyway; DB-backed "
+            "features resume when the DB is reachable"
+        )
+
+    # The scheduler runs jobs in a worker THREAD (no event loop there), so the
+    # broadcast must be marshalled onto the main loop via call_soon_threadsafe --
+    # asyncio.create_task() would raise "no running event loop" from the thread.
+    main_loop = asyncio.get_running_loop()
+
+    def on_update(event: str):
+        payload = {"event": event, "updated_at": str(orch.state.updated_at)}
+        try:
+            main_loop.call_soon_threadsafe(
+                lambda: main_loop.create_task(manager.broadcast(payload))
+            )
+        except Exception:
+            logger.exception("on_update broadcast dispatch failed")
+
+    # Write-behind persistence hook (returns a coroutine the scheduler schedules).
+    def on_persist(event: str):
+        if not settings.persistence_enabled:
+            return None
+        from app.db.persistence import persist_for
+
+        return persist_for(event, orch)
+
+    scheduler = build_scheduler(
+        orch,
+        on_update=on_update,
+        on_persist=on_persist,
+        loop=main_loop,
+        source=app.state.data_source,
+    )
+    scheduler.start()
+    app.state.scheduler = scheduler
+
+    # _consume_feed (loads instruments + rehydrates candles +
+    # recomputes the pipeline) is the heavy lifter — ~10-20s on cold start.
+    # It must NOT run before yield: that blocks the event loop and the
+    # frontend's 60s timeout fires before the server can accept a single
+    # request. Start it after yield so the server is live immediately.
+    app.state.tasks.append(asyncio.create_task(_consume_feed(app)))
+
+    logger.info(
+        "DOGE backend started (replay=%s, persistence=%s)",
+        settings.replay_mode,
+        settings.persistence_enabled,
+    )
+
+    # Startup status report: make it visible in the terminal that Redis + the
+    # OI history collector are (or aren't) doing their job, so a misconfig is
+    # caught immediately instead of silently serving uncached data.
+    from app.db.cache import ping_oi_history_cache
+
+    redis_ok, redis_detail = await ping_oi_history_cache()
+    logger.info("[REDIS] %s (REDIS_URL=%s)", redis_detail, settings.redis_url or "<unset>")
+    if redis_ok:
+        logger.info("[REDIS] OI history cache TTL=%ss | serving all users from Redis", settings.oi_history_cache_ttl)
+    logger.info(
+        "[OI COLLECTOR] enabled=%s | interval=%ss | persists ALL tradable expiries so history skips the live-fetch fallback",
+        settings.oi_collector_enabled,
+        settings.oi_collector_interval_seconds,
+    )
+
+    # Initialise a counter the health endpoint can serve in O(1)
+    # instead of iterating every candle in memory on every request.
+    app.state.candles_ingested_count = 0
+
+    try:
+        yield
+    finally:
+        scheduler.shutdown(wait=False)
+        for t in app.state.tasks:
+            t.cancel()
+        await app.state.data_source.close()
+        # Close the optional Redis client (no-op when never opened) so uvicorn
+        # doesn't complain about a lingering loop handle on shutdown.
+        try:
+            from app.db.cache import aclose_oi_history_cache
+
+            await aclose_oi_history_cache()
+        except Exception:
+            logger.exception("Redis cache shutdown failed")
+        if settings.persistence_enabled:
+            from app.db.session import dispose_engine
+
+            await dispose_engine()
+        logger.info("DOGE backend stopped")
+
+
+from app.core.jsonresponse import ISTJSONResponse  # noqa: E402
+
+# ISTJSONResponse converts every datetime in every response to IST (+05:30) so
+# the client always sees Indian Standard Time, never UTC.
+app = FastAPI(
+    title="DOGE Trading Dashboard API",
+    version="0.1.0",
+    lifespan=lifespan,
+    default_response_class=ISTJSONResponse,
+)
+
+# CORS -- required so a browser-based frontend on another origin can call the
+# API. Configurable via CORS_ORIGINS (defaults to "*" for development).
+from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
+
+# Response cache sits INSIDE GZip (it stores the uncompressed body; GZip
+# compresses on the way out) and INSIDE CORS (CORS must stay outermost so
+# preflight is handled before anything else). Middleware order = reverse of
+# add_middleware order, so register cache first, then GZip, then CORS last.
+from app.middleware.cache import ResponseCacheMiddleware  # noqa: E402
+
+app.add_middleware(ResponseCacheMiddleware, ttl_seconds=get_settings().response_cache_ttl)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+_cors = get_settings().cors_origin_list
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors,
+    allow_credentials="*" not in _cors,  # cannot use credentials with wildcard
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+from fastapi import Depends  # noqa: E402
+
+app.include_router(auth_router, prefix="/api")
+# All dashboard DATA endpoints require a valid access token -- attaching the
+# dependency at include time gates every route in the router at once (no
+# per-endpoint edits, and a new route can't accidentally ship unprotected).
+app.include_router(dashboard_router, prefix="/api", dependencies=[Depends(get_current_user)])
+app.include_router(mpi_router, prefix="/api", dependencies=[Depends(get_current_user)])
+app.include_router(dmpe_router, dependencies=[Depends(get_current_user)])
+app.include_router(journal_router, prefix="/api")
+app.include_router(signals_router)  # auth handled per-route inside signals.py
+app.include_router(watchlist_router)  # auth handled per-route inside watchlist.py
+app.include_router(chat_router)  # auth handled per-route inside chat.py
+app.include_router(news_router)  # auth handled per-route inside news.py
+# Static files (locally downloaded logos etc.)
+import os as _os  # noqa: E402
+
+_static_dir = _os.path.join(_os.path.dirname(__file__), "static")
+app.mount("/static", StaticFiles(directory=_static_dir), name="static")
+
+
+@app.get("/api/version")
+async def version():
+    """Deploy marker -- confirms which build is actually running.
+
+    `commit` comes from RENDER_GIT_COMMIT (injected by Render at deploy time),
+    so one curl definitively answers "which code is live?" -- a hardcoded label
+    can't (it only changes when someone remembers to bump it).
+    """
+    import os
+    from app.core.config import get_settings
+
+    return {
+        "build": "equity-prices-cz-closed-hours-v7",
+        "commit": os.environ.get("RENDER_GIT_COMMIT", "unknown")[:12],
+        "price_source": "futures" if get_settings().use_futures_prices else "equity",
+        "auth": "purpose-scoped-otp-v2",
+    }
+
+
+@app.api_route("/api/health", methods=["GET", "HEAD"])
+async def health():
+    orch: Orchestrator = app.state.orchestrator
+    # Cached counter: _bg_boot updates this after rehydration so
+    # the health endpoint stays O(1) — no full-candle-book iteration.
+    return {
+        "status": "ok",
+        "instruments": len(orch.instruments),
+        "direction": orch.state.market_direction.value,
+        "sp_finalized": orch.state.sp_finalized,
+        "updated_at": orch.state.updated_at,
+        "oi": getattr(app.state, "oi_status", {"note": "replay mode / no OI"}),
+        "oi_stocks": len(orch.state.stock_oi),
+        "candles_ingested": getattr(app.state, "candles_ingested_count", 0),
+        "stocks_with_price": sum(1 for p in orch.last_prices.values() if p > 0),
+    }
+
+
+async def _fetch_market_status_from_nse():
+    """
+    Fetch live market status from NSE APIs with proper session handling.
+    Returns dict with status data or None on failure.
+    """
+    from datetime import datetime, time
+    from zoneinfo import ZoneInfo
+    import httpx
+
+    IST = ZoneInfo("Asia/Kolkata")
+    now = datetime.now(IST)
+    today_str = now.date().isoformat()
+
+    MARKET_OPEN = time(9, 15)
+    MARKET_CLOSE = time(15, 30)
+
+    holiday_name = None
+    live_status = None
+
+    # NSE requires session cookies - first hit homepage to establish session
+    base_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Connection": "keep-alive",
+        "Referer": "https://www.nseindia.com/",
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-origin",
+    }
+
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        # Step 1: Initialize session by hitting homepage (gets cookies like nseappid, nsit, etc.)
+        try:
+            home_resp = await client.get("https://www.nseindia.com", headers=base_headers)
+            logger.info(f"NSE homepage: status={home_resp.status_code}, cookies={list(client.cookies.keys())}")
+        except Exception as e:
+            logger.warning(f"NSE homepage failed: {e}")
+
+        # Step 2: Now call APIs with established session cookies
+        api_headers = {
+            **base_headers,
+            "Accept": "application/json",
+        }
+
+        # 1. Holiday name (if today is holiday)
+        try:
+            holiday_resp = await client.get(
+                "https://www.nseindia.com/api/holiday-master?type=trading",
+                headers=api_headers
+            )
+            logger.info(f"NSE holiday-master: status={holiday_resp.status_code}")
+            if holiday_resp.status_code == 200:
+                data = holiday_resp.json()
+                logger.debug(f"NSE holiday data keys: {list(data.keys())}")
+                for holiday in data.get("FO", []) + data.get("CM", []):
+                    trading_date = holiday.get("tradingDate")
+                    if trading_date:
+                        try:
+                            dt = datetime.strptime(trading_date, "%d-%b-%Y").date()
+                            if dt.isoformat() == today_str:
+                                holiday_name = holiday.get("description") or holiday.get("name")
+                                break
+                        except ValueError:
+                            pass
+            else:
+                logger.warning(f"NSE holiday-master non-200: {holiday_resp.status_code}, text={holiday_resp.text[:200]}")
+        except Exception as e:
+            logger.warning(f"NSE holiday-master error: {e}")
+
+        # 2. Live market status
+        try:
+            status_resp = await client.get(
+                "https://www.nseindia.com/api/marketStatus",
+                headers=api_headers
+            )
+            logger.info(f"NSE marketStatus: status={status_resp.status_code}")
+            if status_resp.status_code == 200:
+                data = status_resp.json()
+                logger.debug(f"NSE marketStatus keys: {list(data.keys())}")
+                market_state = data.get("marketState", [])
+                for market in market_state:
+                    if market.get("market") in ["Capital Market", "Equity", "F&O", "Equity Derivatives"]:
+                        status = market.get("marketStatus", "").strip().lower()
+                        if status in ["open", "close", "pre-open", "pre_open", "preopen"]:
+                            live_status = "PRE_OPEN" if "pre" in status else status.upper()
+                            break
+            else:
+                logger.warning(f"NSE marketStatus non-200: {status_resp.status_code}, text={status_resp.text[:200]}")
+        except Exception as e:
+            logger.warning(f"NSE marketStatus error: {e}")
+
+    if live_status is None and holiday_name is None:
+        # NSE completely blocked - fall back to local schedule calculation
+        logger.info("NSE API blocked/unreachable, falling back to local schedule calculation")
+        return _calculate_local_market_status(now, IST, MARKET_OPEN, MARKET_CLOSE)
+
+    if live_status == "OPEN":
+        next_close = datetime.combine(now.date(), MARKET_CLOSE, tzinfo=IST)
+        return {
+            "status": "open",
+            "source": "nse_api",
+            "is_trading_day": True,
+            "next_change": next_close.isoformat(),
+            "message": "Market open (NSE: OPEN)",
+            "holiday_name": None,
+        }
+
+    if live_status == "PRE_OPEN":
+        next_open = datetime.combine(now.date(), MARKET_OPEN, tzinfo=IST)
+        return {
+            "status": "pre-open",
+            "source": "nse_api",
+            "is_trading_day": True,
+            "next_change": next_open.isoformat(),
+            "message": "Pre-open session (NSE: PRE_OPEN)",
+            "holiday_name": None,
+        }
+
+    if holiday_name:
+        next_open = _next_trading_day_open(now, None, MARKET_OPEN, IST)
+        return {
+            "status": "closed",
+            "source": "nse_api",
+            "is_trading_day": False,
+            "next_change": next_open.isoformat() if next_open else None,
+            "message": f"Market holiday: {holiday_name}",
+            "holiday_name": holiday_name,
+        }
+
+    if now.weekday() >= 5:
+        next_open = _next_trading_day_open(now, None, MARKET_OPEN, IST)
+        return {
+            "status": "closed",
+            "source": "nse_api",
+            "is_trading_day": False,
+            "next_change": next_open.isoformat() if next_open else None,
+            "message": "Weekend - market closed (NSE: CLOSED)",
+            "holiday_name": None,
+        }
+
+    current_time = now.time()
+    if current_time < MARKET_OPEN:
+        next_open = datetime.combine(now.date(), MARKET_OPEN, tzinfo=IST)
+        return {
+            "status": "pre-open",
+            "source": "nse_api",
+            "is_trading_day": True,
+            "next_change": next_open.isoformat(),
+            "message": "Pre-open session (before 09:15 IST)",
+            "holiday_name": None,
+        }
+    else:
+        next_open = _next_trading_day_open(now, None, MARKET_OPEN, IST)
+        return {
+            "status": "post-close",
+            "source": "nse_api",
+            "is_trading_day": True,
+            "next_change": next_open.isoformat() if next_open else None,
+            "message": "Market closed (post-market, NSE: CLOSED)",
+            "holiday_name": None,
+        }
+
+
+@app.api_route("/api/market-status", methods=["GET", "HEAD"])
+async def market_status():
+    """
+    Public market status endpoint - no auth required.
+    Uses in-memory cache with adaptive TTL based on next_change timestamp.
+    """
+    import time as _time
+    global _market_status_cache
+    now_ts = _time.time()
+
+    # Return cached data if still valid
+    if _market_status_cache["data"] and now_ts < _market_status_cache["expires_at"]:
+        cached = _market_status_cache["data"].copy()
+        cached["source"] = cached.get("source", "nse_api") + "_cached"
+        return cached
+
+    # Cache miss or expired - fetch fresh from NSE
+    fresh_data = await _fetch_market_status_from_nse()
+
+    # The fallback logic is now handled inside _fetch_market_status_from_nse()
+    # when NSE is blocked, it returns local schedule calculation with source="fallback_schedule"
+
+    if fresh_data is None:
+        # NSE APIs failed - return error but don't cache the failure
+        return {
+            "status": "unknown",
+            "source": "nse_api_failed",
+            "is_trading_day": None,
+            "next_change": None,
+            "message": "Unable to fetch market status from NSE",
+            "holiday_name": None,
+        }
+
+    # Calculate adaptive TTL from next_change timestamp
+    next_change_str = fresh_data.get("next_change")
+    if next_change_str:
+        try:
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            IST = ZoneInfo("Asia/Kolkata")
+            next_change = datetime.fromisoformat(next_change_str.replace('Z', '+00:00'))
+            now_ist = datetime.now(IST)
+            # TTL = time until next_change, clamped to [30s, 5min]
+            ttl_seconds = max(30, min(300, (next_change - now_ist).total_seconds()))
+        except Exception:
+            # Fallback: 30s during market hours, 5min outside
+            from app.core.timeframes import IST as IST_TF
+            from datetime import time as dt_time
+            now_ist = datetime.now(IST_TF)
+            MARKET_OPEN = dt_time(9, 15)
+            MARKET_CLOSE = dt_time(15, 30)
+            is_open = MARKET_OPEN <= now_ist.time() < MARKET_CLOSE and now_ist.weekday() < 5
+            ttl_seconds = 30 if is_open else 300
+    else:
+        # No next_change - default to 30s
+        ttl_seconds = 30
+
+    _market_status_cache["data"] = fresh_data
+    _market_status_cache["expires_at"] = now_ts + ttl_seconds
+
+    return fresh_data
+
+
+def _next_trading_day_open(now: datetime, holiday_name: str | None, open_time: time, IST) -> datetime | None:
+    """Find next trading day 09:15 - simplified to next weekday."""
+    from datetime import timedelta, datetime as dt_datetime
+    next_day = now.date() + timedelta(days=1)
+    for _ in range(14):
+        if next_day.weekday() < 5:
+            return dt_datetime.combine(next_day, open_time, tzinfo=IST)
+        next_day += timedelta(days=1)
+    return None
+
+
+def _calculate_local_market_status(now: datetime, IST, MARKET_OPEN: time, MARKET_CLOSE: time) -> dict:
+    """
+    Calculate market status based on local schedule (IST timezone).
+    Used as fallback when NSE APIs are blocked/unreachable.
+    """
+    from datetime import datetime as dt_datetime
+    current_time = now.time()
+    weekday = now.weekday()  # 0=Monday, 5=Saturday, 6=Sunday
+
+    # Weekend check
+    if weekday >= 5:
+        next_open = _next_trading_day_open(now, None, MARKET_OPEN, IST)
+        return {
+            "status": "closed",
+            "source": "fallback_schedule",
+            "is_trading_day": False,
+            "next_change": next_open.isoformat() if next_open else None,
+            "message": "Weekend - market closed (local schedule)",
+            "holiday_name": None,
+        }
+
+    # Pre-open session (before 09:15)
+    if current_time < MARKET_OPEN:
+        next_open = dt_datetime.combine(now.date(), MARKET_OPEN, tzinfo=IST)
+        return {
+            "status": "pre-open",
+            "source": "fallback_schedule",
+            "is_trading_day": True,
+            "next_change": next_open.isoformat(),
+            "message": "Pre-open session (before 09:15 IST, local schedule)",
+            "holiday_name": None,
+        }
+
+    # Market open (09:15 - 15:30)
+    if MARKET_OPEN <= current_time < MARKET_CLOSE:
+        next_close = dt_datetime.combine(now.date(), MARKET_CLOSE, tzinfo=IST)
+        return {
+            "status": "open",
+            "source": "fallback_schedule",
+            "is_trading_day": True,
+            "next_change": next_close.isoformat(),
+            "message": "Market open (local schedule)",
+            "holiday_name": None,
+        }
+
+    # Post-close (after 15:30)
+    next_open = _next_trading_day_open(now, None, MARKET_OPEN, IST)
+    return {
+        "status": "post-close",
+        "source": "fallback_schedule",
+        "is_trading_day": True,
+        "next_change": next_open.isoformat() if next_open else None,
+        "message": "Market closed (post-market, local schedule)",
+        "holiday_name": None,
+    }
+
+
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await manager.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()  # keepalive; we only push
+    except WebSocketDisconnect:
+        await manager.disconnect(ws)
+
+
+@app.websocket("/ws/chart")
+async def ws_chart_endpoint(ws: WebSocket):
+    """Per-symbol live candle feed (see app/api/chart_ws.py for the protocol)."""
+    import json
+
+    from app.api.chart_ws import chart_manager
+
+    await chart_manager.connect(ws)
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue  # ignore malformed frames
+            if not isinstance(msg, dict):
+                continue
+            action = msg.get("action")
+            symbols = msg.get("symbols") or []
+            if isinstance(symbols, str):
+                symbols = [symbols]
+            if not isinstance(symbols, list):
+                continue
+            symbols = [s.strip().upper() for s in symbols if isinstance(s, str) and s and s.strip()]
+            if action == "subscribe":
+                await chart_manager.subscribe(ws, symbols)
+            elif action == "unsubscribe":
+                await chart_manager.unsubscribe(ws, symbols)
+    except WebSocketDisconnect:
+        await chart_manager.disconnect(ws)

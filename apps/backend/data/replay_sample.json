@@ -1,0 +1,3461 @@
+{
+  "instruments": [
+    {
+      "symbol": "OFSS",
+      "token": "1000",
+      "sector": "IT",
+      "is_nifty": true,
+      "is_liquid": false
+    },
+    {
+      "symbol": "INFY",
+      "token": "1001",
+      "sector": "IT",
+      "is_nifty": true,
+      "is_liquid": false
+    },
+    {
+      "symbol": "TCS",
+      "token": "1002",
+      "sector": "IT",
+      "is_nifty": true,
+      "is_liquid": false
+    },
+    {
+      "symbol": "WIPRO",
+      "token": "1003",
+      "sector": "IT",
+      "is_nifty": true,
+      "is_liquid": false
+    },
+    {
+      "symbol": "HCLTECH",
+      "token": "1004",
+      "sector": "IT",
+      "is_nifty": true,
+      "is_liquid": false
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "token": "1005",
+      "sector": "FMCG",
+      "is_nifty": true,
+      "is_liquid": false
+    }
+  ],
+  "indices": {
+    "NIFTY 50": 0.85,
+    "BANK NIFTY": 0.6,
+    "NIFTY IT": 1.8
+  },
+  "minutes": [
+    {
+      "symbol": "OFSS",
+      "time": "09:15",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:16",
+      "open": 10520,
+      "high": 10630,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:17",
+      "open": 10520,
+      "high": 10520,
+      "low": 10410,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:18",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:19",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:20",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:21",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:22",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:23",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:24",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:25",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:26",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:27",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:28",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:29",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:30",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:31",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:32",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:33",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:34",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:35",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:36",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:37",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:38",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:39",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:40",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:41",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:42",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:43",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:44",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:45",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:46",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:47",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:48",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:49",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:50",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:51",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:52",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:53",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:54",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:55",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:56",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:57",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:58",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "09:59",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:00",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:01",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:02",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:03",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:04",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:05",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:06",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:07",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:08",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:09",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:10",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:11",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:12",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:13",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10520
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:14",
+      "open": 10520,
+      "high": 10520,
+      "low": 10520,
+      "close": 10500
+    },
+    {
+      "symbol": "OFSS",
+      "time": "10:22",
+      "open": 10635,
+      "high": 10636,
+      "low": 10634,
+      "close": 10635
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:15",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:16",
+      "open": 1870,
+      "high": 1925,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:17",
+      "open": 1870,
+      "high": 1870,
+      "low": 1860,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:18",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:19",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:20",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:21",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:22",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:23",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:24",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:25",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:26",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:27",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:28",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:29",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:30",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:31",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:32",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:33",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:34",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:35",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:36",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:37",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:38",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:39",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:40",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:41",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:42",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:43",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:44",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:45",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:46",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:47",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:48",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:49",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:50",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:51",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:52",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:53",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:54",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:55",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:56",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:57",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:58",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "09:59",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:00",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:01",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:02",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:03",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:04",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:05",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:06",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:07",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:08",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:09",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:10",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:11",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:12",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:13",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1870
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:14",
+      "open": 1870,
+      "high": 1870,
+      "low": 1870,
+      "close": 1923
+    },
+    {
+      "symbol": "INFY",
+      "time": "10:22",
+      "open": 1930,
+      "high": 1931,
+      "low": 1929,
+      "close": 1930
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:15",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:16",
+      "open": 3800,
+      "high": 3860,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:17",
+      "open": 3800,
+      "high": 3800,
+      "low": 3790,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:18",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:19",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:20",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:21",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:22",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:23",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:24",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:25",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:26",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:27",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:28",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:29",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:30",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:31",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:32",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:33",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:34",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:35",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:36",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:37",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:38",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:39",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:40",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:41",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:42",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:43",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:44",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:45",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:46",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:47",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:48",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:49",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:50",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:51",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:52",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:53",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:54",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:55",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:56",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:57",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:58",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "09:59",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:00",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:01",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:02",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:03",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:04",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:05",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:06",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:07",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:08",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:09",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:10",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:11",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:12",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:13",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3800
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:14",
+      "open": 3800,
+      "high": 3800,
+      "low": 3800,
+      "close": 3850
+    },
+    {
+      "symbol": "TCS",
+      "time": "10:22",
+      "open": 3865,
+      "high": 3866,
+      "low": 3864,
+      "close": 3865
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:15",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:16",
+      "open": 450,
+      "high": 460,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:17",
+      "open": 450,
+      "high": 450,
+      "low": 445,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:18",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:19",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:20",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:21",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:22",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:23",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:24",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:25",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:26",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:27",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:28",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:29",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:30",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:31",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:32",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:33",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:34",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:35",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:36",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:37",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:38",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:39",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:40",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:41",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:42",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:43",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:44",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:45",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:46",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:47",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:48",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:49",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:50",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:51",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:52",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:53",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:54",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:55",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:56",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:57",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:58",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "09:59",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:00",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:01",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:02",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:03",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:04",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:05",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:06",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:07",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:08",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:09",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:10",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:11",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:12",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:13",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 450
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:14",
+      "open": 450,
+      "high": 450,
+      "low": 450,
+      "close": 456
+    },
+    {
+      "symbol": "WIPRO",
+      "time": "10:22",
+      "open": 465,
+      "high": 466,
+      "low": 464,
+      "close": 465
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:15",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:16",
+      "open": 1450,
+      "high": 1470,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:17",
+      "open": 1450,
+      "high": 1450,
+      "low": 1445,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:18",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:19",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:20",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:21",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:22",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:23",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:24",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:25",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:26",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:27",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:28",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:29",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:30",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:31",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:32",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:33",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:34",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:35",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:36",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:37",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:38",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:39",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:40",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:41",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:42",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:43",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:44",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:45",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:46",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:47",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:48",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:49",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:50",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:51",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:52",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:53",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:54",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:55",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:56",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:57",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:58",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "09:59",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:00",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:01",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:02",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:03",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:04",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:05",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:06",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:07",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:08",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:09",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:10",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:11",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:12",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:13",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1450
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:14",
+      "open": 1450,
+      "high": 1450,
+      "low": 1450,
+      "close": 1452
+    },
+    {
+      "symbol": "HCLTECH",
+      "time": "10:22",
+      "open": 1475,
+      "high": 1476,
+      "low": 1474,
+      "close": 1475
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:15",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:16",
+      "open": 1105,
+      "high": 1109,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:17",
+      "open": 1105,
+      "high": 1105,
+      "low": 1100,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:18",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:19",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:20",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:21",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:22",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:23",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:24",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:25",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:26",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:27",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:28",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:29",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:30",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:31",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:32",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:33",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:34",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:35",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:36",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:37",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:38",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:39",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:40",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:41",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:42",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:43",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:44",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:45",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:46",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:47",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:48",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:49",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:50",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:51",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:52",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:53",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:54",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:55",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:56",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:57",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:58",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "09:59",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:00",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:01",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:02",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:03",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:04",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:05",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:06",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:07",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:08",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:09",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:10",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:11",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:12",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:13",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:14",
+      "open": 1105,
+      "high": 1105,
+      "low": 1105,
+      "close": 1106
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:15",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:16",
+      "open": 1104,
+      "high": 1107,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:17",
+      "open": 1104,
+      "high": 1104,
+      "low": 1101,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:18",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:19",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:20",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:21",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:22",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:23",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:24",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:25",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:26",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:27",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:28",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:29",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:30",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:31",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:32",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:33",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:34",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:35",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:36",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:37",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:38",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:39",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:40",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:41",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:42",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:43",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:44",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:45",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:46",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:47",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:48",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:49",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:50",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:51",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:52",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:53",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:54",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:55",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:56",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:57",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:58",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "10:59",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:00",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:01",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:02",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:03",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:04",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:05",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:06",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:07",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:08",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:09",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:10",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:11",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:12",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:13",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1104
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:14",
+      "open": 1104,
+      "high": 1104,
+      "low": 1104,
+      "close": 1105
+    },
+    {
+      "symbol": "TATACONSUMER",
+      "time": "11:44",
+      "open": 1112,
+      "high": 1113,
+      "low": 1111,
+      "close": 1112
+    }
+  ]
+}

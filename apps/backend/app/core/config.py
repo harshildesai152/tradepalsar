@@ -1,0 +1,146 @@
+"""Application configuration, loaded from environment / .env."""
+
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # Angel One SmartAPI
+    angel_api_key: str = ""
+    angel_client_id: str = ""
+    angel_password: str = ""
+    angel_totp_secret: str = ""
+
+    # Market timings (IST). Stored as "HH:MM" strings, parsed in core.timeframes.
+    market_open: str = "09:15"
+    market_close: str = "15:30"
+
+    # Engine
+    replay_mode: bool = False
+    replay_file: str = "data/replay_sample.json"
+    # Price source for stocks: futures (nearest-expiry FUTSTK) vs cash equity.
+    # EQUITY by default (decision 2026-07-02): candles/CZ/SP must match the
+    # stock chart the trader compares against. OI always uses futures tokens.
+    use_futures_prices: bool = False
+
+    # Persistence (Neon Postgres in production; SQLite for local/tests).
+    # Neon example: postgresql+asyncpg://user:pass@ep-xxx.region.aws.neon.tech/db
+    database_url: str = "sqlite+aiosqlite:///./doge.db"
+    # Persist raw 1-minute candles? They're the only bulky table and get a TTL.
+    persist_candles: bool = True
+    # Days to keep 1-minute candles before the daily cleanup job deletes them.
+    # Signal tables (CZ/breakout/SP/sector) are never auto-deleted. Kept short
+    # (Neon free-tier storage) -- only the last few sessions are needed for
+    # backfill/rehydrate; older raw candles are dropped daily.
+    candle_retention_days: int = 4
+    # Write engine outputs to the DB at all (off = pure in-memory, e.g. tests).
+    persistence_enabled: bool = True
+
+    log_level: str = "INFO"
+
+    # --- Dev / testing overrides --------------------------------------------
+    # When true, OTP verification is SKIPPED (any 6-digit code works).
+    # Also allows register without send-otp first. FOR LOCAL TESTING ONLY.
+    dev_bypass_otp: bool = False
+
+    # --- Response caching / compression ------------------------------------
+    # How long a dashboard GET response is served from the in-memory cache
+    # (the frontend polls /api/stocks on ~10s ticks; a few-second-old answer is
+    # fine and avoids rebuilding the 210-stock payload on every hit).
+    response_cache_ttl: int = 5
+
+    # --- OI analytics: Redis cache + full-expiry collector -----------------
+    # Optional Redis URL (e.g. "redis://user:pass@host:6379/0"). Empty disables
+    # the Redis cache entirely (the history endpoint then computes every time,
+    # and nothing is cached across users). Backed by redis.asyncio.
+    redis_url: str = ""
+    # How long a computed /api/oi-analytics/{index}/history response is served
+    # from Redis. Data only changes on a 3-min bucket rollover, so this stays a
+    # little under 180s (default 150s) — short enough to stay fresh, long enough
+    # that repeat reads (the 100k-user case) never hit the DB or Angel One.
+    oi_history_cache_ttl: int = 150
+    # Background collector: persist ALL tradable expiries (not just the nearest
+    # ~6) so a history request for any offered expiry is served from the DB
+    # instead of triggering the slow synchronous Angel live-fetch fallback.
+    oi_collector_enabled: bool = True
+    # Cadence of the all-expiry collector in seconds. It is low-priority and
+    # budget-guarded (skips when Angel's shared REST budget is low), so far-out
+    # expiries get captured at roughly this cadence rather than every 3 min.
+    oi_collector_interval_seconds: int = 150
+
+    # --- Render warm-up -----------------------------------------------------
+    # Render's free tier spins the instance down after ~15 min idle. A periodic
+    # ping to the app's own external URL keeps it awake once running. The URL is
+    # auto-derived from RENDER_EXTERNAL_URL (set by Render) unless overridden.
+    warm_ping_enabled: bool = True
+    warm_ping_interval_seconds: int = 600  # every 10 min < 15 min idle cutoff
+    warm_ping_url: str = ""  # "" -> RENDER_EXTERNAL_URL
+
+    @property
+    def warm_ping_target(self) -> str:
+        """External base URL used for the keep-alive ping, or "" if unknown."""
+        if self.warm_ping_url.strip():
+            return self.warm_ping_url.strip().rstrip("/")
+        return os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+
+    # Stock logos. Angel's feed carries no logo, so we attach a URL per symbol.
+    # logo.dev serves real NSE logos by "<SYMBOL>.NS" but needs a publishable
+    # token (free tier); set LOGO_DEV_TOKEN to enable real logos. Without it,
+    # every stock still gets a clean generated badge (ui-avatars) so the logo
+    # field is never empty and never a broken image.
+    logo_dev_token: str = ""
+
+    # CORS: comma-separated allowed origins for the browser frontend.
+    # Defaults cover the deployed Vercel frontend + local dev. Override with the
+    # CORS_ORIGINS env var (use "*" to allow any origin during early dev).
+    cors_origins: str = (
+        "https://stockmarket-tau.vercel.app,"
+        "https://tradepalsarfrontend.vercel.app,"
+        "http://localhost:3000,"
+        "http://localhost:5173"
+    )
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    # --- Auth ---------------------------------------------------------------
+    # Secret for signing JWTs. MUST be overridden in prod via JWT_SECRET.
+    jwt_secret: str = "dev-only-change-me-in-production"
+    jwt_algorithm: str = "HS256"
+    access_token_minutes: int = 15  # short-lived access token
+    refresh_token_days: int = 7  # long-lived refresh (HTTP-only cookie)
+    otp_ttl_minutes: int = 10  # how long a registration OTP is valid
+    # OTP anti-abuse:
+    otp_resend_cooldown_seconds: int = 60  # min gap between send-otp calls
+    otp_max_sends_per_window: int = 5  # resends allowed per window
+    otp_send_window_minutes: int = 60  # resend-count window
+    otp_max_verify_fails: int = 5  # failed verifies before lockout
+    otp_lockout_minutes: int = 15  # lockout duration after too many fails
+    # Simple per-IP+email request rate limiting on auth endpoints:
+    auth_rate_limit: int = 10  # requests
+    auth_rate_window_seconds: int = 60  # per this window
+    # Refresh cookie attributes. Cross-site (Vercel <-> Render) needs
+    # SameSite=None + Secure. Set cookie_domain only if you need it shared.
+    cookie_secure: bool = True
+    cookie_samesite: str = "none"  # "none" | "lax" | "strict"
+    cookie_domain: str = ""  # empty = host-only cookie
+
+    # --- Email (Brevo / SendGrid-family transactional API) ------------------
+    brevo_api_key: str = ""  # empty -> OTP is logged instead of sent
+    # Must be a Brevo-VERIFIED sender. Currently the verified sender is the
+    # Gmail address below; using an unverified from-address silently fails to
+    # deliver. Verify a domain in Brevo to use a branded no-reply@ later.
+    email_from: str = "rikenjasoliya19@gmail.com"
+    email_from_name: str = "Trade Palsar"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

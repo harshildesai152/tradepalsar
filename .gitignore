@@ -1,0 +1,58 @@
+# Secrets -- never commit (defense-in-depth; backend/ has its own too)
+.env
+*.env
+!*.env.example
+.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Databases
+*.db
+*.sqlite3
+
+# Generated replay data (keep the sample)
+apps/backend/data/replay_*.json
+!apps/backend/data/replay_sample.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Claude Code
+.claude/
+.claudeignore
+skills-lock.json
+
+# Graphify code-graph output
+graphify-out/
+apps/backend/graphify-out/
+
+# Stray artifacts
+nul
+*.next-dev.log
+
+# Local dev / debug scripts
+apps/backend/check_cz.py
+apps/backend/check_sp.py
+export_db.py
+db_export/
+cz_indicator.pine
+
+# dev/runtime logs
+*.log
+
+# Hive / agent state (chat files) -- never commit
+hive/
+roster-backups/
+roster.json
+roster.json.before-auto-fix
+roster.json.backup
+roster.json.*

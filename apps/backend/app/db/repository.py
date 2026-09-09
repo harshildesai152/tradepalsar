@@ -1,0 +1,1638 @@
+"""Repository layer -- write-behind persistence + retention + rehydration.
+
+The engine stays in-memory and authoritative for live serving. After each
+scheduled run, the orchestrator hands its fresh state here to be durably
+written. None of these functions are on the hot path of serving an API read.
+
+All writes are idempotent per (trade_date, key) via upserts/merges so a job
+that re-runs in the same day overwrites rather than duplicating.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime, time, timedelta
+
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.timeframes import IST
+from app.db import models
+from app.db.session import get_engine, get_sessionmaker
+from app.models.domain import Candle
+
+logger = logging.getLogger(__name__)
+
+
+def _today_ist() -> date:
+    return datetime.now(IST).date()
+
+
+def _expiry_sort_key(exp: str):
+    """Sort Angel expiry strings ("03SEP2026") chronologically."""
+    try:
+        return datetime.strptime(exp.upper(), "%d%b%Y")
+    except ValueError:
+        return datetime.max
+
+
+def _upsert_stmt(table, index_elements: list[str]):
+    """Dialect-aware INSERT .. ON CONFLICT DO UPDATE builder."""
+    dialect = get_engine().dialect.name
+    if dialect == "postgresql":
+        return pg_insert(table), index_elements
+    if dialect == "sqlite":
+        return sqlite_insert(table), index_elements
+    raise RuntimeError(f"Unsupported dialect for upsert: {dialect}")
+
+
+# --- instruments -------------------------------------------------------------
+
+
+async def load_instruments() -> list:
+    """Read the persisted F&O universe back as domain Instruments.
+
+    Used by replay/local startup to run the engine against the full universe
+    (all sectors) instead of the handful in the replay sample file.
+    """
+    from app.models.domain import Instrument as DomainInstrument
+
+    sm = get_sessionmaker()
+    async with sm() as session:  # type: AsyncSession
+        rows = (await session.execute(select(models.Instrument))).scalars().all()
+    return [
+        DomainInstrument(
+            symbol=r.symbol,
+            token=r.token,
+            name=r.name,
+            sector=r.sector,
+            is_nifty=r.is_nifty,
+            is_liquid=r.is_liquid,
+            is_fo=r.is_fo,
+        )
+        for r in rows
+    ]
+
+
+async def save_instruments(instruments: list) -> None:
+    sm = get_sessionmaker()
+    now = datetime.now(IST)
+    async with sm() as session:  # type: AsyncSession
+        for inst in instruments:
+            stmt, idx = _upsert_stmt(models.Instrument, ["symbol"])
+            values = dict(
+                symbol=inst.symbol,
+                token=inst.token,
+                name=inst.name,
+                sector=inst.sector,
+                is_nifty=inst.is_nifty,
+                is_liquid=inst.is_liquid,
+                is_fo=inst.is_fo,
+                updated_at=now,
+            )
+            stmt = stmt.values(**values).on_conflict_do_update(
+                index_elements=idx,
+                set_={k: values[k] for k in values if k != "symbol"},
+            )
+            await session.execute(stmt)
+        await session.commit()
+
+
+# --- candles (TTL table) -----------------------------------------------------
+
+
+async def save_candle(candle: Candle) -> None:
+    if not get_settings().persist_candles:
+        return
+    sm = get_sessionmaker()
+    async with sm() as session:
+        stmt, idx = _upsert_stmt(models.Candle1m, ["symbol", "start"])
+        values = dict(
+            symbol=candle.symbol,
+            trade_date=candle.start.astimezone(IST).date(),
+            start=candle.start,
+            open=candle.open,
+            high=candle.high,
+            low=candle.low,
+            close=candle.close,
+            volume=candle.volume,
+        )
+        stmt = stmt.values(**values).on_conflict_do_nothing(index_elements=idx)
+        await session.execute(stmt)
+        await session.commit()
+
+
+async def save_candles_bulk(candles: list[Candle], overwrite: bool = False) -> int:
+    """Batch-insert candles (used by periodic flush). Returns count attempted.
+
+    Default is ON CONFLICT DO NOTHING -- the live flush must never clobber an
+    already-stored candle. Pass overwrite=True for authoritative reconciliation
+    from getCandleData, where the REST OHLCV IS the source of truth and should
+    replace any drifted live-tick candle for the same (symbol, start).
+    """
+    if not get_settings().persist_candles or not candles:
+        return 0
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = [
+            dict(
+                symbol=c.symbol,
+                trade_date=c.start.astimezone(IST).date(),
+                start=c.start,
+                open=c.open,
+                high=c.high,
+                low=c.low,
+                close=c.close,
+                volume=c.volume,
+            )
+            for c in candles
+        ]
+        stmt, idx = _upsert_stmt(models.Candle1m, ["symbol", "start"])
+        stmt = stmt.values(rows)
+        if overwrite:
+            stmt = stmt.on_conflict_do_update(
+                index_elements=idx,
+                set_=dict(
+                    trade_date=stmt.excluded.trade_date,
+                    open=stmt.excluded.open,
+                    high=stmt.excluded.high,
+                    low=stmt.excluded.low,
+                    close=stmt.excluded.close,
+                    volume=stmt.excluded.volume,
+                ),
+            )
+        else:
+            stmt = stmt.on_conflict_do_nothing(index_elements=idx)
+        await session.execute(stmt)
+        await session.commit()
+    return len(candles)
+
+
+async def save_oi_5m(bucket: datetime, oi_raw: dict[str, dict]) -> int:
+    """Persist a 5-minute OI snapshot for every symbol in `oi_raw`.
+
+    `oi_raw` is the fetch_oi() shape: symbol -> {ltp, price_change_pct, oi, ...}.
+    Idempotent on (symbol, bucket): a re-run for the same bucket updates in
+    place, so overlapping refreshes never duplicate. Rides the candle TTL.
+    """
+    if not get_settings().persist_candles or not oi_raw:
+        return 0
+    trade_date = bucket.astimezone(IST).date()
+    rows = [
+        dict(
+            symbol=sym,
+            trade_date=trade_date,
+            bucket=bucket,
+            oi=float(r.get("oi", 0) or 0),
+            ltp=float(r.get("ltp", 0) or 0),
+            price_change_pct=float(r.get("price_change_pct", 0) or 0),
+        )
+        for sym, r in oi_raw.items()
+    ]
+    if not rows:
+        return 0
+    sm = get_sessionmaker()
+    async with sm() as session:
+        stmt, idx = _upsert_stmt(models.OI5m, ["symbol", "bucket"])
+        stmt = stmt.values(rows).on_conflict_do_update(
+            index_elements=idx,
+            set_=dict(
+                oi=stmt.excluded.oi,
+                ltp=stmt.excluded.ltp,
+                price_change_pct=stmt.excluded.price_change_pct,
+            ),
+        )
+        await session.execute(stmt)
+        await session.commit()
+    return len(rows)
+
+
+async def save_index_oi_5m(bucket: datetime, analytics_by_index: dict[str, dict]) -> int:
+    """Persist a 3-minute snapshot of every index's FULL option-chain OI.
+
+    `analytics_by_index` is index_name -> OIAnalytics.model_dump() (the shape
+    orchestrator.state.oi_analytics holds): {expiry, spot, atm_strike,
+    total_call_oi, total_put_oi, pcr_oi, ..., strikes:[{strike, call_oi, ...}]}.
+
+    Writes both tables in one transaction:
+      * one IndexOISummary5m row per index
+      * one IndexOIStrike5m row per (index, strike)
+    Idempotent on (index, bucket[, strike]): a re-run for the same bucket
+    updates in place, so overlapping refreshes never duplicate. Returns the
+    number of strike rows written.
+    """
+    if not get_settings().persist_candles or not analytics_by_index:
+        return 0
+    trade_date = bucket.astimezone(IST).date()
+
+    summary_rows = []
+    strike_rows = []
+    seen_summaries = set()
+    for index, a in analytics_by_index.items():
+        if not a:
+            continue
+        clean_index = index.split(":")[0]
+        expiry = str(a.get("expiry", "") or "")
+        key = (clean_index, expiry)
+        if key in seen_summaries:
+            continue
+        seen_summaries.add(key)
+
+        summary_rows.append(
+            dict(
+                index_name=clean_index,
+                trade_date=trade_date,
+                bucket=bucket,
+                expiry=expiry,
+                spot=float(a.get("spot", 0) or 0),
+                atm_strike=float(a.get("atm_strike", 0) or 0),
+                total_call_oi=float(a.get("total_call_oi", 0) or 0),
+                total_put_oi=float(a.get("total_put_oi", 0) or 0),
+                total_call_oi_change=float(a.get("total_call_oi_change", 0) or 0),
+                total_put_oi_change=float(a.get("total_put_oi_change", 0) or 0),
+                pcr_oi=float(a.get("pcr_oi", 0) or 0),
+                pcr_volume=float(a.get("pcr_volume", 0) or 0),
+                max_pain=float(a.get("max_pain", 0) or 0),
+            )
+        )
+        for s in a.get("strikes", []) or []:
+            strike_rows.append(
+                dict(
+                    index_name=clean_index,
+                    trade_date=trade_date,
+                    bucket=bucket,
+                    expiry=expiry,
+                    strike=float(s.get("strike", 0) or 0),
+                    call_oi=float(s.get("call_oi", 0) or 0),
+                    put_oi=float(s.get("put_oi", 0) or 0),
+                    call_oi_change=float(s.get("call_oi_change", 0) or 0),
+                    put_oi_change=float(s.get("put_oi_change", 0) or 0),
+                    call_ltp=float(s.get("call_ltp", 0) or 0),
+                    put_ltp=float(s.get("put_ltp", 0) or 0),
+                    call_volume=float(s.get("call_volume", 0) or 0),
+                    put_volume=float(s.get("put_volume", 0) or 0),
+                )
+            )
+    if not strike_rows and not summary_rows:
+        return 0
+
+    sm = get_sessionmaker()
+    async with sm() as session:
+        if summary_rows:
+            sstmt, sidx = _upsert_stmt(models.IndexOISummary5m, ["index_name", "bucket", "expiry"])
+            sstmt = sstmt.values(summary_rows).on_conflict_do_update(
+                index_elements=sidx,
+                set_={
+                    c: getattr(sstmt.excluded, c)
+                    for c in (
+                        "spot",
+                        "atm_strike",
+                        "total_call_oi",
+                        "total_put_oi",
+                        "total_call_oi_change",
+                        "total_put_oi_change",
+                        "pcr_oi",
+                        "pcr_volume",
+                        "max_pain",
+                    )
+                },
+            )
+            await session.execute(sstmt)
+        if strike_rows:
+            kstmt, kidx = _upsert_stmt(models.IndexOIStrike5m, ["index_name", "bucket", "expiry", "strike"])
+            kstmt = kstmt.values(strike_rows).on_conflict_do_update(
+                index_elements=kidx,
+                set_={
+                    c: getattr(kstmt.excluded, c)
+                    for c in (
+                        "call_oi",
+                        "put_oi",
+                        "call_oi_change",
+                        "put_oi_change",
+                        "call_ltp",
+                        "put_ltp",
+                        "call_volume",
+                        "put_volume",
+                    )
+                },
+            )
+            await session.execute(kstmt)
+        await session.commit()
+    return len(strike_rows)
+
+
+async def latest_index_oi_date(index_name: str) -> date | None:
+    """Most recent trade_date that has stored OI for this index, or None.
+
+    Used to fall back to the last traded day when the market is closed / hasn't
+    opened yet and no explicit date was requested.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        return (
+            await session.execute(
+                select(models.IndexOISummary5m.trade_date)
+                .where(models.IndexOISummary5m.index_name == index_name)
+                .order_by(models.IndexOISummary5m.trade_date.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+
+async def count_index_oi_buckets(
+    trade_date: date | None = None,
+    index_name: str | None = None,
+    expiry: str | None = None,
+) -> dict:
+    """Count stored 3-min buckets per (index, expiry) for a trading day.
+
+    Mirrors load_index_oi_history's today→latest fallback so the endpoint
+    works during live market hours even when the market hasn't opened yet.
+    """
+    sm = get_sessionmaker()
+    if trade_date is not None:
+        td = trade_date
+    else:
+        td = _today_ist()
+        # Try any index if index_name not given; else try that index.
+        check_index = index_name or "NIFTY 50"
+        async with sm() as session:
+            today_has = (
+                await session.execute(
+                    select(models.IndexOISummary5m.id)
+                    .where(
+                        models.IndexOISummary5m.index_name == check_index,
+                        models.IndexOISummary5m.trade_date == td,
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none() is not None
+        if not today_has:
+            latest = await latest_index_oi_date(check_index)
+            if latest is not None:
+                td = latest
+
+    async with sm() as session:
+        # Build query with optional filters — one query for all combos.
+        # Use SQLAlchemy func.count + func.min/max; to_char via text(
+        # works Postgres + SQLite since SQLite ignores to_char gracefully).
+        stmt = select(
+            models.IndexOISummary5m.index_name,
+            models.IndexOISummary5m.expiry,
+            func.count().label("bucket_count"),
+            func.min(models.IndexOISummary5m.bucket).label("first_bucket"),
+            func.max(models.IndexOISummary5m.bucket).label("last_bucket"),
+            func.count().filter(models.IndexOISummary5m.bucket.isnot(None)).label("buckets_with_data"),
+            func.min(models.IndexOISummary5m.bucket).label("min_bucket_for_ist"),
+            func.max(models.IndexOISummary5m.bucket).label("max_bucket_for_ist"),
+        ).where(
+            models.IndexOISummary5m.trade_date == td,
+        ).group_by(
+            models.IndexOISummary5m.index_name,
+            models.IndexOISummary5m.expiry,
+        ).order_by(
+            models.IndexOISummary5m.index_name,
+            models.IndexOISummary5m.expiry,
+        )
+        if index_name is not None:
+            # DB stores e.g. "NIFTY 50"; user passes "nifty-50" or "NIFTY 50"
+            norm = index_name.replace("-", " ")
+            stmt = stmt.where(
+                func.lower(models.IndexOISummary5m.index_name) == func.lower(norm)
+            )
+        if expiry is not None:
+            stmt = stmt.where(models.IndexOISummary5m.expiry == expiry)
+        rows = (await session.execute(stmt)).all()
+
+    # Aggregate into spec §5 shape (per_index grouping).
+    per_index: dict[str, dict] = {}
+    stored_buckets = 0
+    for r in rows:
+        idx = (r.index_name or "").strip()
+        exp = (r.expiry or "").strip()
+        cnt = int(r.bucket_count or 0)
+        stored_buckets += cnt
+        if idx not in per_index:
+            per_index[idx] = {"index_name": idx, "expiries": []}
+        first_ist = r.min_bucket_for_ist.astimezone(IST).strftime('%H:%M') if r.min_bucket_for_ist else None
+        last_ist = r.max_bucket_for_ist.astimezone(IST).strftime('%H:%M') if r.max_bucket_for_ist else None
+        per_index[idx]["expiries"].append({
+            "expiry": exp,
+            "bucket_count": cnt,
+            "first_time_ist": first_ist,
+            "last_time_ist": last_ist,
+            "first_bucket": r.first_bucket.isoformat() if r.first_bucket else None,
+            "last_bucket": r.last_bucket.isoformat() if r.last_bucket else None,
+        })
+
+    index_count = len(per_index)
+    expiry_count = sum(len(p["expiries"]) for p in per_index.values())
+    expected = index_count * 6 * 126 if index_count else 0  # rough; spec uses totals
+
+    return {
+        "trade_date": td.isoformat(),
+        "as_of": datetime.now(IST).isoformat(),
+        "bucket_step_minutes": 3,
+        "expected_buckets_per_day": 126,
+        "market_open": "09:15",
+        "market_close": "15:30",
+        "totals": {
+            "index_count": index_count,
+            "expiry_count": expiry_count,
+            "stored_buckets": stored_buckets,
+            "expected_buckets": 3780,
+        },
+        "per_index": list(per_index.values()),
+    }
+
+
+async def count_index_oi_buckets_grid(
+    trade_date: date | None = None,
+    index_name: str | None = None,
+    expiry: str | None = None,
+) -> list[dict]:
+    """Grid response: all 126 3-min slots 09:15-15:30 per expiry, count=DB or 0."""
+    from datetime import datetime as _dt, timedelta
+    result = await count_index_oi_buckets(trade_date=trade_date, index_name=index_name, expiry=expiry)
+    # Build 126 slot grid from market open/close
+    base = _dt.strptime("09:15", "%H:%M")
+    slots = []
+    for i in range(126):
+        t = base + timedelta(minutes=3 * i)
+        slots.append(t.strftime("%H:%M"))
+    # For each expiry with data, emit grid rows (count from DB; missing = 0)
+    # We query DB counts by (expiry, hour:minute) directly for accuracy.
+    sm = get_sessionmaker()
+    td = result.get("trade_date")
+    if td:
+        td = _dt.fromisoformat(td).date() if isinstance(td, str) else td
+    else:
+        td = _today_ist()
+    norm_index = (index_name or "NIFTY 50").replace("-", " ")
+    async with sm() as session:
+        # Get stored bucket times + counts per expiry for this index/date
+        # Pull raw bucket + count; format HH:MM in Python (works for SQLite+Postgres)
+        q = select(
+            models.IndexOISummary5m.expiry,
+            models.IndexOISummary5m.bucket,
+            func.count().label("c"),
+        ).where(
+            models.IndexOISummary5m.trade_date == td,
+        )
+        if index_name is not None:
+            q = q.where(func.lower(models.IndexOISummary5m.index_name) == func.lower(norm_index))
+        if expiry is not None:
+            q = q.where(models.IndexOISummary5m.expiry == expiry)
+        q = q.group_by(models.IndexOISummary5m.expiry, models.IndexOISummary5m.bucket)
+        rows = (await session.execute(q)).all()
+    # Map (expiry, HH:MM) -> count using Python strftime (timezone-safe for IST bucket)
+    db_counts: dict[tuple[str, str], int] = {}
+    for r in rows:
+        bucket_dt = r.bucket
+        hhmm = bucket_dt.strftime("%H:%M") if hasattr(bucket_dt, "strftime") else str(bucket_dt)[:5]
+        key = (str(r.expiry or ""), hhmm)
+        db_counts[key] = int(r.c or 0)
+    # For each expiry that either has DB rows OR is the only one requested, emit full grid
+    expiries_to_emit = set()
+    for r in rows:
+        expiries_to_emit.add(str(r.expiry or ""))
+    if not expiries_to_emit and expiry:
+        expiries_to_emit.add(expiry)
+    # If no DB at all and no expiry specified, still emit blank grids for all?
+    # Simpler: emit per expiry found in DB; if none, return [] or one blank for requested expiry.
+    # User wants all time frames with counts — emit per expiry found (or requested).
+    if expiry:
+        expiries_to_emit = {expiry}
+    out = []
+    for exp in sorted(expiries_to_emit):
+        for tm in slots:
+            out.append({
+                "expiry": exp,
+                "bucket_time": tm,
+                "bucket_count": db_counts.get((exp, tm), 0),
+            })
+    return out
+
+
+async def latest_index_oi_snapshot(index_name: str, expiry: str | None = None) -> dict | None:
+    """Reshape the newest stored option-chain snapshot into the live-analytics
+    dict shape, so /oi-analytics/{index} can serve the last trading day when the
+    in-memory (live) analytics are empty (replay / pre-open / after a restart).
+
+    Returns the same keys build_oi_analytics produces (total_call/put_oi, PCR,
+    max_pain, strike rows, ...) plus `stale`/`as_of` so the caller knows it's a
+    stored snapshot, not live. None if this index has no stored OI at all.
+    """
+    td = await latest_index_oi_date(index_name)
+    if td is None:
+        return None
+    sm = get_sessionmaker()
+    async with sm() as session:
+        q_summ = (
+            select(models.IndexOISummary5m)
+            .where(
+                models.IndexOISummary5m.index_name == index_name,
+                models.IndexOISummary5m.trade_date == td,
+            )
+        )
+        if expiry:
+            q_summ = q_summ.where(models.IndexOISummary5m.expiry == expiry)
+        summ = (await session.execute(q_summ.order_by(models.IndexOISummary5m.bucket.desc()).limit(1))).scalar_one_or_none()
+        if summ is None:
+            return None
+        q_strk = (
+            select(models.IndexOIStrike5m)
+            .where(
+                models.IndexOIStrike5m.index_name == index_name,
+                models.IndexOIStrike5m.bucket == summ.bucket,
+            )
+        )
+        if expiry:
+            q_strk = q_strk.where(models.IndexOIStrike5m.expiry == expiry)
+        strikes = (
+            (
+                await session.execute(q_strk.order_by(models.IndexOIStrike5m.strike))
+            )
+            .scalars()
+            .all()
+        )
+    call_buildup = sum(r.call_oi_change for r in strikes if r.call_oi_change > 0)
+    call_unwinding = sum(r.call_oi_change for r in strikes if r.call_oi_change < 0)
+    call_buildup = sum(r.call_oi_change for r in strikes if r.call_oi_change > 0)
+    call_unwinding = sum(r.call_oi_change for r in strikes if r.call_oi_change < 0)
+    put_buildup = sum(r.put_oi_change for r in strikes if r.put_oi_change > 0)
+    put_unwinding = sum(r.put_oi_change for r in strikes if r.put_oi_change < 0)
+
+    prev_call = max(0.0, summ.total_call_oi - summ.total_call_oi_change)
+    prev_put = max(0.0, summ.total_put_oi - summ.total_put_oi_change)
+
+    call_buildup_pct = round((call_buildup / prev_call) * 100, 2) if prev_call > 0 else 0.0
+    call_unwinding_pct = round((call_unwinding / prev_call) * 100, 2) if prev_call > 0 else 0.0
+    call_change_pct = round((summ.total_call_oi_change / prev_call) * 100, 2) if prev_call > 0 else 0.0
+
+    put_buildup_pct = round((put_buildup / prev_put) * 100, 2) if prev_put > 0 else 0.0
+    put_unwinding_pct = round((put_unwinding / prev_put) * 100, 2) if prev_put > 0 else 0.0
+    put_change_pct = round((summ.total_put_oi_change / prev_put) * 100, 2) if prev_put > 0 else 0.0
+
+    # User's exact TOTAL formulas (added per explicit instruction):
+    # Bulls = Put Build Up + Call Unwinding; Bears = Call Build Up + Put Unwinding
+    # Note: build/unwind computed from strike-level changes (DB limitation: no per-strike prev_oi)
+    total_bulls_oi = put_buildup + call_unwinding
+    total_bears_oi = call_buildup + put_unwinding
+
+    return {
+        "expiry": summ.expiry,
+        "spot": summ.spot,
+        "atm_strike": summ.atm_strike,
+        "total_call_oi": summ.total_call_oi,
+        "total_put_oi": summ.total_put_oi,
+        "total_call_oi_change": summ.total_call_oi_change,
+        "total_put_oi_change": summ.total_put_oi_change,
+        "prev_total_call_oi": prev_call,
+        "prev_total_put_oi": prev_put,
+        "call_buildup": call_buildup,
+        "call_unwinding": call_unwinding,
+        "put_buildup": put_buildup,
+        "put_unwinding": put_unwinding,
+        "call_buildup_pct": call_buildup_pct,
+        "call_unwinding_pct": call_unwinding_pct,
+        "call_change_pct": call_change_pct,
+        "put_buildup_pct": put_buildup_pct,
+        "put_unwinding_pct": put_unwinding_pct,
+        "put_change_pct": put_change_pct,
+        "pcr_oi": summ.pcr_oi,
+        "pcr_volume": summ.pcr_volume,
+        "max_pain": summ.max_pain,
+        "total_bulls_oi": total_bulls_oi,
+        "total_bears_oi": total_bears_oi,
+        "strikes": [
+            {
+                "strike": r.strike,
+                "call_oi": r.call_oi,
+                "put_oi": r.put_oi,
+                "call_oi_change": r.call_oi_change,
+                "put_oi_change": r.put_oi_change,
+            }
+            for r in strikes
+        ],
+        "stale": True,
+        "as_of": summ.bucket.astimezone(IST).isoformat(),
+        "trade_date": td.isoformat(),
+    }
+
+
+async def load_index_oi_history(
+    index_name: str,
+    trade_date: date | None = None,
+    from_time: time | None = None,
+    to_time: time | None = None,
+    include_strikes: bool = True,
+    expiry: str | None = None,
+    expiries: list[str] | None = None,
+) -> dict:
+    """Load stored intraday option-chain OI for one index, at 5-minute resolution.
+
+    Every row is one 5-minute bucket (summary = per bucket; strikes = per bucket
+    & strike), so the frontend can plot PCR / Max Pain / OI over time and replay
+    the strike-wise chain, then zoom to any sub-window.
+
+    Params:
+      * `trade_date` -- the IST trading day. If omitted, uses today; if today has
+        no data yet, auto-falls back to the most recent day that DOES (so a
+        closed-market view shows the last traded session).
+      * `from_time` / `to_time` -- optional IST wall-clock bounds (e.g. 09:50 ->
+        13:30). When given, only buckets whose IST time is within [from, to] are
+        returned, so the frontend can request exactly the window the user
+        selected. Omit both for the whole day.
+      * `expiry` -- optional single expiry to filter by (e.g. "25AUG2026").
+      * `expiries` -- optional list of expiries for multi-expiry view.
+
+    Returns {index, trade_date, from, to, expiry (single), expiries (list), summary:[...], strikes:[...]}.
+    """
+    sm = get_sessionmaker()
+
+    # Resolve the day: requested date wins; otherwise today, falling back to the
+    # most recent day that has data when today is empty (weekend/holiday/pre-open).
+    if trade_date is not None:
+        td = trade_date
+    else:
+        td = _today_ist()
+        async with sm() as session:
+            today_has = (
+                await session.execute(
+                    select(models.IndexOISummary5m.id)
+                    .where(
+                        models.IndexOISummary5m.index_name == index_name,
+                        models.IndexOISummary5m.trade_date == td,
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none() is not None
+        if not today_has:
+            latest = await latest_index_oi_date(index_name)
+            if latest is not None:
+                td = latest
+
+    # Build IST-bounded datetime range for the bucket filter, if requested.
+    def _bounds():
+        lo = hi = None
+        if from_time is not None:
+            dt = datetime.combine(td, from_time)
+            lo = IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
+        if to_time is not None:
+            dt = datetime.combine(td, to_time)
+            hi = IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
+        return lo, hi
+
+    lo, hi = _bounds()
+
+    # Support both single expiry and list of expiries.
+    # The engine persists only the ACTIVE (nearest) expiry's data, while the
+    # /expiries endpoint advertises all tradable expiries. When a requested
+    # expiry has no stored rows it returns empty (honest) so the route can live-
+    # fetch that exact expiry — it is never replaced with another expiry's data.
+    expiry_list = expiries if expiries is not None else ([expiry] if expiry else None)
+
+    async with sm() as session:
+        stored_expiries = set((await session.execute(
+            select(models.IndexOISummary5m.expiry).where(
+                models.IndexOISummary5m.index_name == index_name,
+                models.IndexOISummary5m.trade_date == td,
+            )
+        )).scalars().all())
+
+        sq = select(models.IndexOISummary5m).where(
+            models.IndexOISummary5m.index_name == index_name,
+            models.IndexOISummary5m.trade_date == td,
+        )
+        # `None` = no expiry filter (return all stored). An empty list is a real
+        # filter that must match nothing (requested expiry has no data), so use
+        # `is not None` — an empty `.in_([])` yields zero rows, not all rows.
+        if expiry_list is not None:
+            sq = sq.where(models.IndexOISummary5m.expiry.in_(expiry_list))
+        if lo is not None:
+            sq = sq.where(models.IndexOISummary5m.bucket >= lo)
+        if hi is not None:
+            sq = sq.where(models.IndexOISummary5m.bucket <= hi)
+        summary = (
+            (await session.execute(sq.order_by(models.IndexOISummary5m.bucket))).scalars().all()
+        )
+        strikes = []
+        if include_strikes:
+            kq = select(models.IndexOIStrike5m).where(
+                models.IndexOIStrike5m.index_name == index_name,
+                models.IndexOIStrike5m.trade_date == td,
+            )
+            if expiry_list is not None:
+                kq = kq.where(models.IndexOIStrike5m.expiry.in_(expiry_list))
+            if lo is not None:
+                kq = kq.where(models.IndexOIStrike5m.bucket >= lo)
+            if hi is not None:
+                kq = kq.where(models.IndexOIStrike5m.bucket <= hi)
+            strikes = (
+                (
+                    await session.execute(
+                        kq.order_by(models.IndexOIStrike5m.bucket, models.IndexOIStrike5m.strike)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+    # Standardize timezone post-filtering to guarantee wall-clock IST accuracy
+    if lo is not None:
+        summary = [r for r in summary if r.bucket.astimezone(IST) >= lo]
+        strikes = [r for r in strikes if r.bucket.astimezone(IST) >= lo]
+    if hi is not None:
+        summary = [r for r in summary if r.bucket.astimezone(IST) <= hi]
+        strikes = [r for r in strikes if r.bucket.astimezone(IST) <= hi]
+
+    def _sum(r):
+        return {
+            "bucket": r.bucket.astimezone(IST).isoformat(),
+            "expiry": r.expiry,
+            "spot": r.spot,
+            "atm_strike": r.atm_strike,
+            "total_call_oi": r.total_call_oi,
+            "total_put_oi": r.total_put_oi,
+            "total_call_oi_change": r.total_call_oi_change,
+            "total_put_oi_change": r.total_put_oi_change,
+            "pcr_oi": r.pcr_oi,
+            "pcr_volume": r.pcr_volume,
+            "max_pain": r.max_pain,
+        }
+
+    def _strk(r):
+        return {
+            "bucket": r.bucket.astimezone(IST).isoformat(),
+            "expiry": r.expiry,
+            "strike": r.strike,
+            "call_oi": r.call_oi,
+            "put_oi": r.put_oi,
+            "call_oi_change": r.call_oi_change,
+            "put_oi_change": r.put_oi_change,
+            "call_ltp": r.call_ltp,
+            "put_ltp": r.put_ltp,
+            "call_volume": r.call_volume,
+            "put_volume": r.put_volume,
+        }
+
+    # When no expiry filter was requested, report which expiries the returned
+    # data actually covers. (An empty `expiry_list` from a no-match stays empty —
+    # it means the requested expiry has no data and must not be mislabeled.)
+    res_expiries = expiry_list
+    if res_expiries is None and stored_expiries:
+        res_expiries = sorted(stored_expiries, key=_expiry_sort_key)
+
+    return {
+        "index": index_name,
+        "trade_date": td.isoformat(),
+        "from": from_time.strftime("%H:%M") if from_time else None,
+        "to": to_time.strftime("%H:%M") if to_time else None,
+        "expiry": res_expiries[0] if res_expiries else None,  # for backward compat
+        "expiries": res_expiries,
+        "count": len(summary),
+        "summary": [_sum(r) for r in summary],
+        "strikes": [_strk(r) for r in strikes],
+    }
+
+
+async def get_cached_logo(symbol: str):
+    """Return the cached LogoCache row for a symbol, or None if not fetched yet."""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        return (
+            await session.execute(select(models.LogoCache).where(models.LogoCache.symbol == symbol))
+        ).scalar_one_or_none()
+
+
+async def save_cached_logo(symbol: str, ok: bool, content_type: str, data: bytes | None) -> None:
+    """Upsert a fetched logo (or a negative result) into the persistent cache."""
+    now = datetime.now(IST)
+    sm = get_sessionmaker()
+    async with sm() as session:
+        stmt, idx = _upsert_stmt(models.LogoCache, ["symbol"])
+        values = dict(symbol=symbol, ok=ok, content_type=content_type, data=data, fetched_at=now)
+        stmt = stmt.values(**values).on_conflict_do_update(
+            index_elements=idx,
+            set_={k: values[k] for k in ("ok", "content_type", "data", "fetched_at")},
+        )
+        await session.execute(stmt)
+        await session.commit()
+
+
+async def cleanup_old_candles() -> int:
+    """Delete 1-minute candles + 5-min OI older than the retention window.
+
+    Returns candle rows deleted. Both TTL tables (candle_1m, oi_5m) are pruned;
+    the signal tables are intentionally NOT touched.
+    """
+    cfg = get_settings()
+    cutoff = _today_ist() - timedelta(days=cfg.candle_retention_days)
+    sm = get_sessionmaker()
+    async with sm() as session:
+        result = await session.execute(
+            delete(models.Candle1m).where(models.Candle1m.trade_date < cutoff)
+        )
+        oi_result = await session.execute(
+            delete(models.OI5m).where(models.OI5m.trade_date < cutoff)
+        )
+        # NOTE: stock_option_oi is pruned separately by cleanup_stock_option_oi
+        # (keep only the last trading day), which runs at market open and is
+        # strictly tighter than this candle window -- so no stock-OI delete here.
+        await session.commit()
+    deleted = result.rowcount or 0
+    logger.info(
+        "Cleanup: deleted %d candle + %d oi_5m rows older than %s",
+        deleted,
+        oi_result.rowcount or 0,
+        cutoff,
+    )
+    return deleted
+
+
+# Index option-chain OI is only useful for the current expiry, so it's kept for
+# a small window of TRADING days (not calendar days) and then dropped. We keep
+# the last 3 traded days: today (live) plus the two prior sessions, so a
+# closed-market view can still show recent history and OI-change comparisons.
+INDEX_OI_RETENTION_TRADING_DAYS = 3
+
+
+async def cleanup_old_index_oi(keep_trading_days: int = INDEX_OI_RETENTION_TRADING_DAYS) -> int:
+    """Prune index option-chain OI, keeping only the last `keep_trading_days`.
+
+    "Trading day" is derived from the distinct trade_date values actually stored
+    (we only ever write during market hours, so each stored date IS a trading
+    day). This sidesteps needing a holiday calendar: we keep the newest N
+    distinct dates and delete everything strictly older than the oldest kept
+    date. With keep_trading_days=2, data captured today lives through the next 2
+    trading days and is deleted on the 3rd -- exactly the requested window.
+    Returns strike rows deleted.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        dates = (
+            (
+                await session.execute(
+                    select(models.IndexOIStrike5m.trade_date)
+                    .distinct()
+                    .order_by(models.IndexOIStrike5m.trade_date.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(dates) <= keep_trading_days:
+            return 0  # nothing old enough to prune yet
+        cutoff = dates[keep_trading_days - 1]  # oldest date we still keep
+        strike_del = await session.execute(
+            delete(models.IndexOIStrike5m).where(models.IndexOIStrike5m.trade_date < cutoff)
+        )
+        sum_del = await session.execute(
+            delete(models.IndexOISummary5m).where(models.IndexOISummary5m.trade_date < cutoff)
+        )
+        await session.commit()
+    deleted = strike_del.rowcount or 0
+    logger.info(
+        "Cleanup: deleted %d index-OI strike + %d summary rows older "
+        "than %s (kept last %d trading days)",
+        deleted,
+        sum_del.rowcount or 0,
+        cutoff,
+        keep_trading_days,
+    )
+    return deleted
+
+
+async def cleanup_stock_option_oi(keep_trading_days: int = 1) -> int:
+    """Prune per-stock 1-min Call/Put OI, keeping only the last trading day(s).
+
+    Same trade_date-driven approach as cleanup_old_index_oi (no holiday calendar
+    needed -- every stored date IS a trading day). With the default keep=1 we
+    keep only the newest stored session, so once a new day starts writing rows
+    at market open the prior day is deleted -- the site shows exactly the last
+    trading day and nothing is kept long-term. The baseline table is untouched
+    (it's the prev-close reference and is saved at EOD, so "Chg" still works).
+    Returns rows deleted.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        dates = (
+            (
+                await session.execute(
+                    select(models.StockOptionOI.trade_date)
+                    .distinct()
+                    .order_by(models.StockOptionOI.trade_date.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if len(dates) <= keep_trading_days:
+            return 0  # nothing old enough to prune yet
+        cutoff = dates[keep_trading_days - 1]  # oldest date we still keep
+        result = await session.execute(
+            delete(models.StockOptionOI).where(models.StockOptionOI.trade_date < cutoff)
+        )
+        await session.commit()
+    deleted = result.rowcount or 0
+    logger.info(
+        "Cleanup: deleted %d stock_option_oi rows older than %s (kept last %d trading day(s))",
+        deleted,
+        cutoff,
+        keep_trading_days,
+    )
+    return deleted
+
+
+# --- signal snapshots --------------------------------------------------------
+
+
+async def save_sector_scope(direction: str, sector_strengths: list) -> None:
+    sm = get_sessionmaker()
+    today = _today_ist()
+    now = datetime.now(IST)
+    async with sm() as session:
+        # Replace today's snapshot wholesale (latest scope wins).
+        await session.execute(
+            delete(models.SectorScopeSnapshot).where(models.SectorScopeSnapshot.trade_date == today)
+        )
+        for s in sector_strengths:
+            session.add(
+                models.SectorScopeSnapshot(
+                    trade_date=today,
+                    captured_at=now,
+                    market_direction=direction,
+                    sector=s.sector,
+                    strength=s.strength,
+                    rank=s.rank,
+                )
+            )
+        await session.commit()
+
+
+async def save_sp_ranking(phase: str, scope: str, stocks: list) -> None:
+    """Persist a ranked SP list for one scope+phase, replacing any prior one."""
+    sm = get_sessionmaker()
+    today = _today_ist()
+    now = datetime.now(IST)
+    async with sm() as session:
+        await session.execute(
+            delete(models.SPRanking).where(
+                models.SPRanking.trade_date == today,
+                models.SPRanking.phase == phase,
+                models.SPRanking.scope == scope,
+            )
+        )
+        for s in stocks:
+            sp = s.sp
+            session.add(
+                models.SPRanking(
+                    trade_date=today,
+                    captured_at=now,
+                    phase=phase,
+                    scope=scope,
+                    symbol=s.symbol,
+                    category=s.category.value,
+                    rank=s.rank or 0,
+                    sp_5m=sp.get("5M"),
+                    sp_10m=sp.get("10M"),
+                    sp_15m=sp.get("15M"),
+                    sp_30m=sp.get("30M"),
+                    sp_1h=sp.get("1H"),
+                )
+            )
+        await session.commit()
+
+
+async def save_breakouts(entries: list) -> None:
+    sm = get_sessionmaker()
+    today = _today_ist()
+    async with sm() as session:
+        for e in entries:
+            direction = (
+                "BREAKDOWN" if e.one_hour_low and e.breakout_price < e.one_hour_low else "BREAKOUT"
+            )
+            stmt, idx = _upsert_stmt(models.BreakoutEvent, ["trade_date", "symbol"])
+            values = dict(
+                trade_date=today,
+                symbol=e.symbol,
+                sector=e.sector,
+                direction=direction,
+                one_hour_sp=e.one_hour_sp,
+                one_hour_high=e.one_hour_high,
+                one_hour_low=e.one_hour_low,
+                breakout_price=e.breakout_price,
+                breakout_time=e.breakout_time,
+                rank=e.rank,
+            )
+            stmt = stmt.values(**values).on_conflict_do_update(
+                index_elements=idx,
+                set_={k: values[k] for k in values if k not in ("trade_date", "symbol")},
+            )
+            await session.execute(stmt)
+        await session.commit()
+
+
+async def load_cz_events() -> dict[str, list]:
+    """Restore the most recent day's CZ events from DB into memory.
+
+    Returns dict[symbol, list[CZEvent]] — same shape as orch.state.cz_events.
+    Called on startup when candle rehydration produces an empty book (candles
+    have aged past retention) so the CZ API never returns blank after a restart.
+    """
+    from sqlalchemy import func
+    from app.engine.cz_engine import CZEvent
+    from app.models.domain import CZSignal, CZStatus
+
+    sm = get_sessionmaker()
+    async with sm() as session:
+        latest_date = (
+            await session.execute(select(func.max(models.CZEventRow.trade_date)))
+        ).scalar_one_or_none()
+        if latest_date is None:
+            return {}
+        rows = (
+            (
+                await session.execute(
+                    select(models.CZEventRow).where(models.CZEventRow.trade_date == latest_date)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    # SQLite returns naive datetimes; live/Postgres CZ events are IST-aware.
+    # Normalize so comparisons/sorts never mix offset-naive with offset-aware.
+    def _aware(dt: datetime | None) -> datetime | None:
+        if dt is not None and dt.tzinfo is None:
+            return dt.replace(tzinfo=IST)
+        return dt
+
+    result: dict[str, list] = {}
+    for row in rows:
+        event = CZEvent(
+            symbol=row.symbol,
+            sector=row.sector,
+            cz_number=row.cz_number,
+            base_high=row.base_high,
+            base_low=row.base_low,
+            cz_range=row.cz_range,
+            formation_time=_aware(row.formation_time),
+            last_seen_time=_aware(row.last_seen_time),
+            breakout_time=_aware(row.breakout_time),
+            status=CZStatus(row.status),
+            signal=CZSignal(row.signal),
+        )
+        result.setdefault(row.symbol, []).append(event)
+
+    return result
+
+
+async def save_cz_events(cz_by_symbol: dict[str, list]) -> None:
+    sm = get_sessionmaker()
+    today = _today_ist()
+    _TERMINAL_CZ = frozenset(("BREAKOUT", "BREAKDOWN"))
+    async with sm() as session:
+        for events in cz_by_symbol.values():
+            for e in events:
+                stmt, idx = _upsert_stmt(models.CZEventRow, ["trade_date", "symbol", "cz_number"])
+                values = dict(
+                    trade_date=today,
+                    symbol=e.symbol,
+                    sector=e.sector,
+                    cz_number=e.cz_number,
+                    base_high=e.base_high,
+                    base_low=e.base_low,
+                    cz_range=e.cz_range,
+                    formation_time=e.formation_time,
+                    last_seen_time=e.last_seen_time,
+                    breakout_time=e.breakout_time,
+                    status=e.status.value,
+                    signal=e.signal.value,
+                )
+                # Non-terminal saves must not overwrite a terminal status already
+                # in the DB — e.g. a sector flip causes the engine to re-emit
+                # ACTIVE for a CZ that already committed BREAKOUT.
+                terminal = values["status"] in _TERMINAL_CZ
+                skip = frozenset() if terminal else frozenset(("status", "signal", "breakout_time"))
+                stmt = stmt.values(**values).on_conflict_do_update(
+                    index_elements=idx,
+                    set_={
+                        k: values[k]
+                        for k in values
+                        if k not in ("trade_date", "symbol", "cz_number") and k not in skip
+                    },
+                )
+                await session.execute(stmt)
+        await session.commit()
+
+
+async def load_breakouts() -> list:
+    """Restore today's breakout filter entries from DB.
+
+    Used on post-11:00 restarts: the detection window is closed so recomputing
+    with a potentially-flipped sector direction is unreliable; the DB rows
+    recorded the correct direction at detection time.
+    """
+    from app.engine.breakout_filter import BreakoutEntry
+
+    sm = get_sessionmaker()
+    today = _today_ist()
+    async with sm() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(models.BreakoutEvent)
+                    .where(models.BreakoutEvent.trade_date == today)
+                    .order_by(models.BreakoutEvent.rank)
+                )
+            )
+            .scalars()
+            .all()
+        )
+
+    return [
+        BreakoutEntry(
+            symbol=row.symbol,
+            sector=row.sector,
+            one_hour_sp=row.one_hour_sp or 0.0,
+            one_hour_high=row.one_hour_high,
+            one_hour_low=row.one_hour_low,
+            breakout_price=row.breakout_price,
+            breakout_time=row.breakout_time,
+            current_price=row.breakout_price,  # caller should update from live prices
+            rank=row.rank,
+        )
+        for row in rows
+    ]
+
+
+async def log_event(level: str, event: str, detail: str = "") -> None:
+    sm = get_sessionmaker()
+    async with sm() as session:
+        session.add(
+            models.AppLog(
+                at=datetime.now(IST),
+                level=level,
+                event=event,
+                detail=detail,
+            )
+        )
+        await session.commit()
+
+
+# --- rehydration -------------------------------------------------------------
+
+
+async def save_oi_baseline(oi_by_symbol: dict[str, float]) -> int:
+    """Persist today's futures OI per symbol as the next day's baseline.
+
+    Upsert per (symbol, trade_date). Called by the daily post-market job.
+    """
+    if not oi_by_symbol:
+        return 0
+    sm = get_sessionmaker()
+    today = _today_ist()
+    now = datetime.now(IST)
+    async with sm() as session:
+        for symbol, oi in oi_by_symbol.items():
+            stmt, idx = _upsert_stmt(models.OIBaseline, ["symbol", "trade_date"])
+            values = dict(symbol=symbol, trade_date=today, oi=oi, captured_at=now)
+            stmt = stmt.values(**values).on_conflict_do_update(
+                index_elements=idx, set_={"oi": oi, "captured_at": now}
+            )
+            await session.execute(stmt)
+        await session.commit()
+    return len(oi_by_symbol)
+
+
+async def load_latest_oi_baseline() -> dict[str, float]:
+    """Return the most recent OI baseline per symbol (for prev_day_oi seeding).
+
+    Picks each symbol's latest trade_date strictly before today, so intraday
+    OI change is measured against the previous session's close.
+    """
+    sm = get_sessionmaker()
+    today = _today_ist()
+    async with sm() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(models.OIBaseline)
+                    .where(models.OIBaseline.trade_date < today)
+                    .order_by(models.OIBaseline.symbol, models.OIBaseline.trade_date.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    out: dict[str, float] = {}
+    for r in rows:
+        out.setdefault(r.symbol, r.oi)  # first seen = latest (desc order)
+    return out
+
+
+# --- per-stock option-chain OI (timed snapshot module) -----------------------
+
+
+async def save_stock_option_oi(bucket: datetime, data: dict[str, dict]) -> int:
+    """Persist a 1-minute per-stock Call/Put OI total snapshot.
+
+    `data` is the fetch_stock_option_oi() shape: symbol -> {call_oi, put_oi, spot}.
+    Idempotent on (symbol, bucket). Rides the candle TTL.
+    """
+    if not get_settings().persist_candles or not data:
+        return 0
+    trade_date = bucket.astimezone(IST).date()
+    rows = [
+        dict(
+            symbol=sym,
+            trade_date=trade_date,
+            bucket=bucket,
+            call_oi=float(r.get("call_oi", 0) or 0),
+            put_oi=float(r.get("put_oi", 0) or 0),
+        )
+        for sym, r in data.items()
+    ]
+    if not rows:
+        return 0
+    sm = get_sessionmaker()
+    async with sm() as session:
+        stmt, idx = _upsert_stmt(models.StockOptionOI, ["symbol", "bucket"])
+        stmt = stmt.values(rows).on_conflict_do_update(
+            index_elements=idx,
+            set_=dict(call_oi=stmt.excluded.call_oi, put_oi=stmt.excluded.put_oi),
+        )
+        await session.execute(stmt)
+        await session.commit()
+    return len(rows)
+
+
+async def load_stock_option_oi_day(symbol: str, trade_date: date) -> list[dict]:
+    """Every 1-minute Call/Put OI row for one stock on one day, ordered by time."""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(
+                    models.StockOptionOI.bucket,
+                    models.StockOptionOI.call_oi,
+                    models.StockOptionOI.put_oi,
+                )
+                .where(
+                    models.StockOptionOI.symbol == symbol,
+                    models.StockOptionOI.trade_date == trade_date,
+                )
+                .order_by(models.StockOptionOI.bucket)
+            )
+        ).all()
+    return [{"bucket": b, "call_oi": c, "put_oi": p} for b, c, p in rows]
+
+
+async def latest_stock_option_oi_date(symbol: str) -> date | None:
+    """Most recent trade_date that has stored stock OI for this symbol, or None."""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        return (
+            await session.execute(
+                select(models.StockOptionOI.trade_date)
+                .where(models.StockOptionOI.symbol == symbol)
+                .order_by(models.StockOptionOI.trade_date.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+
+async def load_oi_5m_day(symbol: str, trade_date: date | None = None) -> dict:
+    """Intraday FUTURES OI series (5-min) for one stock: bucket, OI, LTP, day %.
+
+    Resolves the day like the option series: requested date, else today, else
+    the most recent day that has data (weekend/pre-open). The futures OI + price
+    here is what the Stock OI page overlays on the option-OI curve and classifies
+    into LONG/SHORT BUILDUP over the session.
+    """
+    sm = get_sessionmaker()
+    if trade_date is not None:
+        td = trade_date
+    else:
+        td = _today_ist()
+        async with sm() as session:
+            has = (
+                await session.execute(
+                    select(models.OI5m.id)
+                    .where(models.OI5m.symbol == symbol, models.OI5m.trade_date == td)
+                    .limit(1)
+                )
+            ).scalar_one_or_none() is not None
+        if not has:
+            async with sm() as session:
+                latest = (
+                    await session.execute(
+                        select(models.OI5m.trade_date)
+                        .where(models.OI5m.symbol == symbol)
+                        .order_by(models.OI5m.trade_date.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+            if latest is not None:
+                td = latest
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(
+                    models.OI5m.bucket,
+                    models.OI5m.oi,
+                    models.OI5m.ltp,
+                    models.OI5m.price_change_pct,
+                )
+                .where(models.OI5m.symbol == symbol, models.OI5m.trade_date == td)
+                .order_by(models.OI5m.bucket)
+            )
+        ).all()
+    return {
+        "trade_date": td.isoformat(),
+        "rows": [
+            {"bucket": b.astimezone(IST).isoformat(), "oi": oi, "ltp": ltp, "price_change_pct": pct}
+            for b, oi, ltp, pct in rows
+        ],
+    }
+
+
+async def save_stock_option_oi_baseline(data: dict[str, dict]) -> int:
+    """Persist today's per-stock Call/Put OI totals as the next day's baseline."""
+    if not data:
+        return 0
+    sm = get_sessionmaker()
+    today = _today_ist()
+    now = datetime.now(IST)
+    async with sm() as session:
+        for symbol, r in data.items():
+            call_oi = float(r.get("call_oi", 0) or 0)
+            put_oi = float(r.get("put_oi", 0) or 0)
+            stmt, idx = _upsert_stmt(models.StockOptionOIBaseline, ["symbol", "trade_date"])
+            stmt = stmt.values(
+                symbol=symbol,
+                trade_date=today,
+                call_oi=call_oi,
+                put_oi=put_oi,
+                captured_at=now,
+            ).on_conflict_do_update(
+                index_elements=idx,
+                set_={"call_oi": call_oi, "put_oi": put_oi, "captured_at": now},
+            )
+            await session.execute(stmt)
+        await session.commit()
+    return len(data)
+
+
+async def load_stock_option_oi_baseline(symbol: str) -> dict | None:
+    """Latest Call/Put OI baseline for one stock, strictly before today."""
+    sm = get_sessionmaker()
+    today = _today_ist()
+    async with sm() as session:
+        row = (
+            await session.execute(
+                select(models.StockOptionOIBaseline)
+                .where(
+                    models.StockOptionOIBaseline.symbol == symbol,
+                    models.StockOptionOIBaseline.trade_date < today,
+                )
+                .order_by(models.StockOptionOIBaseline.trade_date.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return {"call_oi": row.call_oi, "put_oi": row.put_oi} if row else None
+
+
+async def load_stock_option_oi_close_today() -> dict[str, dict]:
+    """Each stock's LAST 1-min Call/Put OI row for today (its closing total).
+
+    Used by the EOD job to snapshot today's close as the next day's baseline.
+    """
+    sm = get_sessionmaker()
+    today = _today_ist()
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(
+                    models.StockOptionOI.symbol,
+                    models.StockOptionOI.call_oi,
+                    models.StockOptionOI.put_oi,
+                )
+                .where(models.StockOptionOI.trade_date == today)
+                .order_by(models.StockOptionOI.symbol, models.StockOptionOI.bucket)
+            )
+        ).all()
+    out: dict[str, dict] = {}
+    for sym, call_oi, put_oi in rows:
+        out[sym] = {"call_oi": call_oi, "put_oi": put_oi}  # last write wins (asc order)
+    return out
+
+
+def _candles_from_rows(rows) -> list[Candle]:
+    # SQLite has no tz type, so r.start comes back naive; the live feed and
+    # Postgres (TIMESTAMPTZ) yield IST-aware datetimes. Normalize naive rows to
+    # IST so the aggregator never compares offset-naive vs offset-aware.
+    def _start(dt: datetime) -> datetime:
+        return dt if dt.tzinfo else dt.replace(tzinfo=IST)
+
+    return [
+        Candle(
+            symbol=r.symbol,
+            start=_start(r.start),
+            end=_start(r.start) + timedelta(minutes=1),
+            open=r.open,
+            high=r.high,
+            low=r.low,
+            close=r.close,
+            volume=r.volume,
+        )
+        for r in rows
+    ]
+
+
+async def load_today_candles() -> list[Candle]:
+    """Pull today's 1-minute candles for rebuilding in-memory books on restart."""
+    sm = get_sessionmaker()
+    today = _today_ist()
+    async with sm() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(models.Candle1m)
+                    .where(models.Candle1m.trade_date == today)
+                    .order_by(models.Candle1m.start)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return _candles_from_rows(rows)
+
+
+async def load_symbol_day_candles(symbol: str, trade_date: date) -> list[Candle]:
+    """All 1-minute candles for one symbol on one trade date, in time order."""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(models.Candle1m)
+                    .where(
+                        models.Candle1m.symbol == symbol,
+                        models.Candle1m.trade_date == trade_date,
+                    )
+                    .order_by(models.Candle1m.start)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return _candles_from_rows(rows)
+
+
+async def load_symbol_latest_candles(
+    symbol: str, on_or_before: date
+) -> tuple[date | None, list[Candle]]:
+    """(session_date, 1-min candles) for the symbol's most recent session on or
+    before `on_or_before`, or (None, []) if none exist within retention.
+
+    Used by the chart endpoint to show the last trading day until today's feed
+    produces its first candle.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        latest = (
+            await session.execute(
+                select(func.max(models.Candle1m.trade_date)).where(
+                    models.Candle1m.symbol == symbol,
+                    models.Candle1m.trade_date <= on_or_before,
+                )
+            )
+        ).scalar_one_or_none()
+        if latest is None:
+            return None, []
+        rows = (
+            (
+                await session.execute(
+                    select(models.Candle1m)
+                    .where(
+                        models.Candle1m.symbol == symbol,
+                        models.Candle1m.trade_date == latest,
+                    )
+                    .order_by(models.Candle1m.start)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return latest, _candles_from_rows(rows)
+
+
+async def load_prev_day_high_low(symbol: str, before: date) -> tuple[float, float] | None:
+    """(high, low) of the symbol's most recent session strictly before `before`.
+
+    Returns None when no prior session exists (e.g. a brand-new listing or the
+    retention window has no older data).
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        prev = (
+            await session.execute(
+                select(func.max(models.Candle1m.trade_date)).where(
+                    models.Candle1m.symbol == symbol,
+                    models.Candle1m.trade_date < before,
+                )
+            )
+        ).scalar_one_or_none()
+        if prev is None:
+            return None
+        high, low = (
+            await session.execute(
+                select(func.max(models.Candle1m.high), func.min(models.Candle1m.low)).where(
+                    models.Candle1m.symbol == symbol,
+                    models.Candle1m.trade_date == prev,
+                )
+            )
+        ).one()
+    if high is None or low is None:
+        return None
+    return float(high), float(low)
+
+
+async def load_candle_price_range(
+    trade_date: date,
+    from_dt: datetime,
+    to_dt: datetime,
+) -> dict[str, tuple[float, float]]:
+    """Return {symbol: (first_open, last_close)} for candles in [from_dt, to_dt].
+
+    Used by the weighted sector-strength endpoint to compute % change over an
+    arbitrary intraday window from DB candles instead of live orchestrator state.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(
+                    models.Candle1m.symbol,
+                    models.Candle1m.start,
+                    models.Candle1m.open,
+                    models.Candle1m.close,
+                )
+                .where(
+                    models.Candle1m.trade_date == trade_date,
+                    models.Candle1m.start >= from_dt,
+                    models.Candle1m.start <= to_dt,
+                )
+                .order_by(models.Candle1m.symbol, models.Candle1m.start)
+            )
+        ).all()
+
+    out: dict[str, tuple[float, float]] = {}
+    for symbol, _start, open_, close in rows:
+        if symbol not in out:
+            out[symbol] = (open_, close)
+        else:
+            out[symbol] = (out[symbol][0], close)  # keep first open, update last close
+    return out
+
+
+async def load_latest_session_candles() -> tuple[date | None, list[Candle]]:
+    """Candles for the most recent trade_date that HAS candles (today if it has
+    them, else the last session -- e.g. Friday's on a weekend), bounded to the
+    retention window.
+
+    Returns (trade_date, candles). Lets a redeploy when today is empty (weekend /
+    before open) still restore the last session's CZ/SP/breakout/prices instead
+    of showing blank, since previous-day candles are still in the DB.
+    """
+    cfg = get_settings()
+    floor = _today_ist() - timedelta(days=cfg.candle_retention_days)
+    sm = get_sessionmaker()
+    async with sm() as session:
+        latest = (
+            await session.execute(
+                select(func.max(models.Candle1m.trade_date)).where(
+                    models.Candle1m.trade_date >= floor
+                )
+            )
+        ).scalar_one_or_none()
+        if latest is None:
+            return None, []
+        rows = (
+            (
+                await session.execute(
+                    select(models.Candle1m)
+                    .where(models.Candle1m.trade_date == latest)
+                    .order_by(models.Candle1m.start)
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return latest, _candles_from_rows(rows)

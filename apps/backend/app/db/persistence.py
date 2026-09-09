@@ -1,0 +1,73 @@
+"""Persistence coordinator -- maps a finished scheduler job to DB writes.
+
+The scheduler calls `persist_for(event, orchestrator)` after each run_* job.
+This reads the orchestrator's fresh in-memory state and writes the relevant
+slice. Keeping this mapping in one place means the orchestrator/engine stay
+persistence-agnostic.
+"""
+from __future__ import annotations
+
+import logging
+
+from app.core.config import get_settings
+from app.db import repository as repo
+
+logger = logging.getLogger(__name__)
+
+
+async def persist_for(event: str, orch) -> None:
+    """Write the DB slice relevant to the scheduler `event` that just ran."""
+    if not get_settings().persistence_enabled:
+        return
+    try:
+        if event == "sector_scope":
+            await repo.save_sector_scope(
+                orch.state.market_direction.value, orch.state.sector_strength
+            )
+        elif event in ("sp_5m", "sp_10m", "sp_15m", "sp_30m"):
+            await _persist_sp(orch, phase="INITIAL")
+        elif event == "sp_1h_final":
+            await _persist_sp(orch, phase="FINAL")
+        elif event == "breakout_filter":
+            await repo.save_breakouts(orch.state.breakout_filter)
+        elif event == "cz":
+            await repo.save_cz_events(orch.state.cz_events)
+        await repo.log_event("INFO", event, f"updated_at={orch.state.updated_at}")
+    except Exception:
+        # Persistence must never take down the live engine.
+        logger.exception("persist_for(%s) failed", event)
+
+
+async def _persist_sp(orch, phase: str) -> None:
+    view = orch.state.sp_view
+    if not view:
+        return
+    for sector, ranked in view.get("sectors", {}).items():
+        await repo.save_sp_ranking(phase, sector, ranked)
+    await repo.save_sp_ranking(phase, "OVERALL", view.get("overall_top30", []))
+
+
+async def repersist_sp(orch) -> None:
+    """Re-write SP rankings from current in-memory state.
+
+    Called after any out-of-band run_sp() (rehydration, auto-backfill, admin
+    recalc) so the DB never drifts from the live engine.
+    """
+    if not get_settings().persistence_enabled:
+        return
+    try:
+        finalized = orch.state.sp_finalized
+        phase = "FINAL" if finalized else "INITIAL"
+        await _persist_sp(orch, phase)
+        logger.info("repersist_sp: wrote phase=%s", phase)
+    except Exception:
+        logger.exception("repersist_sp failed")
+
+
+async def persist_instruments(orch) -> None:
+    if not get_settings().persistence_enabled:
+        return
+    try:
+        await repo.save_instruments(orch.instruments)
+    except Exception:
+        logger.exception("persist_instruments failed")

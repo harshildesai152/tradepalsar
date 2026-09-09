@@ -1,0 +1,706 @@
+"""Journal module: trades (with legs), notes, setups, stats, screenshot upload.
+
+All routes are auth-gated via per-route Depends(get_current_user).
+Screenshots are stored as raw bytes in Postgres (no CDN required for MVP) and
+served at GET /api/journal/screenshots/{id}.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import delete, func, select
+
+from app.api.routes.auth import get_current_user
+from app.db import models
+from app.db.session import get_sessionmaker
+
+router = APIRouter(prefix="/journal", tags=["Journal"])
+
+_NOW = lambda: datetime.now(timezone.utc)  # noqa: E731
+
+DEFAULT_SETUPS = ["Breakout", "Trend following", "Reversal", "Scalping", "Gap & go"]
+
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+# ── Input models ──────────────────────────────────────────────────────────────
+
+class LegIn(BaseModel):
+    action: Literal["BUY", "SELL"]
+    datetime: datetime
+    qty: int = Field(gt=0)
+    price: float = Field(gt=0)
+    fee: float = Field(0.0, ge=0)
+
+
+class TradeIn(BaseModel):
+    market: Literal["STOCK", "OPTION", "FUTURES"]
+    symbol: str = Field(min_length=1, max_length=64)
+    direction: Literal["LONG", "SHORT"]
+    target: float | None = None
+    stopLoss: float | None = None
+    legs: list[LegIn] = Field(min_length=1)
+    tags: list[str] = Field(default_factory=list)
+    emotion: str | None = Field(None, max_length=32)
+    confidence: int | None = Field(None, ge=0, le=10)
+    mistakes: list[str] = Field(default_factory=list)
+    notes: str | None = Field(None, max_length=10000)
+    screenshots: list[str] = Field(default_factory=list)
+
+    @field_validator("tags", "mistakes")
+    @classmethod
+    def _check_str_list(cls, v: list[str]) -> list[str]:
+        if len(v) > 10:
+            raise ValueError("max 10 items")
+        for s in v:
+            if len(s) > 60:
+                raise ValueError("each item max 60 chars")
+        return v
+
+
+class NoteIn(BaseModel):
+    title: str | None = Field(None, max_length=120)
+    text: str = Field(min_length=1, max_length=10000)
+
+
+class SetupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class ClearBody(BaseModel):
+    confirm: bool
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _pnl_status(direction: str, legs: list) -> tuple[float | None, str]:
+    """Compute (pnl, status) from a trade's legs. Status: WIN/LOSS/FLAT/OPEN."""
+    if not legs:
+        return None, "OPEN"
+
+    if direction == "LONG":
+        entry = [l for l in legs if l.action == "BUY"]
+        exit_ = [l for l in legs if l.action == "SELL"]
+    else:
+        entry = [l for l in legs if l.action == "SELL"]
+        exit_ = [l for l in legs if l.action == "BUY"]
+
+    if not entry or sum(l.qty for l in exit_) < sum(l.qty for l in entry):
+        return None, "OPEN"
+
+    if direction == "LONG":
+        entry_cost    = sum(l.qty * l.price + l.fee for l in entry)
+        exit_proceed  = sum(l.qty * l.price - l.fee for l in exit_)
+        pnl = round(exit_proceed - entry_cost, 2)
+    else:
+        entry_proceed = sum(l.qty * l.price - l.fee for l in entry)
+        exit_cost     = sum(l.qty * l.price + l.fee for l in exit_)
+        pnl = round(entry_proceed - exit_cost, 2)
+
+    return pnl, "WIN" if pnl > 0 else ("LOSS" if pnl < 0 else "FLAT")
+
+
+def _trade_out(trade: models.JournalTrade, legs: list) -> dict:
+    pnl, status = _pnl_status(trade.direction, legs)
+    return {
+        "id": trade.id,
+        "userId": trade.user_id,
+        "market": trade.market,
+        "symbol": trade.symbol,
+        "direction": trade.direction,
+        "target": trade.target,
+        "stopLoss": trade.stop_loss,
+        "legs": [
+            {
+                "id": l.id,
+                "action": l.action,
+                "datetime": l.occurred_at,
+                "qty": l.qty,
+                "price": l.price,
+                "fee": l.fee,
+            }
+            for l in sorted(legs, key=lambda l: l.occurred_at)
+        ],
+        "tags": trade.tags or [],
+        "emotion": trade.emotion,
+        "confidence": trade.confidence,
+        "mistakes": trade.mistakes or [],
+        "notes": trade.notes,
+        "screenshots": trade.screenshots or [],
+        "status": status,
+        "pnl": pnl,
+        "createdAt": trade.created_at,
+        "updatedAt": trade.updated_at,
+    }
+
+
+def _note_out(note: models.JournalNote) -> dict:
+    return {
+        "id": note.id,
+        "userId": note.user_id,
+        "title": note.title,
+        "text": note.text,
+        "createdAt": note.created_at,
+        "updatedAt": note.updated_at,
+    }
+
+
+async def _get_trade_owned(s, trade_id: int, user_id: int) -> models.JournalTrade:
+    trade = (await s.execute(
+        select(models.JournalTrade).where(
+            models.JournalTrade.id == trade_id,
+            models.JournalTrade.user_id == user_id,
+        )
+    )).scalar_one_or_none()
+    if trade is None:
+        raise HTTPException(404, detail="Trade not found")
+    return trade
+
+
+async def _legs_for(s, trade_id: int) -> list:
+    return list((await s.execute(
+        select(models.JournalLeg).where(models.JournalLeg.trade_id == trade_id)
+    )).scalars().all())
+
+
+async def _delete_trade_rows(s, trade_id: int) -> None:
+    """Delete a trade and its children (legs + screenshots) explicitly."""
+    await s.execute(delete(models.JournalLeg).where(models.JournalLeg.trade_id == trade_id))
+    await s.execute(delete(models.JournalScreenshot).where(models.JournalScreenshot.trade_id == trade_id))
+    await s.execute(delete(models.JournalTrade).where(models.JournalTrade.id == trade_id))
+
+
+def _insert_legs(s, trade_id: int, legs_in: list[LegIn]) -> list[models.JournalLeg]:
+    rows = []
+    for leg in legs_in:
+        row = models.JournalLeg(
+            trade_id=trade_id,
+            action=leg.action,
+            occurred_at=leg.datetime,
+            qty=leg.qty,
+            price=leg.price,
+            fee=leg.fee,
+        )
+        s.add(row)
+        rows.append(row)
+    return rows
+
+
+# ── Stats helpers ─────────────────────────────────────────────────────────────
+
+def _compute_stats(trades: list, legs_by_trade: dict[int, list]) -> dict:
+    computed = [
+        (t, *_pnl_status(t.direction, legs_by_trade.get(t.id, [])))
+        for t in trades
+    ]
+    wins_pnl   = [pnl for _, pnl, st in computed if st == "WIN"]
+    losses_pnl = [pnl for _, pnl, st in computed if st == "LOSS"]
+    flat_count = sum(1 for _, _, st in computed if st == "FLAT")
+    open_count = sum(1 for _, _, st in computed if st == "OPEN")
+    total      = len(computed)
+
+    net_pnl       = round(sum(wins_pnl) + sum(losses_pnl), 2)
+    closed        = len(wins_pnl) + len(losses_pnl)
+    win_rate      = round(len(wins_pnl) * 100 / closed, 2) if closed else 0
+    gross_profit  = sum(wins_pnl)
+    gross_loss    = abs(sum(losses_pnl))
+    profit_factor = round(gross_profit / gross_loss, 2) if gross_loss else None
+    avg_win       = sum(wins_pnl) / len(wins_pnl) if wins_pnl else 0
+    avg_loss      = sum(losses_pnl) / len(losses_pnl) if losses_pnl else 0
+    expectancy    = round(win_rate / 100 * avg_win + (1 - win_rate / 100) * avg_loss, 2) if closed else 0
+
+    best_streak = cur = 0
+    for _, _, st in sorted(computed, key=lambda x: x[0].created_at):
+        if st == "WIN":
+            cur += 1
+            best_streak = max(best_streak, cur)
+        else:
+            cur = 0
+
+    # Daily PNL + equity curve
+    daily: dict[str, float] = {}
+    for t, pnl, _ in computed:
+        if pnl is None:
+            continue
+        d = t.created_at.date().isoformat()
+        daily[d] = round(daily.get(d, 0.0) + pnl, 2)
+    running, equity_curve = 0.0, []
+    for d in sorted(daily):
+        running = round(running + daily[d], 2)
+        equity_curve.append({"date": d, "equity": running})
+    daily_pnl = [{"date": d, "pnl": p} for d, p in sorted(daily.items())]
+
+    # Strategy performance (each tag counts independently)
+    strat: dict[str, Any] = {}
+    for t, pnl, st in computed:
+        for tag in (t.tags or ["Unknown"]):
+            b = strat.setdefault(tag, {"trades": 0, "wins": 0, "pnl": 0.0})
+            b["trades"] += 1
+            if st == "WIN":
+                b["wins"] += 1
+            if pnl is not None:
+                b["pnl"] = round(b["pnl"] + pnl, 2)
+    strategy_perf = sorted(
+        [{"strategy": k, "trades": v["trades"], "wins": v["wins"],
+          "winRate": round(v["wins"] * 100 / v["trades"], 2), "netPnl": v["pnl"]}
+         for k, v in strat.items()],
+        key=lambda x: -x["trades"],
+    )
+
+    # Emotion performance
+    emo: dict[str, Any] = {}
+    for t, _, st in computed:
+        e = t.emotion or "Unknown"
+        b = emo.setdefault(e, {"trades": 0, "wins": 0})
+        b["trades"] += 1
+        if st == "WIN":
+            b["wins"] += 1
+    emotion_perf = sorted(
+        [{"emotion": k, "trades": v["trades"], "wins": v["wins"],
+          "winRate": round(v["wins"] * 100 / v["trades"], 2)}
+         for k, v in emo.items()],
+        key=lambda x: -x["trades"],
+    )
+
+    # Mistake frequency
+    mist: dict[str, int] = {}
+    for t, _, _ in computed:
+        for m in (t.mistakes or []):
+            mist[m] = mist.get(m, 0) + 1
+    mistake_freq = sorted(
+        [{"mistake": k, "count": v} for k, v in mist.items()],
+        key=lambda x: -x["count"],
+    )
+
+    return {
+        "summary": {
+            "totalTrades": total,
+            "wins": len(wins_pnl),
+            "losses": len(losses_pnl),
+            "flat": flat_count,
+            "openPositions": open_count,
+            "netPnl": net_pnl,
+            "winRate": win_rate,
+            "profitFactor": profit_factor,
+            "expectancy": expectancy,
+            "avgRR": None,           # requires per-trade risk; omitted for now
+            "bestStreak": best_streak,
+            "disciplineScore": None, # subjective; omitted for now
+        },
+        "equityCurve": equity_curve,
+        "dailyPnl": daily_pnl,
+        "strategyPerformance": strategy_perf,
+        "emotionPerformance": emotion_perf,
+        "mistakeFrequency": mistake_freq,
+    }
+
+
+def _empty_stats() -> dict:
+    return {
+        "summary": {
+            "totalTrades": 0, "wins": 0, "losses": 0, "flat": 0,
+            "openPositions": 0, "netPnl": 0, "winRate": 0,
+            "profitFactor": None, "expectancy": 0, "avgRR": None,
+            "bestStreak": 0, "disciplineScore": None,
+        },
+        "equityCurve": [], "dailyPnl": [],
+        "strategyPerformance": [], "emotionPerformance": [], "mistakeFrequency": [],
+    }
+
+
+# ── Trade endpoints ───────────────────────────────────────────────────────────
+
+@router.get("/trades")
+async def list_trades(
+    market: str | None = None,
+    status: str | None = None,
+    symbol: str | None = None,
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    page: int = Query(1, ge=1),
+    limit: int = Query(100, ge=1, le=500),
+    user: models.User = Depends(get_current_user),
+):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        q = select(models.JournalTrade).where(models.JournalTrade.user_id == user.id)
+        if from_:
+            q = q.where(func.date(models.JournalTrade.created_at) >= from_)
+        if to:
+            q = q.where(func.date(models.JournalTrade.created_at) <= to)
+        if market:
+            q = q.where(models.JournalTrade.market == market.upper())
+        if symbol:
+            q = q.where(models.JournalTrade.symbol.ilike(f"%{symbol}%"))
+        q = q.order_by(models.JournalTrade.created_at.desc())
+
+        trades = list((await s.execute(q)).scalars().all())
+        if not trades:
+            return {"success": True, "data": {
+                "trades": [],
+                "pagination": {"page": page, "limit": limit, "total": 0, "totalPages": 0},
+            }}
+
+        trade_ids = [t.id for t in trades]
+        legs_rows = list((await s.execute(
+            select(models.JournalLeg).where(models.JournalLeg.trade_id.in_(trade_ids))
+        )).scalars().all())
+        legs_by_trade: dict[int, list] = {}
+        for l in legs_rows:
+            legs_by_trade.setdefault(l.trade_id, []).append(l)
+
+        results = [_trade_out(t, legs_by_trade.get(t.id, [])) for t in trades]
+        if status:
+            results = [r for r in results if r["status"] == status.upper()]
+
+        total = len(results)
+        total_pages = max(1, (total + limit - 1) // limit)
+        offset = (page - 1) * limit
+
+        return {"success": True, "data": {
+            "trades": results[offset: offset + limit],
+            "pagination": {"page": page, "limit": limit, "total": total, "totalPages": total_pages},
+        }}
+
+
+@router.post("/trades", status_code=201)
+async def create_trade(
+    body: TradeIn,
+    user: models.User = Depends(get_current_user),
+):
+    now = _NOW()
+    sm = get_sessionmaker()
+    async with sm() as s:
+        trade = models.JournalTrade(
+            user_id=user.id,
+            market=body.market,
+            symbol=body.symbol.upper(),
+            direction=body.direction,
+            target=body.target,
+            stop_loss=body.stopLoss,
+            tags=body.tags,
+            emotion=body.emotion,
+            confidence=body.confidence,
+            mistakes=body.mistakes,
+            notes=body.notes,
+            screenshots=body.screenshots,
+            created_at=now,
+            updated_at=now,
+        )
+        s.add(trade)
+        await s.flush()  # populate trade.id
+
+        legs = _insert_legs(s, trade.id, body.legs)
+        await s.commit()
+        await s.refresh(trade)
+        for l in legs:
+            await s.refresh(l)
+
+        return {"success": True, "data": {"trade": _trade_out(trade, legs)}}
+
+
+@router.put("/trades/{trade_id}")
+async def update_trade(
+    trade_id: int,
+    body: TradeIn,
+    user: models.User = Depends(get_current_user),
+):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        trade = await _get_trade_owned(s, trade_id, user.id)
+
+        trade.market      = body.market
+        trade.symbol      = body.symbol.upper()
+        trade.direction   = body.direction
+        trade.target      = body.target
+        trade.stop_loss   = body.stopLoss
+        trade.tags        = body.tags
+        trade.emotion     = body.emotion
+        trade.confidence  = body.confidence
+        trade.mistakes    = body.mistakes
+        trade.notes       = body.notes
+        trade.screenshots = body.screenshots
+        trade.updated_at  = _NOW()
+
+        await s.execute(delete(models.JournalLeg).where(models.JournalLeg.trade_id == trade_id))
+        legs = _insert_legs(s, trade_id, body.legs)
+        await s.commit()
+        await s.refresh(trade)
+        for l in legs:
+            await s.refresh(l)
+
+        return {"success": True, "data": {"trade": _trade_out(trade, legs)}}
+
+
+@router.delete("/trades/{trade_id}")
+async def delete_trade(
+    trade_id: int,
+    user: models.User = Depends(get_current_user),
+):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        await _get_trade_owned(s, trade_id, user.id)
+        await _delete_trade_rows(s, trade_id)
+        await s.commit()
+        return {"success": True, "data": {"deletedId": trade_id}}
+
+
+@router.delete("/trades")
+async def clear_trades(
+    body: ClearBody,
+    user: models.User = Depends(get_current_user),
+):
+    if not body.confirm:
+        raise HTTPException(400, detail="confirm must be true")
+    sm = get_sessionmaker()
+    async with sm() as s:
+        trade_ids_q = select(models.JournalTrade.id).where(models.JournalTrade.user_id == user.id)
+        await s.execute(delete(models.JournalLeg).where(models.JournalLeg.trade_id.in_(trade_ids_q)))
+        await s.execute(delete(models.JournalScreenshot).where(models.JournalScreenshot.user_id == user.id))
+        result = await s.execute(
+            delete(models.JournalTrade).where(models.JournalTrade.user_id == user.id)
+        )
+        await s.commit()
+        return {"success": True, "data": {"deletedCount": result.rowcount}}
+
+
+# ── Screenshot endpoints ──────────────────────────────────────────────────────
+
+@router.post("/trades/{trade_id}/screenshots", status_code=201)
+async def upload_screenshot(
+    trade_id: int,
+    file: UploadFile = File(...),
+    user: models.User = Depends(get_current_user),
+):
+    if file.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(400, detail="Only jpeg, png, webp allowed")
+    data = await file.read()
+    if len(data) > MAX_SCREENSHOT_BYTES:
+        raise HTTPException(400, detail="File exceeds 5 MB")
+
+    sm = get_sessionmaker()
+    async with sm() as s:
+        await _get_trade_owned(s, trade_id, user.id)
+        sc = models.JournalScreenshot(
+            trade_id=trade_id,
+            user_id=user.id,
+            data=data,
+            content_type=file.content_type,
+            created_at=_NOW(),
+        )
+        s.add(sc)
+        await s.commit()
+        await s.refresh(sc)
+        return {"success": True, "data": {
+            "screenshotId": sc.id,
+            "url": f"/api/journal/screenshots/{sc.id}",
+        }}
+
+
+@router.get("/screenshots/{screenshot_id}")
+async def serve_screenshot(
+    screenshot_id: int,
+    user: models.User = Depends(get_current_user),
+):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        sc = (await s.execute(
+            select(models.JournalScreenshot).where(
+                models.JournalScreenshot.id == screenshot_id,
+                models.JournalScreenshot.user_id == user.id,
+            )
+        )).scalar_one_or_none()
+        if sc is None:
+            raise HTTPException(404)
+        return Response(content=sc.data, media_type=sc.content_type)
+
+
+@router.delete("/trades/{trade_id}/screenshots/{screenshot_id}")
+async def delete_screenshot(
+    trade_id: int,
+    screenshot_id: int,
+    user: models.User = Depends(get_current_user),
+):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        sc = (await s.execute(
+            select(models.JournalScreenshot).where(
+                models.JournalScreenshot.id == screenshot_id,
+                models.JournalScreenshot.trade_id == trade_id,
+                models.JournalScreenshot.user_id == user.id,
+            )
+        )).scalar_one_or_none()
+        if sc is None:
+            raise HTTPException(404)
+        await s.delete(sc)
+        await s.commit()
+        return {"success": True}
+
+
+# ── Note endpoints ────────────────────────────────────────────────────────────
+
+@router.get("/notes")
+async def list_notes(user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        notes = list((await s.execute(
+            select(models.JournalNote)
+            .where(models.JournalNote.user_id == user.id)
+            .order_by(models.JournalNote.updated_at.desc())
+        )).scalars().all())
+        return {"success": True, "data": {"notes": [_note_out(n) for n in notes]}}
+
+
+@router.post("/notes", status_code=201)
+async def create_note(body: NoteIn, user: models.User = Depends(get_current_user)):
+    now = _NOW()
+    sm = get_sessionmaker()
+    async with sm() as s:
+        note = models.JournalNote(
+            user_id=user.id,
+            title=body.title,
+            text=body.text,
+            created_at=now,
+            updated_at=now,
+        )
+        s.add(note)
+        await s.commit()
+        await s.refresh(note)
+        return {"success": True, "data": {"note": _note_out(note)}}
+
+
+@router.put("/notes/{note_id}")
+async def update_note(
+    note_id: int,
+    body: NoteIn,
+    user: models.User = Depends(get_current_user),
+):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        note = (await s.execute(
+            select(models.JournalNote).where(
+                models.JournalNote.id == note_id,
+                models.JournalNote.user_id == user.id,
+            )
+        )).scalar_one_or_none()
+        if note is None:
+            raise HTTPException(404, detail="Note not found")
+        note.title      = body.title
+        note.text       = body.text
+        note.updated_at = _NOW()
+        await s.commit()
+        await s.refresh(note)
+        return {"success": True, "data": {"note": _note_out(note)}}
+
+
+@router.delete("/notes/{note_id}")
+async def delete_note(note_id: int, user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        result = await s.execute(
+            delete(models.JournalNote).where(
+                models.JournalNote.id == note_id,
+                models.JournalNote.user_id == user.id,
+            )
+        )
+        if result.rowcount == 0:
+            raise HTTPException(404, detail="Note not found")
+        await s.commit()
+        return {"success": True, "data": {"deletedId": note_id}}
+
+
+# ── Setup endpoints ───────────────────────────────────────────────────────────
+
+async def _setups_for(s, user_id: int) -> list[str]:
+    rows = list((await s.execute(
+        select(models.JournalSetup.name)
+        .where(models.JournalSetup.user_id == user_id)
+        .order_by(models.JournalSetup.id)
+    )).scalars().all())
+    if not rows:
+        # Seed defaults on first access
+        for name in DEFAULT_SETUPS:
+            s.add(models.JournalSetup(user_id=user_id, name=name))
+        await s.commit()
+        return list(DEFAULT_SETUPS)
+    return rows
+
+
+@router.get("/setups")
+async def list_setups(user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        setups = await _setups_for(s, user.id)
+        return {"success": True, "data": {"setups": setups}}
+
+
+@router.post("/setups", status_code=201)
+async def add_setup(body: SetupIn, user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        existing = (await s.execute(
+            select(models.JournalSetup).where(
+                models.JournalSetup.user_id == user.id,
+                models.JournalSetup.name == body.name,
+            )
+        )).scalar_one_or_none()
+        if existing:
+            raise HTTPException(409, detail="Setup already exists")
+        # Ensure defaults exist before adding new one
+        await _setups_for(s, user.id)
+        s.add(models.JournalSetup(user_id=user.id, name=body.name))
+        await s.commit()
+        setups = await _setups_for(s, user.id)
+        return {"success": True, "data": {"setups": setups}}
+
+
+@router.delete("/setups/{name}")
+async def delete_setup(name: str, user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        result = await s.execute(
+            delete(models.JournalSetup).where(
+                models.JournalSetup.user_id == user.id,
+                models.JournalSetup.name == name,
+            )
+        )
+        if result.rowcount == 0:
+            raise HTTPException(404, detail="Setup not found")
+        await s.commit()
+        setups = await _setups_for(s, user.id)
+        return {"success": True, "data": {"setups": setups}}
+
+
+# ── Stats endpoint ────────────────────────────────────────────────────────────
+
+@router.get("/stats")
+async def stats(
+    from_: str | None = Query(None, alias="from"),
+    to: str | None = None,
+    user: models.User = Depends(get_current_user),
+):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        q = select(models.JournalTrade).where(models.JournalTrade.user_id == user.id)
+        if from_:
+            q = q.where(func.date(models.JournalTrade.created_at) >= from_)
+        if to:
+            q = q.where(func.date(models.JournalTrade.created_at) <= to)
+        trades = list((await s.execute(q)).scalars().all())
+
+        if not trades:
+            return {"success": True, "data": _empty_stats()}
+
+        trade_ids = [t.id for t in trades]
+        legs_rows = list((await s.execute(
+            select(models.JournalLeg).where(models.JournalLeg.trade_id.in_(trade_ids))
+        )).scalars().all())
+        legs_by_trade: dict[int, list] = {}
+        for l in legs_rows:
+            legs_by_trade.setdefault(l.trade_id, []).append(l)
+
+        return {"success": True, "data": _compute_stats(trades, legs_by_trade)}

@@ -1,0 +1,25 @@
+# Runtime dependencies for Render (replay mode + Neon persistence).
+# Angel One live mode additionally needs: smartapi-python, pyotp
+# (install those only when REPLAY_MODE=false).
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+pydantic-settings>=2.2
+sqlalchemy>=2.0.40
+asyncpg>=0.29
+aiosqlite>=0.20
+apscheduler>=3.10
+httpx>=0.27
+websockets>=12.0
+python-dotenv>=1.0
+pytz>=2024.1
+redis>=5.0
+pyjwt>=2.8
+bcrypt>=4.1
+email-validator>=2.1
+python-multipart>=0.0.9
+# Angel One live mode (safe to include; only used when REPLAY_MODE=false)
+smartapi-python>=1.4
+pyotp>=2.9
+logzero>=1.7
+websocket-client>=1.7

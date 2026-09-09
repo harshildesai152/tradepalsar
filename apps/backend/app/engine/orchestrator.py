@@ -1,0 +1,700 @@
+"""Engine orchestrator -- the central session state and pipeline runner.
+
+Holds:
+  - the instrument universe,
+  - one SymbolCandleBook per symbol (fed by the data source),
+  - the latest computed views for each strategy part.
+
+The scheduler calls the `run_*` methods at the documented IST moments. The API
+reads the cached `state` snapshots. Everything is in-memory and rebuilt each
+trading day.
+
+The Breakout Filter (Part 3) and CZ engine (Part 4) are run independently, per
+the user's instruction that they are separate subsystems.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from app.core.timeframes import CZ_START, IST, Timeframe
+from app.engine.aggregator import SymbolCandleBook
+from app.engine.breakout_filter import build_breakout_filter
+from app.engine.cz_engine import evaluate_symbol_cz, latest_cz_per_number
+from app.engine.sector_scope import (
+    compute_sector_strength,
+    determine_market_direction,
+    rank_sector_stocks,
+)
+from app.engine.oi_engine import aggregate_sector_oi, build_stock_oi
+from app.engine.sp_engine import build_sp_snapshot
+from app.models.domain import Candle, Instrument, MarketDirection
+
+logger = logging.getLogger(__name__)
+
+
+class EngineState:
+    """Mutable snapshot of everything the API can serve."""
+
+    def __init__(self) -> None:
+        self.market_direction: MarketDirection = MarketDirection.BULLISH
+        self.sector_strength: list = []
+        self.sector_stocks: dict[str, list] = {}  # sector -> ranked stocks
+        self.sp_view: dict = {}  # build_sp_snapshot output
+        self.breakout_filter: list = []
+        self.cz_events: dict[str, list] = {}  # symbol -> CZ events
+        self.sp_finalized: bool = False  # has 1H rank been set?
+        self.stock_oi: list = []  # list[StockOI]
+        self.sector_oi: list = []  # list[SectorOI]
+        self.oi_updated_at: datetime | None = None
+        # Options OI analytics per index: name -> OIAnalytics dump.
+        self.oi_analytics: dict[str, dict] = {}
+        # Intraday OI build-up: index -> [{time, total_call_oi, total_put_oi,
+        # pcr_oi, max_pain}] snapshots through the day.
+        self.oi_buildup: dict[str, list] = {}
+        self.updated_at: datetime | None = None
+        # DMPE / MPI
+        self.nifty_expected_move: float = 0.0  # user-supplied NIFTY expected % move
+        self.mpi_external_inputs: dict = {}  # {vix, fii_net_cr, dii_net_cr}
+        self.mpi_state: object | None = None  # MPIResult
+        self.mpi_history: list = []  # [{score, classification, updated_at}]
+        self.dmpe_rankings: list = []  # list[DMPEResult]
+
+
+class Orchestrator:
+    def __init__(self) -> None:
+        self.instruments: list[Instrument] = []
+        self.books: dict[str, SymbolCandleBook] = {}
+        self.index_pct: dict[str, float] = {}
+        # Live index data: name -> {ltp, pct_change, sector}.
+        self.indices: dict[str, dict] = {}
+        # When indices were last actually FETCHED (not when the engine recomputed).
+        # The API/broadcast expose this so a frozen index board (fetch failing
+        # during a throttle storm) is shown stale instead of masquerading as live
+        # behind the engine's advancing updated_at.
+        self.indices_updated_at: datetime | None = None
+        self.pct_changes: dict[str, float] = {}
+        self.last_prices: dict[str, float] = {}
+        self.state = EngineState()
+        self._sector_is_bearish: dict[str, bool] = {}
+        # Prev-day OI baseline (symbol -> OI at last session close), used to
+        # compute the OI change that drives buildup classification. Seeded from
+        # the DB on startup; falls back to the session's first OI reading.
+        self.prev_day_oi: dict[str, float] = {}
+        self._latest_oi_raw: dict[str, dict] = {}  # symbol -> last fetch_oi row
+        # Previous strike OI snapshot per index, for computing call/put OI change.
+        # ponytail: in-memory diff; resets on restart (first snapshot shows 0 change, fine)
+        self._prev_strike_oi: dict[
+            str, dict[float, dict]
+        ] = {}  # index -> strike -> {call_oi, put_oi}
+        # Feed health: when did we last ingest a candle, and via what source.
+        self.last_candle_at: datetime | None = None
+        self.feed_source: str = "websocket"  # "websocket" | "rest_fallback"
+        # In-progress fallback minute aggregation (when REST-polling LTP).
+        self._fallback_building: dict[str, dict] = {}
+
+    # --- ingestion ------------------------------------------------------------
+
+    def set_instruments(self, instruments: list[Instrument]) -> None:
+        self.instruments = instruments
+        for inst in instruments:
+            self.books.setdefault(inst.symbol, SymbolCandleBook(inst.symbol))
+
+    def ingest_minute(self, candle, source: str = "websocket") -> None:
+        book = self.books.get(candle.symbol)
+        if book is None:
+            book = SymbolCandleBook(candle.symbol)
+            self.books[candle.symbol] = book
+        book.add_minute(candle)
+        self.last_prices[candle.symbol] = candle.close
+        self.last_candle_at = datetime.now(IST)
+        self.feed_source = source
+
+    def ingest_ltp_snapshot(self, snapshot: dict[str, dict]) -> int:
+        """REST fallback: fold an LTP snapshot into the current minute candle.
+
+        When the WebSocket stalls, a poller calls this every ~15-30s with fresh
+        LTPs. We accumulate them into the current minute's OHLC and flush the
+        completed minute when the clock rolls over -- mirroring the WS path so
+        SP/breakout/CZ keep working off REST data.
+        """
+        now = datetime.now(IST)
+        minute_start = now.replace(second=0, microsecond=0)
+        flushed = 0
+        for symbol, row in snapshot.items():
+            ltp = row.get("ltp", 0)
+            if ltp <= 0:
+                continue
+            vol = row.get("vol", 0.0)  # day-cumulative; per-minute = delta
+            self.last_prices[symbol] = ltp
+            agg = self._fallback_building.get(symbol)
+            if agg is None or agg["start"] != minute_start:
+                if agg is not None:
+                    self.ingest_minute(
+                        Candle(
+                            symbol=symbol,
+                            start=agg["start"],
+                            end=agg["start"] + timedelta(minutes=1),
+                            open=agg["o"],
+                            high=agg["h"],
+                            low=agg["l"],
+                            close=agg["c"],
+                            volume=max(0.0, agg.get("vol_last", 0.0) - agg.get("vol_open", 0.0)),
+                        ),
+                        source="rest_fallback",
+                    )
+                    flushed += 1
+                self._fallback_building[symbol] = {
+                    "start": minute_start,
+                    "o": ltp,
+                    "h": ltp,
+                    "l": ltp,
+                    "c": ltp,
+                    "vol_open": vol,
+                    "vol_last": vol,
+                }
+            else:
+                agg["h"] = max(agg["h"], ltp)
+                agg["l"] = min(agg["l"], ltp)
+                agg["c"] = ltp
+                agg["vol_last"] = vol
+        # Mark the feed alive on REST fallback even before a full minute flushes,
+        # so feed_health reflects recovery immediately and the watchdog stops
+        # re-triggering. (Without this, last_candle_at only advances on a minute
+        # roll-over, leaving the feed "stale" for up to ~60s after failover.)
+        if snapshot:
+            self.last_candle_at = datetime.now(IST)
+            self.feed_source = "rest_fallback"
+        return flushed
+
+    def feed_health(self) -> dict:
+        """Snapshot of feed health for the /api/feed-status endpoint."""
+        age = None
+        if self.last_candle_at is not None:
+            age = (datetime.now(IST) - self.last_candle_at).total_seconds()
+        return {
+            "source": self.feed_source,
+            "last_candle_at": self.last_candle_at,
+            "seconds_since_last_candle": round(age, 1) if age is not None else None,
+            "candles_ingested": sum(len(b._minutes) for b in self.books.values()),
+            "stocks_with_price": sum(1 for p in self.last_prices.values() if p > 0),
+        }
+
+    def update_market_data(
+        self, index_pct: dict[str, float], pct_changes: dict[str, float]
+    ) -> None:
+        self.index_pct = index_pct
+        self.pct_changes = pct_changes
+
+    def update_indices(self, indices: dict[str, dict]) -> None:
+        """Store live index data (name -> {ltp, pct_change, sector}) and feed the
+        broad-index % changes into market-direction logic.
+        """
+        from app.core.indices import DIRECTION_INDICES
+
+        self.indices = indices
+        self.indices_updated_at = datetime.now(IST)
+        self.index_pct = {
+            name: data["pct_change"] for name, data in indices.items() if name in DIRECTION_INDICES
+        }
+
+    # --- Part 1: Sector Scope -------------------------------------------------
+
+    def run_sector_scope(self) -> None:
+        direction = determine_market_direction(self.index_pct)
+        self.state.market_direction = direction
+        strengths = compute_sector_strength(self.instruments, self.pct_changes, direction)
+        self.state.sector_strength = strengths
+
+        # A sector is "bearish" (for SP inversion) when its strength is negative.
+        self._sector_is_bearish = {s.sector: s.strength < 0 for s in strengths}
+
+        self.state.sector_stocks = {
+            s.sector: rank_sector_stocks(
+                s.sector,
+                self.instruments,
+                self.pct_changes,
+                self.last_prices,
+                self._sector_is_bearish.get(s.sector, False),
+            )
+            for s in strengths
+        }
+        self._touch()
+
+    # --- Part 2: SP ranking ---------------------------------------------------
+
+    def run_sp(self, finalized: bool) -> None:
+        """Compute the SP view. `finalized=True` after the 1H candle closes.
+
+        Each stock's bias is derived from its own 1st 5M candle (Part 2.3), so
+        SP no longer depends on sector direction here.
+        """
+        self.state.sp_view = build_sp_snapshot(
+            self.instruments,
+            self.books,
+            self.pct_changes,
+            finalized,
+        )
+        self.state.sp_finalized = finalized
+        self._touch()
+
+    # --- Part 3: Breakout Filter (independent) --------------------------------
+
+    def run_breakout_filter(self) -> None:
+        triples = [
+            (inst.symbol, inst.sector, self._sector_is_bearish.get(inst.sector, False))
+            for inst in self.instruments
+        ]
+        self.state.breakout_filter = build_breakout_filter(triples, self.books)
+        self._touch()
+
+    # --- Part 4: Consolidation Zone (independent) -----------------------------
+
+    def run_cz(self) -> None:
+        cz: dict[str, list] = {}
+        today = datetime.now(IST).date()
+        # ponytail: terminal states are sticky — a sector direction flip must not
+        # retroactively un-detect a BREAKOUT/BREAKDOWN that already occurred.
+        _TERMINAL = frozenset(("BREAKOUT", "BREAKDOWN"))
+        prev_terminal: dict[tuple[str, int], object] = {
+            (e.symbol, e.cz_number): e
+            for evts in self.state.cz_events.values()
+            for e in evts
+            if e.status.value in _TERMINAL
+        }
+        # ponytail: seed from prior state's today-events for EVERY symbol so a
+        # per-tick recompute never wipes DB-restored events the engine can't
+        # rebuild — symbols outside self.instruments (replay subset), or with no
+        # book / no fresh events. Recompute below overwrites per symbol.
+        # Yesterday's events are dropped here on day rollover.
+        for sym, evts in self.state.cz_events.items():
+            carried = [
+                e for e in evts if e.formation_time.astimezone(IST).date() == today
+            ]
+            if carried:
+                cz[sym] = carried
+        for inst in self.instruments:
+            book = self.books.get(inst.symbol)
+            if book is None:
+                continue
+            clock = book.latest_minute_end()
+            # clock is already a time in IST (from _ist_time), compare directly.
+            # No 1m data before CZ_START → keep the carried-forward events above.
+            if clock is None or clock < CZ_START:
+                continue
+            sector_bearish = self._sector_is_bearish.get(inst.sector, False)
+            events = evaluate_symbol_cz(inst.symbol, inst.sector, book, sector_bearish)
+            # Only keep events from today to prevent stale carry-over
+            # when books still hold yesterday's rehydrated candles.
+            todays_events = [
+                e for e in events if e.formation_time.astimezone(IST).date() == today
+            ]
+            if todays_events:
+                collapsed = latest_cz_per_number(todays_events)
+                for e in collapsed:
+                    prior = prev_terminal.get((e.symbol, e.cz_number))
+                    if prior is not None:
+                        e.status = prior.status
+                        e.signal = prior.signal
+                        e.breakout_time = prior.breakout_time
+                cz[inst.symbol] = collapsed
+            elif book.hour_candle(0) is not None:
+                # Engine had a valid base (1st hour closed) and formed nothing:
+                # its verdict is authoritative for this symbol. Purge any
+                # DB-restored/carried ghost — a zone the old partial-hour logic
+                # once stamped (e.g. formed=11:09) that the fixed engine no
+                # longer reproduces. Without this the ghost is served all day.
+                cz.pop(inst.symbol, None)
+            # else: no valid base yet (book rehydrating) -> keep carried events.
+        self.state.cz_events = cz
+        self._touch()
+
+    # --- Open Interest --------------------------------------------------------
+
+    def update_oi(self, oi_raw: dict[str, dict]) -> None:
+        """Fold a fresh OI fetch (symbol -> {ltp, price_change, ..., oi}) into
+        classified per-stock + per-sector buildup views.
+
+        Baseline for OI change is prev_day_oi; if absent for a symbol (first
+        run, no DB seed), we seed it with the current OI so the first reading is
+        NEUTRAL rather than a spurious huge change.
+        """
+        self._latest_oi_raw = oi_raw
+        sector_of = {i.symbol: i.sector for i in self.instruments}
+
+        stock_oi = []
+        for symbol, row in oi_raw.items():
+            sector = sector_of.get(symbol)
+            if sector is None:
+                continue
+            prev = self.prev_day_oi.get(symbol)
+            if prev is None:
+                # No baseline yet -> seed with current so today's change starts
+                # at 0 (NEUTRAL) until a real prev-day close is available.
+                self.prev_day_oi[symbol] = row["oi"]
+                prev = row["oi"]
+            stock_oi.append(
+                build_stock_oi(
+                    symbol=symbol,
+                    sector=sector,
+                    ltp=row["ltp"],
+                    price_change=row["price_change"],
+                    price_change_pct=row["price_change_pct"],
+                    oi=row["oi"],
+                    prev_oi=prev,
+                )
+            )
+
+        # Aggregate per sector.
+        by_sector: dict[str, list] = {}
+        for s in stock_oi:
+            by_sector.setdefault(s.sector, []).append(s)
+        sector_oi = [aggregate_sector_oi(sec, lst) for sec, lst in by_sector.items()]
+        sector_oi.sort(key=lambda x: x.total_oi, reverse=True)
+
+        self.state.stock_oi = stock_oi
+        self.state.sector_oi = sector_oi
+        self.state.oi_updated_at = datetime.now(IST)
+        self._touch()
+
+    def set_prev_day_oi(self, baseline: dict[str, float]) -> None:
+        """Seed the prev-day OI baseline (from the DB on startup)."""
+        self.prev_day_oi.update(baseline)
+
+    def update_oi_analytics(self, index: str, chain: dict) -> None:
+        """Fold a fresh option chain into PCR/MaxPain analytics + append a
+        build-up snapshot for the intraday time series.
+
+        Supports both single-expiry (legacy) and multi-expiry chain format:
+        - Single: {expiry, spot, strikes: [...]}
+        - Multi: {expiries: [...], spot, strikes_by_expiry: {expiry: [...]}}
+        """
+        from app.engine.oi_analytics import StrikeRow, build_oi_analytics
+
+        now = datetime.now(IST)
+        bucket = now.strftime("%H:00")
+
+        # Detect multi-expiry format
+        if "strikes_by_expiry" in chain:
+            # Multi-expiry format
+            spot = chain.get("spot", 0.0)
+            first_expiry = None
+            for expiry, raw_strikes in chain.get("strikes_by_expiry", {}).items():
+                if not raw_strikes:
+                    continue
+                if first_expiry is None:
+                    first_expiry = expiry
+
+                # Compute call/put OI change vs previous snapshot per expiry
+                prev = self._prev_strike_oi.get(f"{index}:{expiry}", {})
+                enriched = []
+                for r in raw_strikes:
+                    k = float(r.get("strike", 0))
+                    p = prev.get(k, {})
+                    call_oi = float(r.get("call_oi", 0) or 0)
+                    put_oi = float(r.get("put_oi", 0) or 0)
+                    enriched.append(
+                        {
+                            **r,
+                            "call_oi_change": round(call_oi - p.get("call_oi", call_oi), 0),
+                            "put_oi_change": round(put_oi - p.get("put_oi", put_oi), 0),
+                        }
+                    )
+                # Update prev snapshot for next cycle
+                self._prev_strike_oi[f"{index}:{expiry}"] = {
+                    float(r["strike"]): {
+                        "call_oi": float(r.get("call_oi", 0) or 0),
+                        "put_oi": float(r.get("put_oi", 0) or 0),
+                    }
+                    for r in raw_strikes
+                }
+
+                rows = [StrikeRow(**r) for r in enriched]
+                analytics = build_oi_analytics(index, expiry, spot, rows)
+                # Store per-expiry analytics
+                self.state.oi_analytics[f"{index}:{expiry}"] = analytics.model_dump()
+
+                # Append build-up point per expiry
+                series = self.state.oi_buildup.setdefault(f"{index}:{expiry}", [])
+                point = {
+                    "time": bucket,
+                    "total_call_oi": analytics.total_call_oi,
+                    "total_put_oi": analytics.total_put_oi,
+                    "pcr_oi": analytics.pcr_oi,
+                    "max_pain": analytics.max_pain,
+                }
+                if series and series[-1]["time"] == bucket:
+                    series[-1] = point
+                else:
+                    series.append(point)
+
+            if first_expiry and f"{index}:{first_expiry}" in self.state.oi_analytics:
+                self.state.oi_analytics[index] = self.state.oi_analytics[f"{index}:{first_expiry}"]
+                self.state.oi_buildup[index] = self.state.oi_buildup.get(f"{index}:{first_expiry}", [])
+        else:
+            # Single-expiry format (legacy)
+            raw_strikes = chain.get("strikes", [])
+            if not raw_strikes:
+                return
+
+            # Compute call/put OI change vs previous snapshot.
+            prev = self._prev_strike_oi.get(index, {})
+            enriched = []
+            for r in raw_strikes:
+                k = float(r.get("strike", 0))
+                p = prev.get(k, {})
+                call_oi = float(r.get("call_oi", 0) or 0)
+                put_oi = float(r.get("put_oi", 0) or 0)
+                enriched.append(
+                    {
+                        **r,
+                        "call_oi_change": round(call_oi - p.get("call_oi", call_oi), 0),
+                        "put_oi_change": round(put_oi - p.get("put_oi", put_oi), 0),
+                    }
+                )
+            # Update prev snapshot for next cycle.
+            self._prev_strike_oi[index] = {
+                float(r["strike"]): {
+                    "call_oi": float(r.get("call_oi", 0) or 0),
+                    "put_oi": float(r.get("put_oi", 0) or 0),
+                }
+                for r in raw_strikes
+            }
+
+            rows = [StrikeRow(**r) for r in enriched]
+            analytics = build_oi_analytics(index, chain.get("expiry", ""), chain.get("spot", 0.0), rows)
+            self.state.oi_analytics[index] = analytics.model_dump()
+
+            # Append one build-up point per ~hour bucket (dedupe by HH:00).
+            series = self.state.oi_buildup.setdefault(index, [])
+            point = {
+                "time": bucket,
+                "total_call_oi": analytics.total_call_oi,
+                "total_put_oi": analytics.total_put_oi,
+                "pcr_oi": analytics.pcr_oi,
+                "max_pain": analytics.max_pain,
+            }
+            if series and series[-1]["time"] == bucket:
+                series[-1] = point  # update current bucket
+            else:
+                series.append(point)
+
+        self.state.oi_updated_at = now
+        self._touch()
+
+    # --- DMPE / MPI -----------------------------------------------------------
+
+    def run_mpi(self) -> None:
+        """Compute the Market Participation Index from current orchestrator state."""
+        from app.engine.mpi_engine import compute_mpi
+        from app.engine.technical_engine import compute_vwap_score, detect_structure
+
+        ext = self.state.mpi_external_inputs
+        nifty_pct = self.index_pct.get("NIFTY 50", 0.0)
+        banknifty_pct = self.index_pct.get("BANK NIFTY", 0.0)
+        finnifty_pct = self.index_pct.get("FIN NIFTY", 0.0)
+        midcap_pct = self.index_pct.get("MIDCPNIFTY", self.index_pct.get("MIDCAP SELECT", 0.0))
+
+        pct_vals = list(self.pct_changes.values())
+        advancing = sum(1 for p in pct_vals if p > 0.1)
+        declining = sum(1 for p in pct_vals if p < -0.1)
+
+        strengths = [s.strength for s in self.state.sector_strength]
+        positive_secs = sum(1 for s in strengths if s > 0)
+
+        oi_counts: dict[str, int] = {}
+        for s in self.state.stock_oi:
+            oi_counts[s.buildup.value] = oi_counts.get(s.buildup.value, 0) + 1
+
+        # Walk every book to compute structure counts + above-VWAP count.
+        orb_count = bos_count = choch_count = fakeout_count = inside_count = 0
+        above_vwap_list: list[bool] = []
+        range_pcts: list[float] = []
+        completed_hour_count = 0
+        total_vol = 0.0
+
+        for inst in self.instruments:
+            book = self.books.get(inst.symbol)
+            if book is None or not book._minutes:
+                continue
+            ltp = self.last_prices.get(inst.symbol, 0.0)
+            structure, _ = detect_structure(book)
+            if structure == "ORB_BREAKOUT":
+                orb_count += 1
+            elif structure in {"BOS_BULLISH", "BOS_BEARISH"}:
+                bos_count += 1
+            elif structure == "CHOCH":
+                choch_count += 1
+            elif structure == "FAKEOUT":
+                fakeout_count += 1
+            elif structure == "INSIDE_BAR":
+                inside_count += 1
+
+            if ltp > 0:
+                above_vwap, _, _ = compute_vwap_score(book, ltp)
+                above_vwap_list.append(above_vwap)
+
+            lme = book.latest_minute_end()
+            if lme is not None:
+                from app.core.timeframes import HOUR_CANDLES
+
+                n = sum(1 for _, end in HOUR_CANDLES if end <= lme)
+                if n > completed_hour_count:
+                    completed_hour_count = n
+
+            # Estimate traded value: last hour volume × ltp
+            # ponytail: traded value approximation — last-minute volume × ltp × 210 stocks
+            if book._minutes:
+                total_vol += book._minutes[-1].volume * max(ltp, 1)
+
+            # Avg range: last 1H high-low / ltp as pct
+            if ltp > 0:
+                h1 = (
+                    book.hour_candle(completed_hour_count - 1) if completed_hour_count > 0 else None
+                )
+                if h1 is not None:
+                    range_pcts.append((h1.high - h1.low) / ltp * 100.0)
+
+        above_vwap_pct = (
+            (sum(above_vwap_list) / len(above_vwap_list) * 100.0) if above_vwap_list else 50.0
+        )
+        # ponytail: total_traded_value_cr is an LTP×volume estimate in INR; dividing by 1e7 gives crores
+        total_value_cr = total_vol / 1e7
+
+        result = compute_mpi(
+            nifty_pct=nifty_pct,
+            banknifty_pct=banknifty_pct,
+            finnifty_pct=finnifty_pct,
+            midcap_pct=midcap_pct,
+            advancing=advancing,
+            declining=declining,
+            positive_sector_count=positive_secs,
+            total_sector_count=max(len(self.state.sector_strength), 1),
+            sector_strengths=strengths,
+            oi_buildup_counts=oi_counts,
+            above_vwap_pct=above_vwap_pct,
+            index_volume_ratio=ext.get("index_volume_ratio", 1.0),
+            vix=ext.get("vix"),
+            fii_net_cr=ext.get("fii_net_cr"),
+            dii_net_cr=ext.get("dii_net_cr"),
+            completed_hour_count=completed_hour_count,
+            orb_breakout_count=orb_count,
+            bos_count=bos_count,
+            choch_count=choch_count,
+            pct_hhhl=ext.get("pct_hhhl", 0.0),
+            roc_pct=nifty_pct,
+            atr_expansion_ratio=ext.get("atr_expansion_ratio", 1.0),
+            failed_breakouts=fakeout_count,
+            inside_bar_count=inside_count,
+            range_pct=sum(range_pcts) / len(range_pcts) if range_pcts else 1.0,
+            total_traded_value_cr=max(total_value_cr, 1.0),
+            avg_market_depth_score=ext.get("avg_market_depth_score", 65.0),
+            total_stocks=len(self.instruments),
+        )
+        self.state.mpi_state = result
+        # Keep a rolling history (max 60 entries — full session at 1/min)
+        entry = {
+            "score": result.score,
+            "classification": result.classification,
+            "ad_ratio": result.ad_ratio,
+            "above_vwap_pct": result.above_vwap_pct,
+            "updated_at": result.updated_at,
+        }
+        h = self.state.mpi_history
+        h.append(entry)
+        if len(h) > 60:
+            h.pop(0)
+        self._touch()
+
+    def run_dmpe(self) -> None:
+        """Score every tracked F&O stock with DMPE and update state.dmpe_rankings."""
+        from app.engine.beta_engine import get_beta
+        from app.engine.dmpe_engine import DMPEResult, evaluate_stock_dmpe, _momentum_score_from_pct
+        from app.engine.technical_engine import (
+            compute_atr_pct,
+            compute_remaining_atr_pct,
+            compute_rs_score,
+            compute_vwap,
+            compute_vwap_score,
+            compute_volume_ratio,
+            detect_structure,
+        )
+
+        nifty_pct = self.index_pct.get("NIFTY 50", 0.0)
+        mpi_score = self.state.mpi_state.score if self.state.mpi_state else 50.0
+        nifty_move = self.state.nifty_expected_move
+
+        oi_by_symbol: dict[str, str] = {s.symbol: s.buildup.value for s in self.state.stock_oi}
+        sector_strength_map: dict[str, float] = {
+            s.sector: s.strength for s in self.state.sector_strength
+        }
+
+        results: list[DMPEResult] = []
+        for inst in self.instruments:
+            book = self.books.get(inst.symbol)
+            ltp = self.last_prices.get(inst.symbol, 0.0)
+            if book is None or ltp <= 0:
+                continue
+
+            pct = self.pct_changes.get(inst.symbol, 0.0)
+            beta = get_beta(inst.symbol)
+            sec_str = sector_strength_map.get(inst.sector, 0.0)
+            oi_type = oi_by_symbol.get(inst.symbol, "NEUTRAL")
+
+            atr_pct = compute_atr_pct(book)
+            rem_atr = compute_remaining_atr_pct(book, pct, atr_pct)
+            vol_ratio = compute_volume_ratio(book)
+            structure, struct_score = detect_structure(book)
+            above_vwap, vwap_dist, vwap_sc = compute_vwap_score(book, ltp)
+            vwap_val = compute_vwap(book) or ltp
+            rs_ratio, rs_sc = compute_rs_score(pct, nifty_pct)
+            momentum = _momentum_score_from_pct(pct, atr_pct)
+
+            # ponytail: liquidity_score from category; no live market depth available
+            if inst.is_nifty:
+                liq_score = 85.0
+            elif inst.is_liquid:
+                liq_score = 70.0
+            else:
+                liq_score = 55.0
+
+            try:
+                r = evaluate_stock_dmpe(
+                    symbol=inst.symbol,
+                    sector=inst.sector,
+                    is_nifty=inst.is_nifty,
+                    is_liquid=inst.is_liquid,
+                    nifty_expected_move=nifty_move,
+                    beta=beta,
+                    sector_strength=sec_str,
+                    current_pct_change=pct,
+                    ltp=ltp,
+                    vwap=vwap_val,
+                    above_vwap=above_vwap,
+                    vwap_distance_pct=vwap_dist,
+                    vwap_score=vwap_sc,
+                    rs_score=rs_sc,
+                    rs_ratio=rs_ratio,
+                    volume_ratio=vol_ratio,
+                    atr_pct=atr_pct,
+                    remaining_atr_pct=rem_atr,
+                    structure=structure,
+                    structure_score=struct_score,
+                    oi_type=oi_type,
+                    liquidity_score=liq_score,
+                    momentum_score=momentum,
+                    mpi_score=mpi_score,
+                )
+                results.append(r)
+            except Exception:
+                logger.exception("DMPE eval failed for %s", inst.symbol)
+
+        results.sort(key=lambda x: x.dmpe_score, reverse=True)
+        for i, r in enumerate(results, 1):
+            r.rank = i
+        self.state.dmpe_rankings = results
+        self._touch()
+
+    def _touch(self) -> None:
+        self.state.updated_at = datetime.now(IST)

@@ -1,0 +1,26 @@
+# Pings the Render free-tier backend so it never idles into a spin-down.
+# Render free suspends after ~15 min of no traffic; the next user then eats a
+# 30-60s cold start (and the 502s that come with it). A cheap health ping every
+# ~10 min keeps the instance awake during the day.
+#
+# NOTE: GitHub cron is best-effort and can lag 5-15 min under load, and GitHub
+# disables scheduled workflows after 60 days with no repo commits. For a hard
+# guarantee, use an external monitor (UptimeRobot free, 5-min interval) hitting
+# the same URL -- or upgrade Render to Starter ($7/mo), which removes spin-down
+# outright and makes this file unnecessary.
+name: keep-warm
+
+on:
+  schedule:
+    - cron: "*/10 * * * *" # every 10 minutes (UTC)
+  workflow_dispatch: {}      # allow manual runs from the Actions tab
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping backend health
+        run: |
+          curl -fsS --max-time 90 --retry 2 --retry-all-errors \
+            https://tradepalsar-yfnb.onrender.com/api/health -o /dev/null \
+            && echo "backend awake" || echo "ping failed (instance may be waking)"
