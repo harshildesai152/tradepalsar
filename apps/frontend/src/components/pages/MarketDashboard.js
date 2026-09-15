@@ -160,15 +160,17 @@ export function MarketDashboard() {
               ind.name ?? ind.symbol ?? ind.index_name ?? ind.ticker ?? ind.index
             );
             if (!key || !allowed.includes(key)) return;
-            const px = ind.ltp ?? ind.last_price ?? ind.spot ?? ind.price ?? 0;
+            const prevItem = prev[key] || {};
+            const rawPx = ind.ltp ?? ind.last_price ?? ind.spot ?? ind.price ?? 0;
+            const px = rawPx > 0 ? rawPx : (prevItem.price || 0);
             next[key] = {
               price: px,
-              change: ind.change ?? ind.chg ?? ind.net_change ?? 0,
-              pct: ind.pct_change ?? ind.pct ?? ind.change_pct ?? ind.percent_change ?? 0,
-              high: ind.high ?? ind.day_high ?? px,
-              low: ind.low ?? ind.day_low ?? px,
-              open: ind.open ?? ind.day_open ?? 0,
-              sector: ind.sector ?? "",
+              change: ind.change || prevItem.change || 0,
+              pct: ind.pct_change || ind.pct || prevItem.pct || 0,
+              high: (ind.high && ind.high > 0) ? ind.high : (prevItem.high || px),
+              low: (ind.low && ind.low > 0) ? ind.low : (prevItem.low || px),
+              open: ind.open || prevItem.open || 0,
+              sector: ind.sector || prevItem.sector || "",
             };
           });
           return next;
@@ -191,14 +193,16 @@ export function MarketDashboard() {
           const key = normalizeName(ind.name);
           if (!key || !allowed.includes(key)) return;
           const prevItem = prev[key] || {};
+          const rawPx = ind.ltp ?? ind.price ?? 0;
+          const px = rawPx > 0 ? rawPx : (prevItem.price || 0);
           next[key] = {
-            price: ind.ltp ?? ind.price ?? prevItem.price ?? 0,
-            change: ind.change ?? prevItem.change ?? 0,
-            pct: ind.pct_change ?? ind.pct ?? prevItem.pct ?? 0,
-            high: ind.high ?? prevItem.high ?? ind.ltp ?? ind.price ?? prevItem.price ?? 0,
-            low: ind.low ?? prevItem.low ?? ind.ltp ?? ind.price ?? prevItem.price ?? 0,
-            open: ind.open ?? prevItem.open ?? 0,
-            sector: ind.sector ?? prevItem.sector ?? ""
+            price: px,
+            change: ind.change || prevItem.change || 0,
+            pct: ind.pct_change || ind.pct || prevItem.pct || 0,
+            high: (ind.high && ind.high > 0) ? ind.high : (prevItem.high || px),
+            low: (ind.low && ind.low > 0) ? ind.low : (prevItem.low || px),
+            open: ind.open || prevItem.open || 0,
+            sector: ind.sector || prevItem.sector || ""
           };
         });
         return next;
@@ -206,7 +210,29 @@ export function MarketDashboard() {
     }, [])
   );
 
-  // Update live clock
+  // Pre-seed spot prices for all supported index cards from OI analytics
+  useEffect(() => {
+    const supported = ["NIFTY 50", "BANK NIFTY", "SENSEX", "FINNIFTY"];
+    supported.forEach((idxName) => {
+      const slug = INDEX_SLUG[idxName];
+      if (!slug) return;
+      apiGet(`/api/oi-analytics/${slug}`)
+        .then((data) => {
+          if (data?.spot && data.spot > 0) {
+            setIndicesData((prev) => ({
+              ...prev,
+              [idxName]: {
+                ...prev[idxName],
+                price: (prev[idxName]?.price && prev[idxName].price > 0) ? prev[idxName].price : data.spot,
+                high: Math.max(prev[idxName]?.high ?? 0, data.spot),
+                low: (prev[idxName]?.low && prev[idxName].low > 0) ? Math.min(prev[idxName].low, data.spot) : data.spot,
+              },
+            }));
+          }
+        })
+        .catch(() => {});
+    });
+  }, []);
 
   // Handle tab routing parameter on initial mount (e.g. from watchlist / journal sidebar clicks)
   useEffect(() => {
@@ -257,7 +283,7 @@ export function MarketDashboard() {
         ...prev[selectedIndex],
         price: oiData.spot,
         high: Math.max(prev[selectedIndex]?.high ?? 0, oiData.spot),
-        low: prev[selectedIndex]?.low > 0 ? Math.min(prev[selectedIndex].low, oiData.spot) : oiData.spot,
+        low: (prev[selectedIndex]?.low && prev[selectedIndex].low > 0) ? Math.min(prev[selectedIndex].low, oiData.spot) : oiData.spot,
       }
     }));
   }, [oiData, selectedIndex]);

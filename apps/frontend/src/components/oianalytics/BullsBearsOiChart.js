@@ -21,7 +21,7 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
 
   const parseN = (v) => {
     if (v == null) return 0;
-    const n = Number(typeof v === "string" ? v.replace(/,/g, "") : v);
+    const n = Number(typeof v === "string" ? v.replace(/,/g, "") : v);  
     return Number.isNaN(n) ? 0 : n;
   };
 
@@ -232,4 +232,4 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
 
     </div>
   );
-}
+}

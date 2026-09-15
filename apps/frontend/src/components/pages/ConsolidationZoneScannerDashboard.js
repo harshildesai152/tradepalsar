@@ -498,12 +498,16 @@ export function ConsolidationZoneScannerDashboard() {
     // Adaptive cadence: ~10s while the market is live (CZ recomputes every
     // minute), 60s when closed -- instead of a flat 60s that showed breakouts
     // up to a minute late.
-    const apiInterval = setInterval(() => {
-      fetchCzData(false);
-    }, pollInterval());
+    const intervalMs = pollInterval();
+    let apiInterval = null;
+    if (intervalMs > 0) {
+      apiInterval = setInterval(() => {
+        fetchCzData(false);
+      }, intervalMs);
+    }
     return () => {
       clearTimeout(debounce);
-      clearInterval(apiInterval);
+      if (apiInterval) clearInterval(apiInterval);
     };
   }, [selectedIndexTab, selectedCzLevels, selectedStatuses, selectedSectors, isInitialized]);
 

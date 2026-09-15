@@ -1,8 +1,31 @@
+## Terminal 1: Start Backend
+
+cd F:\tradepalsar\apps\backend
+uvicorn app.main:app --reload --port 8000
+
+## Terminal 2: Start Frontend
+
+cd F:\tradepalsar\apps\frontend
+npm run dev
+
+
+## Terminal 3: Start ngrok Tunnel
+
+cd F:\tradepalsar
+ngrok http 3000
+
+
+
+
+
 # Product
 
 ## Register
 
 product
+
+
+
 
 ## Platform
 

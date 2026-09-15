@@ -1,8 +1,6 @@
 "use client";
 
-import { Suspense } from "react";
-
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, Suspense } from "react";
 import {
   ResponsiveContainer, ComposedChart, Line, Area, Bar, XAxis, YAxis,
   Tooltip, CartesianGrid, ReferenceLine, Cell,
@@ -15,12 +13,12 @@ import { useISTClock } from "@/hooks/useISTClock";
 
 // Index OI Build-Up is a positioning-over-time view: it shows how option
 // writers build and unwind through the session, not a static option chain.
-// Index options only.
 const INDICES = [
   { key: "NIFTY 50", slug: "nifty-50" },
   { key: "BANK NIFTY", slug: "bank-nifty" },
   { key: "SENSEX", slug: "sensex" },
-  { key: "FINNIFTY", slug: "fin-nifty" },
+  { key: "FIN NIFTY", slug: "fin-nifty" },
+  { key: "MIDCPNIFTY", slug: "midcpnifty" },
 ];
 
 const CALL_STROKE = "#e11d48"; // rose-600 — call writing = resistance
@@ -39,6 +37,7 @@ const fmtSigned = (n) => {
   if (a >= 1e3) return `${s}${(a / 1e3).toFixed(1)}K`;
   return `${s}${a.toFixed(0)}`;
 };
+
 const fmtAbs = (n) => {
   if (n == null || Number.isNaN(n)) return "—";
   const a = Math.abs(n);
@@ -47,15 +46,23 @@ const fmtAbs = (n) => {
   if (a >= 1e3) return `${(a / 1e3).toFixed(1)}K`;
   return a.toFixed(0);
 };
+
 const fmtStrike = (k) => {
   const n = Number(k);
   return Number.isFinite(n) ? n.toLocaleString("en-IN") : "—";
 };
-const hhmm = (iso) => (typeof iso === "string" && iso.length >= 16 ? iso.slice(11, 16) : "—");
+
+const hhmm = (iso) => {
+  if (!iso || typeof iso !== "string") return "—";
+  if (iso.includes("T")) {
+    const p = iso.split("T")[1];
+    return p ? p.slice(0, 5) : "—";
+  }
+  if (iso.length >= 5) return iso.slice(0, 5);
+  return iso;
+};
 
 // ---- OI regime (needs OI change AND price change together) ------------------
-// priceChg is the option-premium change bucket-over-bucket when LTP is present;
-// otherwise the caller passes the underlying spot change as a labelled proxy.
 function regimeOf(oiChg, priceChg) {
   if (oiChg == null || priceChg == null || Math.abs(oiChg) < OI_EPS) return null;
   const oiUp = oiChg > 0, prUp = priceChg > 0;
@@ -65,10 +72,20 @@ function regimeOf(oiChg, priceChg) {
   return { code: "LU", label: "Long unwinding", arrow: "▼" };
 }
 
+function hexToRgb(hex) {
+  if (typeof hex !== "string" || !hex.startsWith("#")) return "148,163,184";
+  let h = hex.slice(1);
+  if (h.length === 3) h = h.split("").map((c) => c + c).join("");
+  if (h.length !== 6) return "148,163,184";
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `${r},${g},${b}`;
+}
+
 // Cell background: hue by side + build/unwind, opacity by magnitude vs the max.
 function cellStyle(v, maxAbs, side) {
-  if (v == null) return { background: "transparent", color: "var(--muted-2)" };
-  if (Math.abs(v) < OI_EPS) return { background: "transparent", color: "var(--muted-2)" };
+  if (v == null || Math.abs(v) < OI_EPS) return { background: "transparent", color: "var(--muted-2)" };
   const build = v > 0;
   const hue = build ? (side === "call" ? CALL_STROKE : PUT_STROKE) : DIM;
   const intensity = Math.min(0.6, 0.1 + (Math.abs(v) / (maxAbs || 1)) * 0.5);
@@ -78,10 +95,6 @@ function cellStyle(v, maxAbs, side) {
     color: intensity > 0.34 ? "#fff" : "var(--ink)",
     fontWeight: intensity > 0.34 ? 700 : 600,
   };
-}
-function hexToRgb(hex) {
-  const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
-  return `${r},${g},${b}`;
 }
 
 // ---- small building blocks --------------------------------------------------
@@ -122,8 +135,8 @@ function wallStatus(lastChg) {
   return lastChg > 0 ? "Building" : "Unwinding";
 }
 
-// ---- page -------------------------------------------------------------------
-export default function BuildupPage() {
+// ---- page component ---------------------------------------------------------
+function BuildupContent() {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const currentTime = useISTClock();
 
@@ -133,8 +146,8 @@ export default function BuildupPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [side, setSide] = useState("call");      // call | put | split
-  const [window, setWindow] = useState(10);       // ATM ± strikes
-  const [interval, setIntervalSel] = useState("last"); // last | 30m | day
+  const [windowVal, setWindowVal] = useState(10); // ATM ± strikes
+  const [intervalSel, setIntervalSel] = useState("last"); // last | 30m | day
 
   useEffect(() => {
     let cancelled = false;
@@ -142,13 +155,17 @@ export default function BuildupPage() {
       if (initial) setLoading(true);
       try {
         const [oi, hist] = await Promise.all([
-          apiGet(`/api/oi-analytics/${idx.slug}`),
-          apiGet(`/api/oi-analytics/${idx.slug}/history?strikes=true`),
+          apiGet(`/api/oi-analytics/${idx.slug}`).catch(() => null),
+          apiGet(`/api/oi-analytics/${idx.slug}/history?strikes=true`).catch(() => null),
         ]);
         if (cancelled) return;
-        setData(oi);
-        setHistory(hist);
-        setError(null);
+        if (oi) setData(oi);
+        if (hist) setHistory(hist);
+        if (!oi && !hist) {
+          setError("Failed to load OI analytics for " + idx.key);
+        } else {
+          setError(null);
+        }
       } catch (err) {
         if (!cancelled) setError(err?.message || "Failed to load OI analytics.");
       } finally {
@@ -162,24 +179,67 @@ export default function BuildupPage() {
 
   // ---- derived: buckets, per-strike time-series map -------------------------
   const summary = useMemo(() => history?.summary || [], [history]);
-  const buckets = useMemo(() => summary.map((b) => b.bucket), [summary]);
+  const buckets = useMemo(() => {
+    const raw = summary.map((b) => b.bucket).filter(Boolean);
+    return Array.from(new Set(raw));
+  }, [summary]);
   const lastBucket = buckets[buckets.length - 1] || null;
 
-  // strike -> bucketIso -> {call_oi_change, put_oi_change, call_ltp, put_ltp}
+  // strike (Number) -> bucketIso -> r (aggregates multi-expiry data if present)
   const strikeMap = useMemo(() => {
     const m = new Map();
     for (const r of history?.strikes || []) {
-      if (!m.has(r.strike)) m.set(r.strike, new Map());
-      m.get(r.strike).set(r.bucket, r);
+      const stKey = Number(r.strike);
+      if (isNaN(stKey)) continue;
+      if (!m.has(stKey)) m.set(stKey, new Map());
+      const bMap = m.get(stKey);
+      if (!bMap.has(r.bucket)) {
+        bMap.set(r.bucket, { ...r });
+      } else {
+        const ex = bMap.get(r.bucket);
+        ex.call_oi = (ex.call_oi || 0) + (r.call_oi || 0);
+        ex.put_oi = (ex.put_oi || 0) + (r.put_oi || 0);
+        ex.call_oi_change = (ex.call_oi_change ?? ex.call_oi_chg ?? 0) + (r.call_oi_change ?? r.call_oi_chg ?? 0);
+        ex.put_oi_change = (ex.put_oi_change ?? ex.put_oi_chg ?? 0) + (r.put_oi_change ?? r.put_oi_chg ?? 0);
+      }
     }
     return m;
   }, [history]);
 
-  const chainStrikes = useMemo(
-    () => (Array.isArray(data?.strikes) ? [...data.strikes].sort((a, b) => a.strike - b.strike) : []),
-    [data]
-  );
-  const atm = data?.atm_strike != null ? Number(String(data.atm_strike).replace(/,/g, "")) : null;
+  // Deduplicate and aggregate chainStrikes by unique strike number
+  const chainStrikes = useMemo(() => {
+    const mapByNum = new Map();
+
+    const addRow = (s) => {
+      const k = Number(s.strike);
+      if (isNaN(k)) return;
+      if (!mapByNum.has(k)) {
+        mapByNum.set(k, {
+          strike: k,
+          call_oi: Number(s.call_oi || 0),
+          put_oi: Number(s.put_oi || 0),
+          call_oi_chg: Number(s.call_oi_change ?? s.call_oi_chg ?? 0),
+          put_oi_chg: Number(s.put_oi_change ?? s.put_oi_chg ?? 0),
+        });
+      } else {
+        const ex = mapByNum.get(k);
+        ex.call_oi += Number(s.call_oi || 0);
+        ex.put_oi += Number(s.put_oi || 0);
+        ex.call_oi_chg += Number(s.call_oi_change ?? s.call_oi_chg ?? 0);
+        ex.put_oi_chg += Number(s.put_oi_change ?? s.put_oi_chg ?? 0);
+      }
+    };
+
+    if (Array.isArray(data?.strikes) && data.strikes.length > 0) {
+      for (const s of data.strikes) addRow(s);
+    } else if (Array.isArray(history?.strikes) && history.strikes.length > 0) {
+      for (const s of history.strikes) addRow(s);
+    }
+
+    return Array.from(mapByNum.values()).sort((a, b) => a.strike - b.strike);
+  }, [data, history]);
+
+  const atm = data?.atm_strike != null ? Number(String(data.atm_strike).replace(/,/g, "")) : (summary[summary.length - 1]?.atm_strike ?? null);
   const spot = data?.spot ?? summary[summary.length - 1]?.spot ?? null;
 
   // ATM-centred window of strikes for the heatmap
@@ -187,63 +247,70 @@ export default function BuildupPage() {
     if (!chainStrikes.length) return [];
     let center = atm != null ? chainStrikes.findIndex((s) => Number(s.strike) === atm) : -1;
     if (center < 0) center = Math.floor(chainStrikes.length / 2);
-    const start = Math.max(0, Math.min(center - window, chainStrikes.length - (window * 2 + 1)));
-    return chainStrikes.slice(start, start + window * 2 + 1);
-  }, [chainStrikes, atm, window]);
+    const start = Math.max(0, Math.min(center - windowVal, chainStrikes.length - (windowVal * 2 + 1)));
+    return chainStrikes.slice(start, start + windowVal * 2 + 1);
+  }, [chainStrikes, atm, windowVal]);
 
-  // cumulative ΔOI per strike across the session (for wall strength)
+  // cumulative ΔOI per strike across the session
   const cumChange = useCallback((strike, leg) => {
-    const row = strikeMap.get(strike);
+    const row = strikeMap.get(Number(strike));
     if (!row) return null;
     let sum = 0, seen = false;
     for (const b of buckets) {
       const r = row.get(b);
       if (!r) continue;
-      const v = leg === "call" ? r.call_oi_change : r.put_oi_change;
-      if (v != null) { sum += v; seen = true; }
+      const v = leg === "call" ? (r.call_oi_change ?? r.call_oi_chg) : (r.put_oi_change ?? r.put_oi_chg);
+      if (v != null && !isNaN(v)) { sum += Number(v); seen = true; }
     }
     return seen ? sum : null;
   }, [strikeMap, buckets]);
 
   const lastChange = useCallback((strike, leg) => {
-    const r = lastBucket && strikeMap.get(strike)?.get(lastBucket);
+    if (!lastBucket) return null;
+    const r = strikeMap.get(Number(strike))?.get(lastBucket);
     if (!r) return null;
-    return leg === "call" ? r.call_oi_change : r.put_oi_change;
+    const v = leg === "call" ? (r.call_oi_change ?? r.call_oi_chg) : (r.put_oi_change ?? r.put_oi_chg);
+    return v != null ? Number(v) : null;
   }, [strikeMap, lastBucket]);
 
   // ---- walls (from live chain: strongest OI, enriched with intraday change) --
   const walls = useMemo(() => {
     let res = null, sup = null;
     for (const s of chainStrikes) {
-      if (!res || (s.call_oi || 0) > (res.call_oi || 0)) res = s;
-      if (!sup || (s.put_oi || 0) > (sup.put_oi || 0)) sup = s;
+      if (!res || Number(s.call_oi || 0) > Number(res.call_oi || 0)) res = s;
+      if (!sup || Number(s.put_oi || 0) > Number(sup.put_oi || 0)) sup = s;
     }
     const build = (s, leg) => s && ({
-      strike: s.strike,
-      oi: leg === "call" ? s.call_oi : s.put_oi,
-      dist: spot != null ? Math.round(s.strike - spot) : null,
+      strike: Number(s.strike),
+      oi: Number(leg === "call" ? s.call_oi : s.put_oi) || 0,
+      dist: spot != null ? Math.round(Number(s.strike) - spot) : null,
       cum: cumChange(s.strike, leg),
       last: lastChange(s.strike, leg),
-      spark: buckets.map((b) => strikeMap.get(s.strike)?.get(b)?.[leg === "call" ? "call_oi_change" : "put_oi_change"] ?? 0),
+      spark: buckets.map((b) => {
+        const r = strikeMap.get(Number(s.strike))?.get(b);
+        return Number(leg === "call" ? (r?.call_oi_change ?? r?.call_oi_chg) : (r?.put_oi_change ?? r?.put_oi_chg)) || 0;
+      }),
     });
     return { resistance: build(res, "call"), support: build(sup, "put") };
   }, [chainStrikes, spot, cumChange, lastChange, buckets, strikeMap]);
 
   // ---- time-series for charts ----------------------------------------------
   const pcrSeries = useMemo(
-    () => summary.map((b) => ({ t: hhmm(b.bucket), pcr: b.pcr_oi, spot: b.spot })),
+    () => summary.map((b) => ({ t: hhmm(b.bucket), pcr: Number(b.pcr_oi ?? b.pcr ?? 0), spot: Number(b.spot ?? 0) })),
     [summary]
   );
+
   const maxPainSeries = useMemo(
-    () => summary.map((b) => ({ t: hhmm(b.bucket), maxpain: b.max_pain, spot: b.spot })),
+    () => summary.map((b) => ({ t: hhmm(b.bucket), maxpain: Number(b.max_pain ?? 0), spot: Number(b.spot ?? 0) })),
     [summary]
   );
+
   const cumSeries = useMemo(() => {
     let cc = 0, cp = 0;
     return summary.map((b) => {
-      cc += b.total_call_oi_change || 0;
-      cp += b.total_put_oi_change || 0;
-      return { t: hhmm(b.bucket), cumCall: cc, cumPut: cp, spot: b.spot };
+      cc += Number(b.total_call_oi_change ?? b.call_oi_change ?? 0);
+      cp += Number(b.total_put_oi_change ?? b.put_oi_change ?? 0);
+      return { t: hhmm(b.bucket), cumCall: cc, cumPut: cp, spot: Number(b.spot ?? 0) };
     });
   }, [summary]);
 
@@ -251,28 +318,36 @@ export default function BuildupPage() {
   const intervalBars = useMemo(() => {
     if (!windowStrikes.length) return [];
     const sumOver = (strike, leg, isoList) => {
-      const row = strikeMap.get(strike);
+      const row = strikeMap.get(Number(strike));
       if (!row) return null;
       let s = 0, seen = false;
       for (const b of isoList) {
         const r = row.get(b);
-        const v = r && (leg === "call" ? r.call_oi_change : r.put_oi_change);
-        if (v != null) { s += v; seen = true; }
+        const v = r && (leg === "call" ? (r.call_oi_change ?? r.call_oi_chg) : (r.put_oi_change ?? r.put_oi_chg));
+        if (v != null && !isNaN(v)) { s += Number(v); seen = true; }
       }
       return seen ? s : null;
     };
     let isoList = buckets;
-    if (interval === "last" && lastBucket) isoList = [lastBucket];
-    else if (interval === "30m") isoList = buckets.slice(-6); // 6 × 5-min buckets
-    return windowStrikes.map((s) => ({
-      strike: s.strike,
-      call: sumOver(s.strike, "call", isoList) ?? 0,
-      put: sumOver(s.strike, "put", isoList) ?? 0,
-      atm: Number(s.strike) === atm,
-    }));
-  }, [windowStrikes, strikeMap, buckets, interval, lastBucket, atm]);
+    if (intervalSel === "last" && lastBucket) isoList = [lastBucket];
+    else if (intervalSel === "30m") isoList = buckets.slice(-6); // 6 × 5-min buckets
 
-  // ---- honesty: data freshness ---------------------------------------------
+    return windowStrikes.map((s) => {
+      const c = sumOver(s.strike, "call", isoList) ?? 0;
+      const p = sumOver(s.strike, "put", isoList) ?? 0;
+      return {
+        strike: Number(s.strike),
+        // Draw Call bar extending LEFT of 0 (negative value) & Put bar RIGHT of 0 (positive value)
+        call: c > 0 ? -c : Math.abs(c),
+        callRaw: c,
+        put: p > 0 ? p : -Math.abs(p),
+        putRaw: p,
+        atm: Number(s.strike) === atm,
+      };
+    });
+  }, [windowStrikes, strikeMap, buckets, intervalSel, lastBucket, atm]);
+
+  // ---- freshness -----------------------------------------------------------
   const updatedAt = data?.updated_at ? new Date(data.updated_at) : null;
   const ageMin = updatedAt && !isNaN(updatedAt) ? Math.round((Date.now() - updatedAt.getTime()) / 60000) : null;
   const stale = ageMin != null && ageMin > 30;
@@ -281,19 +356,20 @@ export default function BuildupPage() {
   const histDate = history?.trade_date || null;
   const today = new Date().toISOString().slice(0, 10);
   const marketClosed = histDate && histDate !== today;
-  const expiry = data?.expiry || null;
+  const expiry = data?.expiry || history?.expiry || null;
   const isExpiryDay = expiry && histDate && String(expiry).slice(0, 10) === histDate;
 
   // ---- PCR / bias summary ---------------------------------------------------
   const pcr = Number(data?.pcr ?? summary[summary.length - 1]?.pcr_oi ?? 0);
-  const pcrFirst = summary[0]?.pcr_oi ?? pcr;
+  const pcrFirst = Number(summary[0]?.pcr_oi ?? pcr);
   const pcrTrend = pcr - pcrFirst;
   const maxPain = data?.max_pain ?? summary[summary.length - 1]?.max_pain ?? null;
 
   const bias = useMemo(() => {
     const r = walls.resistance, s = walls.support;
     if (!r || !s || spot == null) return { label: "Insufficient data", tone: "flat", note: "" };
-    const inside = spot > s.strike && spot < r.strike;
+    const minW = Math.min(s.strike, r.strike), maxW = Math.max(s.strike, r.strike);
+    const inside = spot >= minW && spot <= maxW;
     const supBuilding = (s.last ?? 0) > OI_EPS, resBuilding = (r.last ?? 0) > OI_EPS;
     const supUnwind = (s.last ?? 0) < -OI_EPS, resUnwind = (r.last ?? 0) < -OI_EPS;
     let label = "Range lean", tone = "flat";
@@ -334,10 +410,10 @@ export default function BuildupPage() {
 
           {/* ---- Data trust strip ---- */}
           <div className="card flex flex-wrap items-center gap-2 p-2.5 text-xs">
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto">
               {INDICES.map((i) => (
                 <button key={i.slug} onClick={() => setIdx(i)}
-                  className={cn("px-2.5 py-1 rounded-lg font-bold border transition-colors",
+                  className={cn("px-2.5 py-1 rounded-lg font-bold border transition-colors whitespace-nowrap",
                     i.slug === idx.slug ? "border-primary bg-primary/10 text-primary" : "border-[var(--line-strong)] text-[var(--muted)] hover:bg-[var(--secondary)]")}>
                   {i.key}
                 </button>
@@ -356,7 +432,7 @@ export default function BuildupPage() {
 
           {loading ? (
             <div className="card p-10 text-center text-sm text-[var(--muted)]">Loading OI analytics…</div>
-          ) : error && !data ? (
+          ) : error && !data && !history ? (
             <div className="card p-10 text-center">
               <p className="text-sm font-semibold text-[var(--call)]">Couldn&apos;t load OI analytics.</p>
               <p className="text-xs text-[var(--muted)] mt-1">{error}</p>
@@ -425,8 +501,8 @@ export default function BuildupPage() {
                     </div>
                     <div className="flex rounded-lg overflow-hidden border border-[var(--line-strong)]">
                       {[5, 10, 15].map((n) => (
-                        <button key={n} onClick={() => setWindow(n)}
-                          className={cn("px-2 py-1 font-bold", window === n ? "bg-primary/10 text-primary" : "text-[var(--muted)]")}>±{n}</button>
+                        <button key={n} onClick={() => setWindowVal(n)}
+                          className={cn("px-2 py-1 font-bold", windowVal === n ? "bg-primary/10 text-primary" : "text-[var(--muted)]")}>±{n}</button>
                       ))}
                     </div>
                   </div>
@@ -441,33 +517,36 @@ export default function BuildupPage() {
               {/* ---- Interval diverging bars ---- */}
               <div className="card p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <div className="lbl">Call vs Put build-up · {interval === "last" ? "last bucket" : interval === "30m" ? "last 30m" : "session"}</div>
+                  <div className="lbl">Call vs Put build-up · {intervalSel === "last" ? "last bucket" : intervalSel === "30m" ? "last 30m" : "session"}</div>
                   <div className="flex rounded-lg overflow-hidden border border-[var(--line-strong)] text-xs">
                     {[["last", "Last"], ["30m", "30m"], ["day", "Day"]].map(([v, l]) => (
                       <button key={v} onClick={() => setIntervalSel(v)}
-                        className={cn("px-2.5 py-1 font-bold", interval === v ? "bg-primary/10 text-primary" : "text-[var(--muted)]")}>{l}</button>
+                        className={cn("px-2.5 py-1 font-bold", intervalSel === v ? "bg-primary/10 text-primary" : "text-[var(--muted)]")}>{l}</button>
                     ))}
                   </div>
                 </div>
                 {intervalBars.length === 0 ? (
                   <div className="py-6 text-center text-xs text-[var(--muted)]">No strike data.</div>
                 ) : (
-                  <ResponsiveContainer width="100%" height={Math.max(180, intervalBars.length * 22)}>
-                    <ComposedChart layout="vertical" data={intervalBars} margin={{ top: 4, right: 12, left: 12, bottom: 4 }}
+                  <ResponsiveContainer width="100%" height={Math.max(200, intervalBars.length * 24)}>
+                    <ComposedChart layout="vertical" data={intervalBars} margin={{ top: 4, right: 16, left: 16, bottom: 4 }}
                       stackOffset="sign">
                       <CartesianGrid strokeDasharray="3 3" stroke="var(--line)" horizontal={false} />
                       <XAxis type="number" tick={chartAxis} tickFormatter={fmtSigned} axisLine={{ stroke: "var(--line)" }} tickLine={false} />
-                      <YAxis type="category" dataKey="strike" tick={chartAxis} width={56}
+                      <YAxis type="category" dataKey="strike" tick={chartAxis} width={64}
                         tickFormatter={fmtStrike} axisLine={false} tickLine={false} />
-                      <Tooltip formatter={(v, n) => [fmtSigned(v), n === "call" ? "Call ΔOI" : "Put ΔOI"]}
+                      <Tooltip formatter={(v, n, item) => {
+                        const raw = n === "call" ? item?.payload?.callRaw : item?.payload?.putRaw;
+                        return [fmtSigned(raw), n === "call" ? "Call ΔOI" : "Put ΔOI"];
+                      }}
                         labelFormatter={(l) => `Strike ${fmtStrike(l)}`}
                         contentStyle={{ background: "var(--paper)", border: "1px solid var(--line)", borderRadius: 10, fontSize: 11 }} />
                       <ReferenceLine x={0} stroke="var(--line-strong)" />
-                      <Bar dataKey="put" stackId="s" radius={[0, 4, 4, 0]}>
-                        {intervalBars.map((d, i) => <Cell key={i} fill={PUT_STROKE} opacity={d.atm ? 1 : 0.85} />)}
-                      </Bar>
-                      <Bar dataKey="call" stackId="s" radius={[4, 0, 0, 4]}>
+                      <Bar dataKey="call" stackId="s" radius={[4, 0, 0, 4]} isAnimationActive={false}>
                         {intervalBars.map((d, i) => <Cell key={i} fill={CALL_STROKE} opacity={d.atm ? 1 : 0.85} />)}
+                      </Bar>
+                      <Bar dataKey="put" stackId="s" radius={[0, 4, 4, 0]} isAnimationActive={false}>
+                        {intervalBars.map((d, i) => <Cell key={i} fill={PUT_STROKE} opacity={d.atm ? 1 : 0.85} />)}
                       </Bar>
                     </ComposedChart>
                   </ResponsiveContainer>
@@ -475,7 +554,7 @@ export default function BuildupPage() {
                 <div className="mt-1 flex gap-4 text-[10px] text-[var(--muted)]">
                   <span><span style={{ color: CALL_STROKE }}>■</span> Call ΔOI (left)</span>
                   <span><span style={{ color: PUT_STROKE }}>■</span> Put ΔOI (right)</span>
-                  <span>Bars right of 0 = build · left = unwind</span>
+                  <span>Bars right of 0 = Put build · left = Call build</span>
                 </div>
               </div>
 
@@ -555,14 +634,14 @@ function Heatmap({ side, windowStrikes, buckets, strikeMap, atm }) {
   const maxAbs = useMemo(() => {
     let m = 1;
     for (const s of windowStrikes) {
-      const row = strikeMap.get(s.strike);
+      const row = strikeMap.get(Number(s.strike));
       if (!row) continue;
       for (const b of buckets) {
         const r = row.get(b);
         if (!r) continue;
         for (const leg of legs) {
-          const v = leg === "call" ? r.call_oi_change : r.put_oi_change;
-          if (v != null) m = Math.max(m, Math.abs(v));
+          const v = leg === "call" ? (r.call_oi_change ?? r.call_oi_chg) : (r.put_oi_change ?? r.put_oi_chg);
+          if (v != null && !isNaN(v)) m = Math.max(m, Math.abs(Number(v)));
         }
       }
     }
@@ -570,10 +649,10 @@ function Heatmap({ side, windowStrikes, buckets, strikeMap, atm }) {
   }, [windowStrikes, buckets, strikeMap, legs]);
 
   const cell = (strike, b, leg) => {
-    const r = strikeMap.get(strike)?.get(b);
-    const v = r ? (leg === "call" ? r.call_oi_change : r.put_oi_change) : null;
+    const r = strikeMap.get(Number(strike))?.get(b);
+    const v = r ? (leg === "call" ? (r.call_oi_change ?? r.call_oi_chg) : (r.put_oi_change ?? r.put_oi_chg)) : null;
     const ltp = r ? (leg === "call" ? r.call_ltp : r.put_ltp) : null;
-    return { v, ltp };
+    return { v: v != null ? Number(v) : null, ltp: ltp != null ? Number(ltp) : null };
   };
 
   return (
@@ -582,15 +661,15 @@ function Heatmap({ side, windowStrikes, buckets, strikeMap, atm }) {
         <thead>
           <tr>
             <th className="sticky left-0 z-10 bg-[var(--paper)] text-left px-2 py-1.5 lbl">Strike</th>
-            {buckets.map((b) => (
-              <th key={b} colSpan={legs.length} className="px-2 py-1.5 text-center lbl border-l border-[var(--line)]">{hhmm(b)}</th>
+            {buckets.map((b, bIdx) => (
+              <th key={`b_hdr_${b}_${bIdx}`} colSpan={legs.length} className="px-2 py-1.5 text-center lbl border-l border-[var(--line)]">{hhmm(b)}</th>
             ))}
           </tr>
           {side === "split" && (
             <tr>
               <th className="sticky left-0 z-10 bg-[var(--paper)]" />
-              {buckets.map((b) => (
-                <React.Fragment key={b}>
+              {buckets.map((b, bIdx) => (
+                <React.Fragment key={`b_sub_${b}_${bIdx}`}>
                   <th className="px-1 py-0.5 text-center text-[9px] font-bold border-l border-[var(--line)]" style={{ color: CALL_STROKE }}>C</th>
                   <th className="px-1 py-0.5 text-center text-[9px] font-bold" style={{ color: PUT_STROKE }}>P</th>
                 </React.Fragment>
@@ -599,21 +678,21 @@ function Heatmap({ side, windowStrikes, buckets, strikeMap, atm }) {
           )}
         </thead>
         <tbody>
-          {windowStrikes.map((s) => {
+          {windowStrikes.map((s, sIdx) => {
             const isAtm = Number(s.strike) === atm;
             return (
-              <tr key={s.strike}>
+              <tr key={`strk_${s.strike}_${sIdx}`}>
                 <td className={cn("sticky left-0 z-[2] px-2 py-1.5 text-left font-semibold border-r border-[var(--line-strong)]",
                   isAtm ? "text-white" : "text-[var(--ink)]")}
                   style={{ background: isAtm ? "#0f172a" : "var(--paper)" }}>
                   {fmtStrike(s.strike)}
                   {isAtm && <span className="ml-1.5 text-[8px] font-bold px-1 py-0.5 rounded-full" style={{ background: "#f2b705", color: "#141414" }}>ATM</span>}
                 </td>
-                {buckets.map((b) => legs.map((leg) => {
+                {buckets.map((b, bIdx) => legs.map((leg) => {
                   const { v, ltp } = cell(s.strike, b, leg);
                   const st = cellStyle(v, maxAbs, leg);
                   return (
-                    <td key={b + leg} className="px-1.5 py-1.5 text-center border-l border-[var(--line)] whitespace-nowrap"
+                    <td key={`cell_${s.strike}_${b}_${leg}_${bIdx}`} className="px-1.5 py-1.5 text-center border-l border-[var(--line)] whitespace-nowrap"
                       style={st} title={v != null ? `${fmtStrike(s.strike)} ${leg === "call" ? "CE" : "PE"} ${hhmm(b)}\nΔOI ${fmtSigned(v)}${ltp != null ? `\nLTP ${ltp}` : ""}` : "No data"}>
                       {v == null ? "·" : Math.abs(v) < OI_EPS ? "0" : (
                         <span>{v >= 0 ? "▲" : "▼"} {fmtSigned(v).replace(/^[+-]/, "")}</span>
@@ -635,8 +714,8 @@ function RegimeCard({ summary }) {
   const cur = useMemo(() => {
     if (summary.length < 2) return null;
     const a = summary[summary.length - 2], b = summary[summary.length - 1];
-    const oiChg = (b.total_call_oi_change || 0) + (b.total_put_oi_change || 0);
-    const priceChg = (b.spot ?? 0) - (a.spot ?? 0);
+    const oiChg = Number(b.total_call_oi_change ?? 0) + Number(b.total_put_oi_change ?? 0);
+    const priceChg = Number(b.spot ?? 0) - Number(a.spot ?? 0);
     return { reg: regimeOf(Math.abs(oiChg) < OI_EPS ? null : oiChg, priceChg), oiChg, priceChg };
   }, [summary]);
 
@@ -682,6 +761,15 @@ function TrendCard({ title, hint, children }) {
     </div>
   );
 }
+
 function EmptyChart() {
   return <div className="h-[200px] flex items-center justify-center text-xs text-[var(--muted)]">No intraday history yet.</div>;
+}
+
+export default function BuildupPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[var(--page)] flex items-center justify-center text-xs text-[var(--muted)]">Loading...</div>}>
+      <BuildupContent />
+    </Suspense>
+  );
 }

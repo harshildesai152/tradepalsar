@@ -7,7 +7,7 @@ export const MARKET_CLOSE_MIN = 15 * 60 + 30; // 15:30 IST
 // Auto-refresh cadence: traders want sub-10s prices while the market is live;
 // polling hard outside hours would just burn requests against a static feed.
 export const POLL_LIVE_MS = 30000;
-export const POLL_CLOSED_MS = 0;
+export const POLL_CLOSED_MS = 60000;
 
 // IST is UTC+5:30 year-round (India does not observe DST).
 const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
