@@ -394,11 +394,17 @@ class Orchestrator:
                     p = prev.get(k, {})
                     call_oi = float(r.get("call_oi", 0) or 0)
                     put_oi = float(r.get("put_oi", 0) or 0)
+                    c_chg = r.get("call_oi_change")
+                    p_chg = r.get("put_oi_change")
+                    if c_chg is None:
+                        c_chg = round(call_oi - p.get("call_oi", call_oi), 0)
+                    if p_chg is None:
+                        p_chg = round(put_oi - p.get("put_oi", put_oi), 0)
                     enriched.append(
                         {
                             **r,
-                            "call_oi_change": round(call_oi - p.get("call_oi", call_oi), 0),
-                            "put_oi_change": round(put_oi - p.get("put_oi", put_oi), 0),
+                            "call_oi_change": float(c_chg),
+                            "put_oi_change": float(p_chg),
                         }
                     )
                 # Update prev snapshot for next cycle

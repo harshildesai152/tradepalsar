@@ -694,7 +694,9 @@ function Heatmap({ side, windowStrikes, buckets, strikeMap, atm }) {
                   return (
                     <td key={`cell_${s.strike}_${b}_${leg}_${bIdx}`} className="px-1.5 py-1.5 text-center border-l border-[var(--line)] whitespace-nowrap"
                       style={st} title={v != null ? `${fmtStrike(s.strike)} ${leg === "call" ? "CE" : "PE"} ${hhmm(b)}\nΔOI ${fmtSigned(v)}${ltp != null ? `\nLTP ${ltp}` : ""}` : "No data"}>
-                      {v == null ? "·" : Math.abs(v) < OI_EPS ? "0" : (
+                      {v == null ? "·" : Math.abs(v) === 0 ? "0" : Math.abs(v) < OI_EPS ? (
+                        <span className="opacity-75">{fmtSigned(v)}</span>
+                      ) : (
                         <span>{v >= 0 ? "▲" : "▼"} {fmtSigned(v).replace(/^[+-]/, "")}</span>
                       )}
                     </td>

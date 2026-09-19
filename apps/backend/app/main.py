@@ -649,7 +649,7 @@ async def _consume_feed(app: FastAPI) -> None:
             from app.core.timeframes import MARKET_OPEN as _MOoa
             from app.db import repository as _repo_oa
 
-            await asyncio.sleep(30 + random.uniform(0, 10))
+            await asyncio.sleep(5)  # Fast startup so 09:15 initial bucket is captured immediately
             last_idx_oi_bucket = None  # last 3-min bucket persisted
             while True:
                 # --- FETCH (skip when budget is low to protect critical loops) ---
@@ -677,7 +677,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                 _expiry_cache[index] = all_expiries
                                 _expiry_cache_date[index] = today
 
-                            selected_expiries = all_expiries[:2] if all_expiries else []
+                            selected_expiries = all_expiries[:6] if all_expiries else []
 
                             if selected_expiries and hasattr(source, "fetch_option_chain_multi"):
                                 chain = await source.fetch_option_chain_multi(
@@ -774,13 +774,11 @@ async def _consume_feed(app: FastAPI) -> None:
                     if not (in_session and bucket != last_bucket):
                         await asyncio.sleep(settings.oi_collector_interval_seconds)
                         continue
-                    # Cycle-level budget guard: never start the heavy sweep when
-                    # the shared REST budget is nearly spent. We skip the FETCH,
-                    # but still persist whatever is already in-memory below so the
-                    # DB keeps filling even during budget-constrained cycles.
+                    # Cycle-level budget guard with HIGH priority: option history collection
+                    # takes precedence over background sweeps.
                     budget_ok = not (
                         hasattr(source, "rest_budget_low")
-                        and await source.rest_budget_low()
+                        and await source.rest_budget_low(priority="HIGH")
                     )
                     collected_any = False
                     if budget_ok:
@@ -788,40 +786,46 @@ async def _consume_feed(app: FastAPI) -> None:
                         nonlocal _col_opt_indices
                         _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
                         for index in _col_opt_indices:
-                            # Per-index budget guard so one heavy index can't starve
-                            # the critical loops mid-cycle.
-                            if hasattr(source, "rest_budget_low") and await source.rest_budget_low():
+                            # Per-index budget guard with HIGH priority.
+                            if hasattr(source, "rest_budget_low") and await source.rest_budget_low(priority="HIGH"):
                                 logger.info("OI history collector: budget low; pausing before %s", index)
                                 break
-                            try:
-                                if (
-                                    _col_expiry_cache.get(index)
-                                    and _col_expiry_cache_date.get(index) == today
-                                ):
-                                    all_expiries = _col_expiry_cache[index]
-                                else:
-                                    all_expiries = await source.get_available_expiries(index)
-                                    _col_expiry_cache[index] = all_expiries
-                                    _col_expiry_cache_date[index] = today
-                                if not all_expiries:
-                                    continue
-                                spot = orch.indices.get(index, {}).get("ltp", 0.0)
-                                chain = await source.fetch_option_chain_multi(
-                                    index, all_expiries, strikes_around=None, spot=spot
-                                )
-                                if chain.get("strikes_by_expiry"):
-                                    # Folds every fetched expiry into
-                                    # state.oi_analytics["INDEX:EXPIRY"]; the existing
-                                    # 3-min persistence below then writes them all.
-                                    orch.update_oi_analytics(index, chain)
-                                    collected_any = True
-                            except Exception as e:
-                                if _is_rate_limited(e):
-                                    logger.warning(
-                                        "OI history collector rate-limited for %s; backing off", index
+                            # In-window retry loop (up to 3 attempts within current 3-min window)
+                            for attempt in range(3):
+                                try:
+                                    if (
+                                        _col_expiry_cache.get(index)
+                                        and _col_expiry_cache_date.get(index) == today
+                                    ):
+                                        all_expiries = _col_expiry_cache[index]
+                                    else:
+                                        all_expiries = await source.get_available_expiries(index)
+                                        _col_expiry_cache[index] = all_expiries
+                                        _col_expiry_cache_date[index] = today
+                                    if not all_expiries:
+                                        break
+                                    spot = orch.indices.get(index, {}).get("ltp", 0.0)
+                                    chain = await source.fetch_option_chain_multi(
+                                        index, all_expiries, strikes_around=None, spot=spot
                                     )
+                                    if chain.get("strikes_by_expiry"):
+                                        orch.update_oi_analytics(index, chain)
+                                        collected_any = True
+                                        break
+                                except Exception as e:
+                                    # Verify clock is still inside the same 3-minute bucket window before retrying
+                                    cur_now = _dtcol.now(_ISTcol)
+                                    cur_bucket = cur_now.replace(minute=(cur_now.minute // 3) * 3, second=0, microsecond=0)
+                                    if cur_bucket == bucket and attempt < 2:
+                                        await asyncio.sleep(2.0 * (attempt + 1))
+                                        continue
+                                    if _is_rate_limited(e):
+                                        logger.warning(
+                                            "OI history collector rate-limited for %s; backing off", index
+                                        )
+                                    else:
+                                        logger.exception("OI history collector failed for %s", index)
                                     break
-                                logger.exception("OI history collector failed for %s", index)
                     else:
                         logger.info("OI history collector: REST budget low; skipping fetch (persisting in-memory data)")
                     # Persist whatever is in-memory (fetched this cycle OR carried

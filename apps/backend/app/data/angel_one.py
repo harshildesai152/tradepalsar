@@ -320,12 +320,13 @@ class AngelOneDataSource:
             return md
         return md
 
-    async def rest_budget_low(self, threshold: float = 40.0) -> bool:
+    async def rest_budget_low(self, threshold: float = 40.0, priority: str = "LOW") -> bool:
         """True when the shared REST budget is nearly spent. Heavy, non-critical
-        per-minute sweeps (stock-OI, index-option analytics) call this and skip a
-        cycle when it's True, leaving bucket headroom so the critical index-board
-        refresh and WS-stall LTP fallback aren't forced to wait out a refill."""
-        return (await self._rest_gate.tokens_available()) < threshold
+        per-minute sweeps call this and skip a cycle when it's True, leaving bucket
+        headroom so critical calls (option history, index board, WS-stall fallback)
+        keep their headroom."""
+        effective_threshold = 10.0 if priority == "HIGH" else threshold
+        return (await self._rest_gate.tokens_available()) < effective_threshold
 
     # --- instruments ----------------------------------------------------------
 

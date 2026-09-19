@@ -1,0 +1,21 @@
+# Stoneforge Configuration
+
+name: TradePulsar
+database: stoneforge.db
+sync:
+  auto_export: true
+  elements_file: elements.jsonl
+  dependencies_file: dependencies.jsonl
+playbooks:
+  paths:
+    - playbooks
+identity:
+  mode: soft
+merge:
+  auto_merge: true
+  target_branch: stoneforge/review
+  require_approval: false
+workflow:
+  preset: review
+agents:
+  permission_model: unrestricted

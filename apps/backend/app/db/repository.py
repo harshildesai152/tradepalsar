@@ -683,7 +683,7 @@ async def load_index_oi_history(
             dt = datetime.combine(td, from_time)
             lo = IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
         if to_time is not None:
-            dt = datetime.combine(td, to_time)
+            dt = datetime.combine(td, to_time.replace(second=59, microsecond=999999))
             hi = IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
         return lo, hi
 

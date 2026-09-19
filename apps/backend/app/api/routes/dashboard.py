@@ -451,31 +451,32 @@ async def oi_analytics_history(
 
         res = await load_index_oi_history(key, trade_date, from_time, to_time, include_strikes=strikes, expiries=expiry_list)
 
-    # Live current/missing bucket synthesis for today's active trading session:
-    # Fills any missing 3-min buckets in the requested window up to min(to_time, current_time)
-    # using live in-memory analytics from orch.state.oi_analytics so no gaps exist.
+    # Live bucket synthesis for today's active trading session:
+    # Any 3-min bucket between min_time and max_time that hasn't been written to DB yet
+    # is synthesized from live in-memory analytics / latest snapshot so requested time ranges (e.g. 09:15 to 09:24)
+    # always return a complete time series.
     if is_today and now_ist.time() >= _time(9, 15):
         max_time = cur_bucket_dt.time()
-        if to_time is not None and to_time < max_time:
-            max_time = to_time
-
         min_time = _time(9, 15)
         if from_time is not None and from_time > min_time:
             min_time = from_time
-
-        # Build list of 3-min bucket datetimes to ensure
-        t_curr = datetime.combine(now_ist.date(), min_time).replace(tzinfo=_IST)
-        t_end = datetime.combine(now_ist.date(), max_time).replace(tzinfo=_IST)
+        if to_time is not None and to_time < max_time:
+            max_time = to_time
 
         existing_buckets = {s.get("bucket") for s in res.get("summary", [])}
         missing_dts = []
 
-        while t_curr <= t_end:
-            if t_curr.isoformat() not in existing_buckets:
-                missing_dts.append(t_curr)
-            t_curr += timedelta(minutes=3)
+        # Iterate all 3-minute slots in [min_time, max_time] for today
+        cur_dt = datetime.combine(now_ist.date(), min_time).replace(tzinfo=_IST)
+        end_dt = datetime.combine(now_ist.date(), max_time).replace(tzinfo=_IST)
+
+        while cur_dt <= end_dt:
+            if cur_dt.isoformat() not in existing_buckets:
+                missing_dts.append(cur_dt)
+            cur_dt += timedelta(minutes=3)
 
         if missing_dts:
+            res["synthesized"] = True
             orch = _orch(request)
             live_sources = []
             if expiry_list:
@@ -576,7 +577,7 @@ async def oi_analytics_history(
     try:
         from app.core.config import get_settings as _gcfg
 
-        if res.get("summary"):
+        if res.get("summary") and not res.get("synthesized"):
             await set_oi_history(cache_key, res, _gcfg().oi_history_cache_ttl)
     except Exception:
         pass
