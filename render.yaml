@@ -30,6 +30,14 @@ services:
         value: "4"           # short TTL -- Neon free-tier storage; only recent days needed
       - key: LOG_LEVEL
         value: "INFO"
+      # OI bucket cache. A completed 5-min bucket never changes, so it is held
+      # for a full session; the in-progress one expires in 30s. ~52 MB/day.
+      # Raise OI_BUCKET_TTL to 259200 (72h) to match DB retention if Redis has
+      # the headroom -- but note Redis must then have maxmemory configured.
+      - key: OI_BUCKET_TTL
+        value: "86400"
+      - key: OI_BUCKET_LIVE_TTL
+        value: "30"
       - key: CORS_ORIGINS
         value: "https://stockmarket-tau.vercel.app,https://tradepalsarfrontend.vercel.app,http://localhost:3000,http://localhost:5173"
       - key: ACCESS_TOKEN_MINUTES

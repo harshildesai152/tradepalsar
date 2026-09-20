@@ -190,3 +190,42 @@ async def test_warm_on_empty_input_is_a_noop():
     from app.services import oi_bucket_cache as bc
     assert await bc.warm_from_analytics("X", to_ist(datetime(2026, 9, 22, 11, 30)),
                                         {}, interval=5) == 0
+
+
+# --- TTL invariants --------------------------------------------------------
+
+def test_completed_bucket_ttl_outlives_a_full_session():
+    """A completed bucket is immutable, so it must survive the whole session.
+
+    At the previous 6h the 09:15 bucket expired at 15:15 -- fifteen minutes
+    before the close -- dropping data that could never have changed and forcing
+    late-session reads of the morning back to Postgres.
+    """
+    from app.core.config import get_settings
+
+    session_seconds = (15 * 60 + 30 - (9 * 60 + 15)) * 60   # 09:15 -> 15:30
+    assert get_settings().oi_bucket_ttl > session_seconds
+
+
+def test_completed_bucket_ttl_does_not_outlive_the_database():
+    """Caching past Postgres retention would describe rows that no longer
+    exist, so a miss could never be refilled."""
+    from app.core.config import get_settings
+    from app.db.repository import INDEX_OI_RETENTION_TRADING_DAYS
+
+    assert get_settings().oi_bucket_ttl <= INDEX_OI_RETENTION_TRADING_DAYS * 86400
+
+
+def test_live_bucket_ttl_stays_under_one_poll_interval():
+    """The in-progress bucket is genuinely mutable; the collector rewrites it
+    roughly every 60s. A longer TTL would serve a frozen partial reading."""
+    from app.core.config import get_settings
+
+    assert get_settings().oi_bucket_live_ttl <= 60
+
+
+def test_live_ttl_is_far_shorter_than_completed_ttl():
+    """The two differ by orders of magnitude on purpose: one is mutable, the
+    other cannot change. Converging them means one of the two rules broke."""
+    cfg = __import__("app.core.config", fromlist=["get_settings"]).get_settings()
+    assert cfg.oi_bucket_live_ttl * 100 < cfg.oi_bucket_ttl

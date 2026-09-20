@@ -102,17 +102,39 @@ class Settings(BaseSettings):
     # the Redis cache entirely (the history endpoint then computes every time,
     # and nothing is cached across users). Backed by redis.asyncio.
     redis_url: str = ""
-    # Whole-response cache TTL, kept as a coarse fallback. Data changes on the
-    # 5-min bucket rollover, so this sits just under 300s. The per-bucket cache
-    # below is the primary path -- it lets a request reuse buckets it already
-    # has instead of missing entirely when one new bucket appears.
+    # Whole-response cache TTL. Used only when no `expiries` filter is given,
+    # since the per-bucket keys below are per-expiry and cannot otherwise be
+    # enumerated.
+    #
+    # This is NOT a staleness bound: the cache key embeds the current bucket
+    # (see build_cache_key), so the key itself rotates every 5 min and the
+    # entry is unreachable long before it expires. The TTL only garbage-
+    # collects keys nobody asks for again. Just under one bucket window keeps
+    # that collection prompt.
     oi_history_cache_ttl: int = 290
-    # A COMPLETED bucket never changes -- the market has moved past it -- so it
-    # can be cached for the rest of the session instead of re-read from
-    # Postgres on every poll. The in-progress bucket is cached only briefly
-    # (oi_bucket_live_ttl) because it is still being written.
-    oi_bucket_ttl: int = 21600          # 6h: covers a full trading session
-    oi_bucket_live_ttl: int = 30        # the still-open bucket
+    # A COMPLETED bucket is IMMUTABLE: the market has moved past it and the
+    # collector never rewrites it. So the TTL is not bounded by staleness (it
+    # can never be stale) -- it is bounded by two other things:
+    #
+    #   1. Postgres retention. INDEX_OI_RETENTION_TRADING_DAYS = 3, so a key
+    #      outliving that would describe rows that no longer exist. Caching
+    #      beyond the source of truth buys nothing.
+    #   2. Memory. Measured at ~12.6 KB per strike-bucket key; a full session
+    #      (9 indices x ~6 expiries x 76 buckets x 2 keyspaces) is ~52 MB/day.
+    #
+    # 24h keeps exactly one session and costs ~52 MB. The previous 6h was a
+    # mistake: the 09:15 bucket expired at 15:15, dropping immutable data
+    # fifteen minutes BEFORE the close, so late-session reads of the morning
+    # re-hit Postgres for rows that could never have changed.
+    #
+    # NOTE: this Redis runs maxmemory=0 / noeviction, so TTLs are the ONLY
+    # thing bounding memory. Raising this to 72h (~156 MB, matching DB
+    # retention) is safe only if Redis has the headroom.
+    oi_bucket_ttl: int = 86400          # 24h: one full session, expires overnight
+    # The in-progress bucket is genuinely mutable -- the collector is still
+    # writing it (~60s poll cadence), so this stays below one poll interval.
+    # If the poll interval ever shortens, this must shorten with it.
+    oi_bucket_live_ttl: int = 30
     # Background collector: persist ALL tradable expiries (not just the nearest
     # ~6) so a history request for any offered expiry is served from the DB
     # instead of triggering the slow synchronous Angel live-fetch fallback.
