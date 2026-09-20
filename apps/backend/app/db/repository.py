@@ -784,7 +784,9 @@ async def load_index_oi_history(
         "trade_date": td.isoformat(),
         "from": from_time.strftime("%H:%M") if from_time else None,
         "to": to_time.strftime("%H:%M") if to_time else None,
-        "expiry": res_expiries[0] if res_expiries else None,  # for backward compat
+        # Convenience: the first (nearest) expiry in the result. Part of the
+        # current contract, not a compatibility shim.
+        "expiry": res_expiries[0] if res_expiries else None,
         "expiries": res_expiries,
         "count": len(summary_rows),
         "interval": interval,

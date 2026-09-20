@@ -121,23 +121,13 @@ def test_source_is_reported():
     assert to_response(_build("X", STORED_PAYLOAD, SOURCE_LIVE, None))["source"] == "live"
 
 
-def test_deprecated_strike_aliases_still_emitted():
-    """The old contract spelled these `*_chg`; kept so the current UI survives
-    the handover."""
+def test_strike_rows_use_one_field_name():
+    """`*_oi_change` everywhere. The old `*_oi_chg` spelling is gone -- one name
+    per field, no duplicate keys on the wire."""
     row = to_response(_build("X", STORED_PAYLOAD, SOURCE_STORED, None))["strikes"][0]
-    assert row["call_oi_change"] == row["call_oi_chg"]
-    assert row["put_oi_change"] == row["put_oi_chg"]
-
-
-def test_accepts_either_change_spelling_on_input():
-    """Live payloads used `*_oi_chg`, storage uses `*_oi_change`; one path reads both."""
-    legacy = {**STORED_PAYLOAD, "strikes": [
-        {"strike": 23300.0, "call_oi": 600.0, "put_oi": 400.0,
-         "call_oi_chg": 150.0, "put_oi_chg": -80.0},
-    ]}
-    res = to_response(_build("X", legacy, SOURCE_LIVE, None))
-    assert res["call_buildup"] == 150.0
-    assert res["put_unwinding"] == -80.0
+    assert "call_oi_change" in row and "put_oi_change" in row
+    assert "call_oi_chg" not in row
+    assert "put_oi_chg" not in row
 
 
 def test_strikes_sorted_by_strike():

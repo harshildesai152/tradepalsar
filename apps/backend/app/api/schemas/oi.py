@@ -4,12 +4,9 @@ These exist so the API has a machine-readable contract. The routes previously
 returned bare dicts, which meant `/docs` and `/openapi.json` advertised nothing
 and a client developer had to read Python to learn the response shape.
 
-Field naming is deliberately uniform across snapshot and history:
-`*_oi_change`, never `*_oi_chg`. The live endpoint used the short spelling and
-the history endpoint the long one for the same numbers; the short form is kept
-only as a deprecated duplicate key on snapshot strike rows (see
-`OIStrikeRow.call_oi_chg`) so the existing UI keeps working through the
-handover.
+Field naming is uniform across snapshot and history: `*_oi_change` everywhere.
+The snapshot endpoint once spelled these `*_oi_chg` for the same numbers; that
+spelling is gone.
 """
 from __future__ import annotations
 
@@ -31,16 +28,6 @@ class OIStrikeRow(BaseModel):
     call_volume: float = 0.0
     put_volume: float = 0.0
     expiry: str | None = None
-
-    # --- deprecated aliases -------------------------------------------------
-    # The snapshot endpoint historically spelled these `*_chg`. Emitted so the
-    # current frontend keeps working; remove once it has migrated.
-    call_oi_chg: float | None = Field(
-        default=None, deprecated=True, description="Deprecated: use call_oi_change."
-    )
-    put_oi_chg: float | None = Field(
-        default=None, deprecated=True, description="Deprecated: use put_oi_change."
-    )
 
 
 class OIChainTotals(BaseModel):

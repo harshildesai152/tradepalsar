@@ -65,11 +65,7 @@ def format_indian_number(value: float) -> str:
 
 
 def _to_strike_rows(raw: list[dict]) -> list[StrikeRow]:
-    """Coerce stored/live strike dicts into the engine's StrikeRow model.
-
-    Tolerates both spellings of the change fields (`*_oi_change` from storage,
-    `*_oi_chg` from the older live payload) so one code path serves both.
-    """
+    """Coerce stored/live strike dicts into the engine's StrikeRow model."""
     rows: list[StrikeRow] = []
     for s in raw or []:
         if not isinstance(s, dict):
@@ -79,12 +75,8 @@ def _to_strike_rows(raw: list[dict]) -> list[StrikeRow]:
                 strike=float(s.get("strike") or 0),
                 call_oi=float(s.get("call_oi") or 0),
                 put_oi=float(s.get("put_oi") or 0),
-                call_oi_change=float(
-                    s.get("call_oi_change", s.get("call_oi_chg")) or 0
-                ),
-                put_oi_change=float(
-                    s.get("put_oi_change", s.get("put_oi_chg")) or 0
-                ),
+                call_oi_change=float(s.get("call_oi_change") or 0),
+                put_oi_change=float(s.get("put_oi_change") or 0),
                 call_ltp=float(s.get("call_ltp") or 0),
                 put_ltp=float(s.get("put_ltp") or 0),
                 call_volume=float(s.get("call_volume") or 0),
@@ -95,7 +87,7 @@ def _to_strike_rows(raw: list[dict]) -> list[StrikeRow]:
 
 
 def _serialise_strikes(rows: list[StrikeRow], expiry: str | None) -> list[dict]:
-    """StrikeRow -> wire dict, emitting both the current and deprecated keys."""
+    """StrikeRow -> wire dict."""
     out = []
     for s in rows:
         out.append({
@@ -104,10 +96,6 @@ def _serialise_strikes(rows: list[StrikeRow], expiry: str | None) -> list[dict]:
             "put_oi": s.put_oi,
             "call_oi_change": s.call_oi_change,
             "put_oi_change": s.put_oi_change,
-            # Deprecated duplicates: the previous snapshot contract used these
-            # names. Kept so the existing UI does not break during handover.
-            "call_oi_chg": s.call_oi_change,
-            "put_oi_chg": s.put_oi_change,
             "call_ltp": s.call_ltp,
             "put_ltp": s.put_ltp,
             "call_volume": s.call_volume,
