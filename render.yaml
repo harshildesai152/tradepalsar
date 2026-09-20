@@ -67,3 +67,17 @@ services:
         sync: false
       - key: ANGEL_TOTP_SECRET
         sync: false
+      # Optional SECOND Angel account for rate-limit failover. Angel throttles
+      # per account, so this is a second independent budget: on AB1021 the pool
+      # parks the active account and switches over. All four are required for
+      # the account to be used; leave unset to run single-account.
+      - key: ANGEL_API_KEY_2
+        sync: false
+      - key: ANGEL_CLIENT_ID_2
+        sync: false
+      - key: ANGEL_PASSWORD_2
+        sync: false
+      - key: ANGEL_TOTP_SECRET_2
+        sync: false
+      - key: ANGEL_ACCOUNT_COOLDOWN_SECONDS
+        value: "60"

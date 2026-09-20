@@ -16,6 +16,7 @@ from datetime import timedelta
 import pytest
 
 from app.data.angel_one import AngelOneDataSource
+from app.data.angel_pool import AngelAccountPool
 from app.engine.dmpe_engine import evaluate_stock_dmpe
 from app.engine.mpi_engine import compute_mpi
 from app.engine.orchestrator import Orchestrator
@@ -89,39 +90,50 @@ def test_fallback_minute_volume_clamped_nonnegative(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-async def _noop_ensure(self=None):
-    return None
+def _pool_with(reply):
+    """An AngelAccountPool wired to one fake account returning `reply`.
 
+    REST calls now go through AngelAccountPool (app/data/angel_pool.py), which
+    owns gating, retry, relogin and cross-account failover -- so these tests
+    inject at that seam instead of patching a per-instance SDK client.
+    """
+    pool = AngelAccountPool(
+        [{
+            "name": "test", "api_key": "k", "client_id": "c",
+            "password": "p", "totp_secret": "s",
+        }],
+        cooldown_seconds=0,
+    )
 
-def _rate_limited_fake():
     class _FakeSmart:
         def getMarketData(self, mode, exchangeTokens):
-            return {"status": False, "errorcode": "AB1021", "message": "Too many requests"}
+            return reply
 
-    return _FakeSmart()
+    acct = pool._accounts[0]
+    acct._login_sync = lambda: _FakeSmart()
+    acct.gate._min_interval = 0.0
+    return pool
 
 
 async def test_market_data_raises_when_still_rate_limited(monkeypatch):
+    """A persistent AB1021 must surface as an exception so the caller skips its
+    cycle, rather than being read downstream as an empty result set."""
     async def _no_sleep(*args, **kwargs):
         return None
 
     monkeypatch.setattr(asyncio, "sleep", _no_sleep)
     src = AngelOneDataSource.__new__(AngelOneDataSource)
-    monkeypatch.setattr(src, "_ensure_oi_client", _noop_ensure)
-    src._oi_smart = _rate_limited_fake()
+    src._pool = _pool_with(
+        {"status": False, "errorcode": "AB1021", "message": "Too many requests"}
+    )
 
-    with pytest.raises(RuntimeError, match="rate-limited after retries"):
+    with pytest.raises(RuntimeError, match="rate-limited"):
         await src._market_data(mode="FULL", exchange_tokens={"NSE": ["1"]})
 
 
-async def test_market_data_returns_normal_payload(monkeypatch):
-    class _FakeSmart:
-        def getMarketData(self, mode, exchangeTokens):
-            return {"status": True, "data": {"fetched": []}}
-
+async def test_market_data_returns_normal_payload():
     src = AngelOneDataSource.__new__(AngelOneDataSource)
-    monkeypatch.setattr(src, "_ensure_oi_client", _noop_ensure)
-    src._oi_smart = _FakeSmart()
+    src._pool = _pool_with({"status": True, "data": {"fetched": []}})
 
     md = await src._market_data(mode="FULL", exchange_tokens={"NSE": ["1"]})
     assert md["status"] is True
