@@ -144,15 +144,44 @@ def _build(index: str, data: dict, source: str, as_of: datetime | None) -> Snaps
     )
 
 
+def _parse_as_of(value):
+    """Cached buckets come back as ISO strings; live ones are datetimes."""
+    if value is None or isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
 async def resolve_snapshot(orch, index: str) -> Snapshot | None:
-    """Best available chain for `index`, or None when nothing exists anywhere."""
+    """Best available chain for `index`, or None when nothing exists anywhere.
+
+    Order: in-memory -> Redis -> Postgres. The Redis step exists because the
+    Postgres fallback runs a two-table read (summary + every strike row) on a
+    path hit by every page load once the market closes and nothing is live --
+    exactly when it is pure repeated work. SOURCE_CACHE was declared for this
+    from the start but never actually reachable.
+    """
     live = orch.state.oi_analytics.get(index) if orch else None
     if live:
         return _build(index, live, SOURCE_LIVE, getattr(orch.state, "oi_updated_at", None))
 
-    # Nothing live: the process restarted, it is pre-open, or the market is
-    # closed. Fall back to the newest persisted bucket so the page shows the
-    # previous session instead of 404-ing.
+    from app.core.config import get_settings
+    from app.db.cache import get_snapshot, set_snapshot
+
+    try:
+        cached = await get_snapshot(index)
+    except Exception:
+        logger.exception("snapshot cache read failed for %s", index)
+        cached = None
+
+    if cached:
+        return _build(index, cached, SOURCE_CACHE, _parse_as_of(cached.get("bucket")))
+
+    # Nothing live or cached: the process restarted, it is pre-open, or the
+    # market is closed. Fall back to the newest persisted bucket so the page
+    # shows the previous session instead of 404-ing.
     from app.db.repository import latest_index_oi_snapshot
 
     try:
@@ -161,9 +190,20 @@ async def resolve_snapshot(orch, index: str) -> Snapshot | None:
         logger.exception("stored OI snapshot lookup failed for %s", index)
         stored = None
 
-    if stored:
-        return _build(index, stored, SOURCE_STORED, stored.get("bucket"))
-    return None
+    if not stored:
+        return None
+
+    try:
+        # Serialise the bucket so the cached copy round-trips through JSON.
+        cacheable = dict(stored)
+        bucket = cacheable.get("bucket")
+        if hasattr(bucket, "isoformat"):
+            cacheable["bucket"] = bucket.isoformat()
+        await set_snapshot(index, cacheable, get_settings().oi_history_cache_ttl)
+    except Exception:
+        logger.exception("snapshot cache write failed for %s", index)
+
+    return _build(index, stored, SOURCE_STORED, stored.get("bucket"))
 
 
 def to_response(snap: Snapshot) -> dict:

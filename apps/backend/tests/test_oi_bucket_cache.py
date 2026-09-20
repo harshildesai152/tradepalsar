@@ -121,3 +121,72 @@ def test_flatten_sorts_chronologically():
 
 def test_flatten_handles_empty():
     assert flatten_buckets({}) == ([], [])
+
+
+# --- write-through warming -------------------------------------------------
+
+def _chain(expiry="25DEC2026", level=1000.0):
+    return {
+        "index": "X", "expiry": expiry, "spot": 100.0, "atm_strike": 100.0,
+        "total_call_oi": level, "total_put_oi": 900.0,
+        "total_call_oi_change": 10.0, "total_put_oi_change": 5.0,
+        "pcr_oi": 0.9, "pcr_volume": 1.0, "max_pain": 100.0,
+        "strikes": [{"strike": 100.0, "call_oi": level, "put_oi": 900.0,
+                     "call_oi_change": 10.0, "put_oi_change": 5.0,
+                     "call_ltp": 1, "put_ltp": 2, "call_volume": 3, "put_volume": 4}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_warm_dedupes_the_orchestrator_aliases(monkeypatch):
+    """The orchestrator keys the same chain as both "INDEX" and "INDEX:EXPIRY".
+    Caching it twice would double the Redis writes for no benefit."""
+    from app.services import oi_bucket_cache as bc
+
+    written: list[dict] = []
+
+    async def fake_set(entries, ttl):
+        written.append(entries)
+
+    monkeypatch.setattr("app.db.cache.set_buckets", fake_set, raising=False)
+
+    chain = _chain()
+    analytics = {"X": chain, "X:25DEC2026": chain}
+    n = await bc.warm_from_analytics("X", to_ist(datetime(2026, 9, 22, 11, 30)),
+                                     analytics, interval=5)
+    assert n == 1
+
+
+@pytest.mark.asyncio
+async def test_warm_ignores_other_indices(monkeypatch):
+    """A snapshot dict holds every index; warming one must not cache another's."""
+    from app.services import oi_bucket_cache as bc
+
+    async def fake_set(entries, ttl):
+        return None
+
+    monkeypatch.setattr("app.db.cache.set_buckets", fake_set, raising=False)
+    analytics = {"X": _chain(), "OTHER": _chain(), "OTHER:25DEC2026": _chain()}
+    assert await bc.warm_from_analytics("X", to_ist(datetime(2026, 9, 22, 11, 30)),
+                                        analytics, interval=5) == 1
+
+
+@pytest.mark.asyncio
+async def test_warm_skips_chains_with_no_spot(monkeypatch):
+    """A chain that never loaded would cache zeros over real data."""
+    from app.services import oi_bucket_cache as bc
+
+    async def fake_set(entries, ttl):
+        return None
+
+    monkeypatch.setattr("app.db.cache.set_buckets", fake_set, raising=False)
+    empty = {**_chain(), "spot": 0.0}
+    assert await bc.warm_from_analytics("X", to_ist(datetime(2026, 9, 22, 11, 30)),
+                                        {"X": empty}, interval=5) == 0
+
+
+@pytest.mark.asyncio
+async def test_warm_on_empty_input_is_a_noop():
+    from app.services import oi_bucket_cache as bc
+    assert await bc.warm_from_analytics("X", to_ist(datetime(2026, 9, 22, 11, 30)),
+                                        {}, interval=5) == 0

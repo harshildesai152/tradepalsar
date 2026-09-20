@@ -93,6 +93,17 @@ def get_valid_expiries(index: str) -> set | None:
     return _valid_expiries.get((index, _date.today().isoformat()))
 
 
+async def _invalidate_bucket_cache(index: str, bucket) -> None:
+    """Clear per-bucket Redis keys for the day a backfill just touched."""
+    try:
+        from app.core.timeframes import IST
+        from app.db.cache import invalidate_buckets
+
+        await invalidate_buckets(index, bucket.astimezone(IST).date().isoformat())
+    except Exception:
+        logger.exception("bucket cache invalidation failed for %s", index)
+
+
 async def fetch_and_persist(app, index: str, expiries: list[str]) -> dict | None:
     """Synchronously fetch the given expiries from Angel, persist them to the DB,
     and invalidate the Redis history cache for them.
@@ -141,6 +152,9 @@ async def fetch_and_persist(app, index: str, expiries: list[str]) -> dict | None
 
             for exp in expiries:
                 await invalidate_oi_history(index, exp)
+            # Also drop the per-bucket keys, or a freshly backfilled expiry
+            # stays invisible behind cache entries written before it existed.
+            await _invalidate_bucket_cache(index, bucket)
         except Exception:
             logger.exception("OI fetch-and-persist: Redis invalidation failed for %s %s", index, expiries)
 
@@ -227,6 +241,7 @@ async def _fetch_one(app, key: tuple[str, str]) -> None:
             from app.db.cache import invalidate_oi_history
 
             await invalidate_oi_history(index, expiry)
+            await _invalidate_bucket_cache(index, bucket)
         except Exception:
             logger.exception("OI backfill: Redis invalidation failed for %s %s", index, expiry)
 

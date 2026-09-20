@@ -60,6 +60,27 @@ def _make_data_source(settings):
     return AngelOneDataSource()
 
 
+async def _warm_oi_bucket_cache(bucket, analytics_by_key: dict) -> None:
+    """Push a just-persisted bucket into the Redis bucket cache.
+
+    Best-effort: a Redis problem must never break persistence, which is the
+    thing that actually matters. Errors are logged and swallowed.
+    """
+    if not analytics_by_key:
+        return
+    try:
+        from app.core.timeframes import OI_BUCKET_MINUTES
+        from app.services.oi_bucket_cache import warm_from_analytics
+
+        indices = {k.split(":", 1)[0] for k in analytics_by_key}
+        for index in indices:
+            await warm_from_analytics(
+                index, bucket, analytics_by_key, interval=OI_BUCKET_MINUTES
+            )
+    except Exception:
+        logger.exception("OI bucket cache warm failed (persistence unaffected)")
+
+
 async def _consume_feed(app: FastAPI) -> None:
     """Background task: pull candles + market data into the orchestrator."""
     orch: Orchestrator = app.state.orchestrator
@@ -711,10 +732,15 @@ async def _consume_feed(app: FastAPI) -> None:
                     bucket = floor_to_bucket(now)
                     if in_session and bucket != last_idx_oi_bucket:
                         try:
-                            n = await _repo_oa.save_index_oi_5m(
-                                bucket, dict(orch.state.oi_analytics)
-                            )
+                            snapshot = dict(orch.state.oi_analytics)
+                            n = await _repo_oa.save_index_oi_5m(bucket, snapshot)
                             last_idx_oi_bucket = bucket
+                            # Write-through: the chain is in memory right now,
+                            # so caching it costs one Redis round-trip and saves
+                            # the next reader a Postgres query for a bucket we
+                            # were just holding. Without it every rollover
+                            # guarantees a cold miss.
+                            await _warm_oi_bucket_cache(bucket, snapshot)
                             logger.info(
                                 "Persisted %d index-OI strike rows @ %s",
                                 n,
@@ -835,10 +861,10 @@ async def _consume_feed(app: FastAPI) -> None:
                     # `collected_any` so a budget-skipped cycle still writes data.
                     if dict(orch.state.oi_analytics):
                         try:
-                            n = await _repo_col.save_index_oi_5m(
-                                bucket, dict(orch.state.oi_analytics)
-                            )
+                            snapshot_col = dict(orch.state.oi_analytics)
+                            n = await _repo_col.save_index_oi_5m(bucket, snapshot_col)
                             last_bucket = bucket
+                            await _warm_oi_bucket_cache(bucket, snapshot_col)
                             logger.info(
                                 "OI history collector: persisted %d index-OI strike rows @ %s "
                                 "(all expiries)",

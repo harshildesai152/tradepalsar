@@ -270,6 +270,32 @@ async def invalidate_buckets(index: str, trade_date: str) -> int:
     return await _run(_do()) or 0
 
 
+def snapshot_key(index: str) -> str:
+    """Key for one index's latest resolved chain snapshot."""
+    return f"oi_snapshot:{index}"
+
+
+async def get_snapshot(index: str) -> dict | None:
+    client = _get_client()
+    if client is None:
+        return None
+    raw = await _run(client.get(snapshot_key(index)))
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        _warn_once("Redis returned an unparseable snapshot; treating as miss")
+        return None
+
+
+async def set_snapshot(index: str, value: dict, ttl: int) -> None:
+    client = _get_client()
+    if client is None:
+        return
+    await _run(client.set(snapshot_key(index), json.dumps(value), ex=ttl))
+
+
 async def invalidate_oi_history(index: str, expiry: str) -> int:
     """Delete cached history entries for `index` that reference `expiry`.
 

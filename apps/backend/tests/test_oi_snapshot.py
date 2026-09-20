@@ -171,6 +171,25 @@ def test_indian_number_grouping(value, expected):
 
 # --- resolution order ------------------------------------------------------
 
+@pytest.fixture
+def empty_snapshot_cache(monkeypatch):
+    """Force a snapshot-cache MISS.
+
+    resolve_snapshot consults Redis before Postgres, so a test that stubs only
+    the DB would otherwise be answered by whatever a previous run (or a live
+    server) left in the real cache -- and silently stop testing the DB path.
+    """
+    async def _miss(index):
+        return None
+
+    async def _noop(index, value, ttl):
+        return None
+
+    monkeypatch.setattr("app.db.cache.get_snapshot", _miss, raising=False)
+    monkeypatch.setattr("app.db.cache.set_snapshot", _noop, raising=False)
+
+
+
 class _State:
     def __init__(self, analytics):
         self.oi_analytics = analytics
@@ -190,7 +209,7 @@ async def test_live_state_wins_when_present():
 
 
 @pytest.mark.asyncio
-async def test_falls_back_to_storage_when_nothing_live(monkeypatch):
+async def test_falls_back_to_storage_when_nothing_live(monkeypatch, empty_snapshot_cache):
     """Restart / pre-open / market closed must serve stored data, not 404."""
     async def fake_latest(index, expiry=None):
         return STORED_PAYLOAD
@@ -205,7 +224,7 @@ async def test_falls_back_to_storage_when_nothing_live(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_returns_none_when_nothing_anywhere(monkeypatch):
+async def test_returns_none_when_nothing_anywhere(monkeypatch, empty_snapshot_cache):
     async def fake_latest(index, expiry=None):
         return None
 
@@ -216,7 +235,7 @@ async def test_returns_none_when_nothing_anywhere(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_storage_failure_degrades_to_none_not_a_500(monkeypatch):
+async def test_storage_failure_degrades_to_none_not_a_500(monkeypatch, empty_snapshot_cache):
     async def boom(index, expiry=None):
         raise RuntimeError("db down")
 
@@ -251,3 +270,79 @@ def test_stored_payload_carries_what_derivation_needs():
     required = {"strike", "call_oi", "put_oi", "call_oi_change", "put_oi_change",
                 "call_ltp", "put_ltp", "call_volume", "put_volume"}
     assert required <= set(STORED_PAYLOAD["strikes"][0])
+
+
+# --- Redis layer -----------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_snapshot_serves_from_cache_when_nothing_live(monkeypatch):
+    """SOURCE_CACHE was declared from the start but never reachable -- the
+    documented Redis step did not exist."""
+    from app.services.oi_snapshot import SOURCE_CACHE
+
+    async def fake_get(index):
+        return STORED_PAYLOAD
+
+    monkeypatch.setattr("app.db.cache.get_snapshot", fake_get, raising=False)
+    snap = await resolve_snapshot(_Orch({}), "NIFTY 50")
+    assert snap is not None and snap.source == SOURCE_CACHE
+    # derived fields must survive the cache round-trip
+    assert snap.totals["call_buildup"] == 150.0
+
+
+@pytest.mark.asyncio
+async def test_snapshot_populates_cache_after_a_db_read(monkeypatch):
+    """A cold read must warm Redis, or every page load re-runs the two-table
+    Postgres read once the market closes."""
+    written: dict = {}
+
+    async def fake_get(index):
+        return None
+
+    async def fake_set(index, value, ttl):
+        written[index] = value
+
+    async def fake_latest(index, expiry=None):
+        return STORED_PAYLOAD
+
+    monkeypatch.setattr("app.db.cache.get_snapshot", fake_get, raising=False)
+    monkeypatch.setattr("app.db.cache.set_snapshot", fake_set, raising=False)
+    monkeypatch.setattr(
+        "app.db.repository.latest_index_oi_snapshot", fake_latest, raising=False
+    )
+    snap = await resolve_snapshot(_Orch({}), "NIFTY 50")
+    assert snap.source == SOURCE_STORED
+    assert "NIFTY 50" in written, "DB read did not warm the cache"
+
+
+@pytest.mark.asyncio
+async def test_live_state_skips_the_cache_entirely(monkeypatch):
+    """In-memory is fresher than Redis; consulting the cache would be slower
+    AND staler."""
+    called = {"n": 0}
+
+    async def fake_get(index):
+        called["n"] += 1
+        return STORED_PAYLOAD
+
+    monkeypatch.setattr("app.db.cache.get_snapshot", fake_get, raising=False)
+    snap = await resolve_snapshot(_Orch({"NIFTY 50": STORED_PAYLOAD}), "NIFTY 50")
+    assert snap.source == SOURCE_LIVE
+    assert called["n"] == 0
+
+
+@pytest.mark.asyncio
+async def test_cache_failure_falls_through_to_postgres(monkeypatch):
+    """Redis being down must degrade, never 500."""
+    async def boom(index):
+        raise RuntimeError("redis down")
+
+    async def fake_latest(index, expiry=None):
+        return STORED_PAYLOAD
+
+    monkeypatch.setattr("app.db.cache.get_snapshot", boom, raising=False)
+    monkeypatch.setattr(
+        "app.db.repository.latest_index_oi_snapshot", fake_latest, raising=False
+    )
+    snap = await resolve_snapshot(_Orch({}), "NIFTY 50")
+    assert snap is not None and snap.source == SOURCE_STORED

@@ -261,3 +261,98 @@ async def fill_current_bucket_from_angel(
             ],
         }
     return out
+
+
+async def warm_from_analytics(
+    index: str,
+    bucket: datetime,
+    analytics_by_key: dict,
+    *,
+    interval: int,
+) -> int:
+    """Populate the bucket cache straight from what the collector just wrote.
+
+    Called by the persistence loops immediately after `save_index_oi_5m`. The
+    chain is already in memory at that moment, so caching it costs one pipelined
+    Redis round-trip and saves the next reader a Postgres query for a bucket we
+    were literally just holding.
+
+    Without this, every 5-minute rollover guarantees a cold miss: the collector
+    writes the bucket, then the first user to ask for it pays for a DB read of
+    data that was in RAM seconds earlier.
+
+    Returns the number of (expiry, bucket) units cached.
+    """
+    from app.db.cache import bucket_key, set_buckets
+
+    if not analytics_by_key:
+        return 0
+
+    cfg = get_settings()
+    bucket_iso = bucket.isoformat()
+    trade_date = bucket.astimezone(IST).date().isoformat()
+
+    # The orchestrator keys analytics as both "INDEX" and "INDEX:EXPIRY",
+    # pointing at the same dict. Dedupe by the resolved expiry so a chain is
+    # not cached twice under two names.
+    by_expiry: dict[str, dict] = {}
+    for key, chain in analytics_by_key.items():
+        if not isinstance(chain, dict) or not chain.get("spot"):
+            continue
+        base = key.split(":", 1)[0]
+        if base != index:
+            continue
+        expiry = chain.get("expiry") or ""
+        if expiry:
+            by_expiry.setdefault(expiry, chain)
+
+    if not by_expiry:
+        return 0
+
+    summary_entries: dict[str, dict] = {}
+    strike_entries: dict[str, dict] = {}
+
+    for expiry, chain in by_expiry.items():
+        summary = {
+            "bucket": bucket_iso,
+            "expiry": expiry,
+            "spot": chain.get("spot", 0.0),
+            "atm_strike": chain.get("atm_strike", 0.0),
+            "total_call_oi": chain.get("total_call_oi", 0.0),
+            "total_put_oi": chain.get("total_put_oi", 0.0),
+            "total_call_oi_change": chain.get("total_call_oi_change", 0.0),
+            "total_put_oi_change": chain.get("total_put_oi_change", 0.0),
+            "pcr_oi": chain.get("pcr_oi", 0.0),
+            "pcr_volume": chain.get("pcr_volume", 0.0),
+            "max_pain": chain.get("max_pain", 0.0),
+        }
+        strikes = [
+            {
+                "bucket": bucket_iso,
+                "expiry": expiry,
+                "strike": s.get("strike", 0.0),
+                "call_oi": s.get("call_oi", 0.0),
+                "put_oi": s.get("put_oi", 0.0),
+                "call_oi_change": s.get("call_oi_change", s.get("call_oi_chg", 0.0)),
+                "put_oi_change": s.get("put_oi_change", s.get("put_oi_chg", 0.0)),
+                "call_ltp": s.get("call_ltp", 0.0),
+                "put_ltp": s.get("put_ltp", 0.0),
+                "call_volume": s.get("call_volume", 0.0),
+                "put_volume": s.get("put_volume", 0.0),
+            }
+            for s in (chain.get("strikes") or [])
+            if isinstance(s, dict)
+        ]
+        summary_entries[
+            bucket_key(index, trade_date, expiry, bucket_iso, strikes=False)
+        ] = {"summary": summary, "strikes": []}
+        strike_entries[
+            bucket_key(index, trade_date, expiry, bucket_iso, strikes=True)
+        ] = {"summary": summary, "strikes": strikes}
+
+    # The bucket being written has just rolled over, so it is complete and gets
+    # the long TTL.
+    ttl = cfg.oi_bucket_ttl
+    await set_buckets(summary_entries, ttl)
+    await set_buckets(strike_entries, ttl)
+    return len(by_expiry)
