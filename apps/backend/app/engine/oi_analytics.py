@@ -90,48 +90,76 @@ def nearest_strike(spot: float, strikes: list[StrikeRow]) -> float:
     return min((s.strike for s in strikes), key=lambda k: (abs(k - spot), -k))
 
 
-def build_oi_analytics(
-    index: str, expiry: str, spot: float, strikes: list[StrikeRow]
-) -> OIAnalytics:
-    strikes = sorted(strikes, key=lambda s: s.strike)
-    tot_call = sum(s.call_oi for s in strikes)
-    tot_put = sum(s.put_oi for s in strikes)
-    tot_call_chg = sum(s.call_oi_change for s in strikes)
-    tot_put_chg = sum(s.put_oi_change for s in strikes)
-    tot_call_vol = sum(s.call_volume for s in strikes)
-    tot_put_vol = sum(s.put_volume for s in strikes)
+def derive_chain_totals(strikes: list[StrikeRow]) -> dict:
+    """Every aggregate derivable from a strike chain, as a plain dict.
+
+    Split out of `build_oi_analytics` so the LIVE path and the RESTORED-from-
+    Postgres path compute these identically. Only 10 of these fields are
+    persisted to `index_oi_summary_5m`; the other 13 (buildup / unwinding /
+    prev totals / the pct family) used to be dropped on write, so a snapshot
+    rebuilt after a restart silently reported zeros for all of them.
+
+    They are pure functions of the strike rows -- which ARE persisted -- so the
+    read path recomputes them here rather than denormalising 13 more columns
+    that could drift out of sync with the rows they came from.
+
+    Buildup vs unwinding: a strike whose OI rose contributes to buildup, one
+    whose OI fell contributes to unwinding. Unwinding therefore stays NEGATIVE
+    (it is a sum of negative deltas), which is what the UI expects.
+    """
+    total_call_oi = sum(s.call_oi for s in strikes)
+    total_put_oi = sum(s.put_oi for s in strikes)
+    total_call_oi_change = sum(s.call_oi_change for s in strikes)
+    total_put_oi_change = sum(s.put_oi_change for s in strikes)
+    total_call_volume = sum(s.call_volume for s in strikes)
+    total_put_volume = sum(s.put_volume for s in strikes)
 
     call_buildup = sum(s.call_oi_change for s in strikes if s.call_oi_change > 0)
     call_unwinding = sum(s.call_oi_change for s in strikes if s.call_oi_change < 0)
     put_buildup = sum(s.put_oi_change for s in strikes if s.put_oi_change > 0)
     put_unwinding = sum(s.put_oi_change for s in strikes if s.put_oi_change < 0)
 
-    prev_call = max(0.0, tot_call - tot_call_chg)
-    prev_put = max(0.0, tot_put - tot_put_chg)
+    # "Previous" OI is reconstructed from the broker's own change field rather
+    # than a prior bucket, so it is correct even for the day's first snapshot.
+    prev_total_call_oi = max(0.0, total_call_oi - total_call_oi_change)
+    prev_total_put_oi = max(0.0, total_put_oi - total_put_oi_change)
 
-    call_buildup_pct = round((call_buildup / prev_call) * 100, 2) if prev_call > 0 else 0.0
-    call_unwinding_pct = round((call_unwinding / prev_call) * 100, 2) if prev_call > 0 else 0.0
-    call_change_pct = round((tot_call_chg / prev_call) * 100, 2) if prev_call > 0 else 0.0
+    def _pct(part: float, base: float) -> float:
+        return round((part / base) * 100, 2) if base > 0 else 0.0
 
-    put_buildup_pct = round((put_buildup / prev_put) * 100, 2) if prev_put > 0 else 0.0
-    put_unwinding_pct = round((put_unwinding / prev_put) * 100, 2) if prev_put > 0 else 0.0
-    put_change_pct = round((tot_put_chg / prev_put) * 100, 2) if prev_put > 0 else 0.0
+    return {
+        "total_call_oi": total_call_oi,
+        "total_put_oi": total_put_oi,
+        "total_call_oi_change": total_call_oi_change,
+        "total_put_oi_change": total_put_oi_change,
+        "prev_total_call_oi": prev_total_call_oi,
+        "prev_total_put_oi": prev_total_put_oi,
+        "call_buildup": call_buildup,
+        "call_unwinding": call_unwinding,
+        "put_buildup": put_buildup,
+        "put_unwinding": put_unwinding,
+        "call_buildup_pct": _pct(call_buildup, prev_total_call_oi),
+        "call_unwinding_pct": _pct(call_unwinding, prev_total_call_oi),
+        "call_change_pct": _pct(total_call_oi_change, prev_total_call_oi),
+        "put_buildup_pct": _pct(put_buildup, prev_total_put_oi),
+        "put_unwinding_pct": _pct(put_unwinding, prev_total_put_oi),
+        "put_change_pct": _pct(total_put_oi_change, prev_total_put_oi),
+        "pcr_oi": pcr(total_put_oi, total_call_oi),
+        "pcr_volume": pcr(total_put_volume, total_call_volume),
+        "max_pain": max_pain(strikes),
+    }
 
+
+def build_oi_analytics(
+    index: str, expiry: str, spot: float, strikes: list[StrikeRow]
+) -> OIAnalytics:
+    """Full analytics for one index/expiry snapshot from its strike chain."""
+    strikes = sorted(strikes, key=lambda s: s.strike)
     return OIAnalytics(
         index=index, expiry=expiry, spot=spot,
-        total_call_oi=tot_call, total_put_oi=tot_put,
-        total_call_oi_change=tot_call_chg, total_put_oi_change=tot_put_chg,
-        prev_total_call_oi=prev_call, prev_total_put_oi=prev_put,
-        call_buildup=call_buildup, call_unwinding=call_unwinding,
-        put_buildup=put_buildup, put_unwinding=put_unwinding,
-        call_buildup_pct=call_buildup_pct, call_unwinding_pct=call_unwinding_pct,
-        call_change_pct=call_change_pct,
-        put_buildup_pct=put_buildup_pct, put_unwinding_pct=put_unwinding_pct,
-        put_change_pct=put_change_pct,
-        pcr_oi=pcr(tot_put, tot_call),
-        pcr_volume=pcr(tot_put_vol, tot_call_vol),
-        max_pain=max_pain(strikes),
         atm_strike=nearest_strike(spot, strikes),
         strikes=strikes,
+        **derive_chain_totals(strikes),
     )
+
 

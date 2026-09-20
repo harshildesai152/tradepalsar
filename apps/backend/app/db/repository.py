@@ -586,6 +586,8 @@ async def latest_index_oi_snapshot(index_name: str, expiry: str | None = None) -
     total_bears_oi = call_buildup + put_unwinding
 
     return {
+        # The bucket this snapshot came from, so callers can report staleness.
+        "bucket": summ.bucket,
         "expiry": summ.expiry,
         "spot": summ.spot,
         "atm_strike": summ.atm_strike,
