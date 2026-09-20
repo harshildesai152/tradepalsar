@@ -69,3 +69,36 @@ HOUR_CANDLES: list[tuple[time, time]] = [
     (time(13, 15), time(14, 15)),  # 5th 1H
     (time(14, 15), time(15, 15)),  # 6th 1H
 ]
+
+
+# --- OI analytics bucketing -------------------------------------------------
+# Index option-chain OI is sampled into fixed intraday buckets. FIVE minutes is
+# the storage atom: it is the finest resolution the UI ever plots, and unlike 3
+# it divides evenly into every coarser view (15/30/60). Storing 3-min data made
+# a 5- or 15-minute chart impossible to derive, which is why this is now a
+# single named constant instead of `(minute // 3) * 3` scattered across six
+# call sites.
+OI_BUCKET_MINUTES = 5
+
+# Read-side intervals the history API will aggregate to. Every entry MUST be a
+# multiple of OI_BUCKET_MINUTES, or folding would produce ragged buckets.
+OI_ALLOWED_INTERVALS: tuple[int, ...] = (5, 15, 30, 60)
+
+# Buckets in one session: 09:15 -> 15:30 inclusive of the opening bucket.
+OI_BUCKETS_PER_DAY = 76
+
+
+def floor_to_bucket(dt, minutes: int = OI_BUCKET_MINUTES):
+    """Floor a datetime to the start of its `minutes`-wide bucket.
+
+    Seconds/microseconds are dropped. Tz-awareness is preserved -- callers pass
+    IST-aware datetimes and get IST-aware ones back.
+
+    The single source of truth for OI bucket alignment: writers use it to stamp
+    rows, the history route uses it to anchor its cache key and gap synthesis,
+    and the aggregator uses it to fold 5-min rows into coarser intervals.
+    """
+    if minutes <= 0:
+        raise ValueError(f"bucket minutes must be positive, got {minutes}")
+    return dt.replace(minute=(dt.minute // minutes) * minutes,
+                      second=0, microsecond=0)

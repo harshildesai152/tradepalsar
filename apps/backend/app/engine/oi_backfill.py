@@ -41,7 +41,7 @@ from time import monotonic
 
 from datetime import date as _date
 
-from app.core.timeframes import IST
+from app.core.timeframes import IST, floor_to_bucket
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +124,7 @@ async def fetch_and_persist(app, index: str, expiries: list[str]) -> dict | None
         from app.core.timeframes import IST
 
         now = datetime.now(IST)
-        bucket = now.replace(minute=(now.minute // 3) * 3, second=0, microsecond=0)
+        bucket = floor_to_bucket(now)
         from app.db import repository
 
         n = await repository.save_index_oi_5m(bucket, dict(orch.state.oi_analytics))
@@ -211,7 +211,7 @@ async def _fetch_one(app, key: tuple[str, str]) -> None:
         # collector uses -- overlap is harmless, fresher rows win).
         orch.update_oi_analytics(index, chain)
         now = datetime.now(IST)
-        bucket = now.replace(minute=(now.minute // 3) * 3, second=0, microsecond=0)
+        bucket = floor_to_bucket(now)
         from app.db import repository
 
         n = await repository.save_index_oi_5m(bucket, dict(orch.state.oi_analytics))

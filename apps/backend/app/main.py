@@ -30,6 +30,7 @@ from app.api.routes.watchlist import router as watchlist_router
 from app.api.ws import manager
 from app.api.chart_ws import chart_manager
 from app.core.config import get_settings
+from app.core.timeframes import OI_BUCKET_MINUTES, floor_to_bucket
 from app.data.angel_one import OPT_UNDERLYING
 from app.data.angel_pool import is_rate_limited
 from app.engine.orchestrator import Orchestrator
@@ -705,7 +706,7 @@ async def _consume_feed(app: FastAPI) -> None:
                 if settings.persistence_enabled and settings.persist_candles:
                     now = _dtoa.now(_IStoa)
                     in_session = now.weekday() < 5 and _MOoa <= now.time() <= _MCoa
-                    bucket = now.replace(minute=(now.minute // 3) * 3, second=0, microsecond=0)
+                    bucket = floor_to_bucket(now)
                     if in_session and bucket != last_idx_oi_bucket:
                         try:
                             n = await _repo_oa.save_index_oi_5m(
@@ -769,9 +770,7 @@ async def _consume_feed(app: FastAPI) -> None:
                     in_session = (
                         now.weekday() < 5 and _MOcol <= now.time() <= _MCcol
                     )
-                    bucket = now.replace(
-                        minute=(now.minute // 3) * 3, second=0, microsecond=0
-                    )
+                    bucket = floor_to_bucket(now)
                     if not (in_session and bucket != last_bucket):
                         await asyncio.sleep(settings.oi_collector_interval_seconds)
                         continue
@@ -816,7 +815,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                 except Exception as e:
                                     # Verify clock is still inside the same 3-minute bucket window before retrying
                                     cur_now = _dtcol.now(_ISTcol)
-                                    cur_bucket = cur_now.replace(minute=(cur_now.minute // 3) * 3, second=0, microsecond=0)
+                                    cur_bucket = floor_to_bucket(cur_now)
                                     if cur_bucket == bucket and attempt < 2:
                                         await asyncio.sleep(2.0 * (attempt + 1))
                                         continue
