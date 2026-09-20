@@ -28,6 +28,7 @@ from app.core.timeframes import (
     OI_ALLOWED_INTERVALS,
     OI_BUCKET_MINUTES,
     floor_to_bucket,
+    to_ist,
 )
 from app.data.angel_one import OPT_UNDERLYING
 from app.db.models import BreakoutEvent, CZEventRow, IndexOISummary5m, SectorScopeSnapshot
@@ -463,8 +464,8 @@ async def weighted_sector_strength(
     if t_start >= t_end:
         raise HTTPException(400, "start_time must be before end_time")
 
-    from_dt = datetime.combine(trade_date, t_start).replace(tzinfo=IST)
-    to_dt = datetime.combine(trade_date, t_end).replace(tzinfo=IST)
+    from_dt = to_ist(datetime.combine(trade_date, t_start))
+    to_dt = to_ist(datetime.combine(trade_date, t_end))
 
     prices = await load_candle_price_range(trade_date, from_dt, to_dt)
     if not prices:

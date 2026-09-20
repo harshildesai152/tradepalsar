@@ -110,12 +110,18 @@ async def stock_oi(symbol: str, request: Request, date: str | None = None):
     # Resolve the row nearest at-or-before a target IST time (robust to a missed
     # minute); fall back to the earliest row of the day if none precede it.
     def _at(t: _time) -> dict | None:
+        """The last reading at or before `t`, or None if the feed started later.
+
+        There is deliberately NO fallback to the day's first row. Returning the
+        09:18 reading for the 09:15 slot would set has_data=True and make the
+        diff blocks compute a real-looking delta (often exactly 0, when two
+        slots resolve to the same fallback row) out of data that does not
+        exist. An honest gap is better than a plausible fabrication.
+        """
         best = None
         for r in rows:
             if r["bucket"].astimezone(_IST).time() <= t:
                 best = r
-        if best is None and rows:
-            best = rows[0]
         return best
 
     # Event times for this stock/day: 1H-SP breakout and latest CZ breakout.

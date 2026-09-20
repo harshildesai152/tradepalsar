@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date as _date
 from datetime import datetime, time, timedelta
 
-from app.core.timeframes import IST, MARKET_OPEN, floor_to_bucket
+from app.core.timeframes import IST, MARKET_OPEN, floor_to_bucket, to_ist
 
 logger = logging.getLogger(__name__)
 
@@ -127,13 +127,27 @@ def _missing_buckets(
     if window_start > window_end:
         return []
 
-    stored = {row.get("bucket") for row in result.get("summary", [])}
-    cursor = datetime.combine(now_ist.date(), window_start).replace(tzinfo=IST)
-    end = datetime.combine(now_ist.date(), window_end).replace(tzinfo=IST)
+    # Compare normalised INSTANTS, not ISO strings. Two correct representations
+    # of the same moment can differ textually (offset spelling, microseconds),
+    # and a string miss here silently marks a stored bucket as missing -- which
+    # then gets "filled" with a duplicate synthetic row.
+    stored: set[datetime] = set()
+    for row in result.get("summary", []):
+        raw = row.get("bucket")
+        if not raw:
+            continue
+        try:
+            parsed = raw if isinstance(raw, datetime) else datetime.fromisoformat(raw)
+        except (TypeError, ValueError):
+            continue
+        stored.add(to_ist(parsed))
+
+    cursor = to_ist(datetime.combine(now_ist.date(), window_start))
+    end = to_ist(datetime.combine(now_ist.date(), window_end))
 
     missing = []
     while cursor <= end:
-        if cursor.isoformat() not in stored:
+        if cursor not in stored:
             missing.append(cursor)
         cursor += timedelta(minutes=req.interval)
     return missing
@@ -171,8 +185,12 @@ async def synthesize_live_buckets(
                 "atm_strike": live.get("atm_strike", 0.0),
                 "total_call_oi": live.get("total_call_oi", 0.0),
                 "total_put_oi": live.get("total_put_oi", 0.0),
-                "total_call_oi_change": live.get("total_call_oi_change", 0.0),
-                "total_put_oi_change": live.get("total_put_oi_change", 0.0),
+                # A flat fill carries the LEVEL forward but NOT the change:
+                # copying the source delta into every filled bucket would
+                # assert the same OI flow happened N times, and a coarser
+                # fold sums those deltas.
+                "total_call_oi_change": 0.0,
+                "total_put_oi_change": 0.0,
                 "pcr_oi": live.get("pcr_oi", 0.0),
                 "pcr_volume": live.get("pcr_volume", 0.0),
                 "max_pain": live.get("max_pain", 0.0),
@@ -188,8 +206,9 @@ async def synthesize_live_buckets(
                     "strike": s.get("strike", 0.0),
                     "call_oi": s.get("call_oi", 0.0),
                     "put_oi": s.get("put_oi", 0.0),
-                    "call_oi_change": s.get("call_oi_change", s.get("call_oi_chg", 0.0)),
-                    "put_oi_change": s.get("put_oi_change", s.get("put_oi_chg", 0.0)),
+                    # Zero for the same reason as the summary rows above.
+                    "call_oi_change": 0.0,
+                    "put_oi_change": 0.0,
                     "call_ltp": s.get("call_ltp", 0.0),
                     "put_ltp": s.get("put_ltp", 0.0),
                     "call_volume": s.get("call_volume", 0.0),

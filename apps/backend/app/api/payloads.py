@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
+from app.core.timeframes import to_ist
 from app.db.models import BreakoutEvent
 from app.db.session import get_sessionmaker
 
@@ -159,7 +160,7 @@ async def build_cz_payload(orch) -> list[dict]:
     def _key(e: dict):
         dt = e.get("breakout_time") or e["formation_time"]
         if isinstance(dt, datetime) and dt.tzinfo is None:
-            dt = dt.replace(tzinfo=_IST)
+            dt = to_ist(dt)
         return (e["breakout_time"] is None, dt)
 
     out.sort(key=_key)

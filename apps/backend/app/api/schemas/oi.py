@@ -100,7 +100,10 @@ class OISnapshotResponse(OIChainTotals):
 
     # Convenience fields the dashboard renders directly.
     total_oi: str = Field(default="", description="Formatted Indian notation, e.g. '1.2 Cr'.")
-    oi_change_pct: float = 0.0
+    oi_change_pct: float | None = Field(
+        default=None,
+        description="Change vs the PREVIOUS total. None when no baseline exists.",
+    )
 
 
 class OISummaryRow(BaseModel):

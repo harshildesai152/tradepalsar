@@ -172,6 +172,14 @@ def to_response(snap: Snapshot) -> dict:
     oi_change = (
         snap.totals["total_call_oi_change"] + snap.totals["total_put_oi_change"]
     )
+    # Percent change is relative to the PREVIOUS total, not the current one --
+    # the current total already contains `oi_change`, so dividing by it
+    # understates every move (a +50% day would report +33%). The sibling
+    # call_change_pct / put_change_pct fields already use prev; this used not
+    # to, so one payload carried two different answers for the same question.
+    prev_total = (
+        snap.totals["prev_total_call_oi"] + snap.totals["prev_total_put_oi"]
+    )
     return {
         "index": snap.index,
         "expiry": snap.expiry,
@@ -181,6 +189,11 @@ def to_response(snap: Snapshot) -> dict:
         "source": snap.source,
         "as_of": snap.as_of,
         "total_oi": format_indian_number(total_oi),
-        "oi_change_pct": round(oi_change / max(total_oi, 1) * 100, 2),
+        # None (not 0.0) when there is no baseline: "undefined" and "no
+        # change" are different facts and the UI must be able to tell them
+        # apart.
+        "oi_change_pct": (
+            round(oi_change / prev_total * 100, 2) if prev_total > 0 else None
+        ),
         **snap.totals,
     }

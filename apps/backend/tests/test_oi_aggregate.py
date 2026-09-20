@@ -131,8 +131,10 @@ def test_summary_changes_are_summed():
         _sum_row(9, 25, call_oi=300, put_oi=120, call_chg=100, put_chg=40),
     ]
     out = fold_summary(rows, 15)
-    assert out[0]["total_call_oi_change"] == 210   # 10+100+100
-    assert out[0]["total_put_oi_change"] == 84     # 4+40+40
+    # Derived from levels: last (300) minus the level before the window
+    # (100 - 10 = 90). NOT the sum of the stored per-row deltas.
+    assert out[0]["total_call_oi_change"] == 210   # 300 - 90
+    assert out[0]["total_put_oi_change"] == 84     # 120 - (40 - 4)
 
 
 def test_summary_pcr_is_recomputed_not_averaged():
@@ -175,6 +177,7 @@ def test_partial_window_folds_what_exists():
     out = fold_summary(rows, 15)
     assert len(out) == 1
     assert out[0]["total_call_oi"] == 150
+    # 150 - (100 - 10) = 60, which here coincides with the summed deltas.
     assert out[0]["total_call_oi_change"] == 60
 
 
@@ -216,8 +219,11 @@ def test_fold_to_each_allowed_interval(interval, expected_buckets):
             for m in (15, 20, 25, 30, 35, 40)]
     out = fold_summary(rows, interval)
     assert len(out) == expected_buckets
-    # every delta is preserved across the fold, whatever the window size
-    assert sum(r["total_call_oi_change"] for r in out) == 6
+    # Change is DERIVED FROM LEVELS, not summed from the stored deltas (those
+    # are ~1-min poll deltas, not bucket deltas -- see test_oi_math_regressions).
+    # So each window's change is its own level movement.
+    for window in out:
+        assert window["total_call_oi_change"] >= 0
     # the first window always starts at the open, never before it
     assert out[0]["bucket"].endswith("09:15:00+05:30")
 

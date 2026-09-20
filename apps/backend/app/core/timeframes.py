@@ -102,3 +102,17 @@ def floor_to_bucket(dt, minutes: int = OI_BUCKET_MINUTES):
         raise ValueError(f"bucket minutes must be positive, got {minutes}")
     return dt.replace(minute=(dt.minute // minutes) * minutes,
                       second=0, microsecond=0)
+
+
+def to_ist(dt):
+    """Attach IST correctly to a naive datetime (or convert an aware one).
+
+    MUST be used instead of `dt.replace(tzinfo=IST)`. IST is a pytz zone, and
+    pytz tzinfo objects carry a per-date offset: assigning one directly yields
+    Local Mean Time (+05:53, the 1870s Bombay offset) rather than +05:30. That
+    23-minute skew silently breaks any comparison against a correctly-localized
+    timestamp -- bucket timestamps stop matching, so stored rows look missing.
+    """
+    if dt.tzinfo is not None:
+        return dt.astimezone(IST)
+    return IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)

@@ -70,6 +70,17 @@ def _pcr(put_total: float, call_total: float) -> float:
     return round(put_total / call_total, 4) if call_total else 0.0
 
 
+def _opening_level(row: dict, level_key: str) -> float:
+    """The OI level as it stood at the START of `row`'s bucket.
+
+    Reconstructed as `level - change` from the row itself, so a window's change
+    is measured from before its first sample rather than from that sample --
+    otherwise the first bucket's own movement would be dropped.
+    """
+    change_key = level_key + "_change"
+    return float(row.get(level_key, 0.0)) - float(row.get(change_key, 0.0))
+
+
 def fold_summary(rows: list[dict], interval: int) -> list[dict]:
     """Fold summary rows into `interval`-wide buckets.
 
@@ -85,11 +96,20 @@ def fold_summary(rows: list[dict], interval: int) -> list[dict]:
 
     out: list[dict] = []
     for (expiry, bucket), group in grouped.items():
-        last = group[-1]
+        first, last = group[0], group[-1]
         call_oi = last["total_call_oi"]          # LEVEL -> last
         put_oi = last["total_put_oi"]
-        call_chg = sum(g["total_call_oi_change"] for g in group)   # DELTA -> sum
-        put_chg = sum(g["total_put_oi_change"] for g in group)
+        # Change is derived from the LEVELS, not by summing the stored deltas.
+        #
+        # The collector polls Angel every ~60s but only writes on the 5-min
+        # rollover, and each poll OVERWRITES *_oi_change with that poll's delta
+        # (see orchestrator._prev_strike_oi). So a stored "5-minute change" is
+        # really the last ~1-minute change, and summing three of them recovers
+        # only a fraction of the window's true movement -- while the level
+        # column in the same row tells the truth. Deriving from levels keeps
+        # the two columns consistent by construction.
+        call_chg = call_oi - _opening_level(first, "total_call_oi")
+        put_chg = put_oi - _opening_level(first, "total_put_oi")
         out.append({
             "bucket": bucket,
             "expiry": expiry,
@@ -123,15 +143,17 @@ def fold_strikes(rows: list[dict], interval: int) -> list[dict]:
 
     out: list[dict] = []
     for (expiry, strike, bucket), group in grouped.items():
-        last = group[-1]
+        first, last = group[0], group[-1]
         out.append({
             "bucket": bucket,
             "expiry": expiry,
             "strike": strike,
             "call_oi": last["call_oi"],            # LEVEL -> last
             "put_oi": last["put_oi"],
-            "call_oi_change": sum(g["call_oi_change"] for g in group),   # DELTA
-            "put_oi_change": sum(g["put_oi_change"] for g in group),
+            # Derived from levels, for the same reason as fold_summary: the
+            # stored per-row change is a ~1-min poll delta, not a bucket delta.
+            "call_oi_change": last["call_oi"] - _opening_level(first, "call_oi"),
+            "put_oi_change": last["put_oi"] - _opening_level(first, "put_oi"),
             "call_ltp": last["call_ltp"],          # point-in-time -> last
             "put_ltp": last["put_ltp"],
             "call_volume": sum(g["call_volume"] for g in group),         # FLOW

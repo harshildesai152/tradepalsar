@@ -19,7 +19,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.timeframes import IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY
+from app.core.timeframes import IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, to_ist
 from app.engine.oi_aggregate import fold_strikes, fold_summary
 from app.db import models
 from app.db.session import get_engine, get_sessionmaker
@@ -552,8 +552,12 @@ async def latest_index_oi_snapshot(index_name: str, expiry: str | None = None) -
                 models.IndexOIStrike5m.bucket == summ.bucket,
             )
         )
-        if expiry:
-            q_strk = q_strk.where(models.IndexOIStrike5m.expiry == expiry)
+        # ALWAYS scope to the summary row's expiry. The summary query returns
+        # exactly ONE expiry, but the collector stores every tradable expiry at
+        # the same bucket -- filtering only when the caller passed one meant the
+        # strike chain spanned ~6 expiries while the totals described one, so
+        # duplicate strikes were summed and total_call_oi came out ~6x inflated.
+        q_strk = q_strk.where(models.IndexOIStrike5m.expiry == summ.expiry)
         strikes = (
             (
                 await session.execute(q_strk.order_by(models.IndexOIStrike5m.strike))
@@ -662,10 +666,10 @@ async def load_index_oi_history(
         lo = hi = None
         if from_time is not None:
             dt = datetime.combine(td, from_time)
-            lo = IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
+            lo = to_ist(dt)
         if to_time is not None:
             dt = datetime.combine(td, to_time.replace(second=59, microsecond=999999))
-            hi = IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
+            hi = to_ist(dt)
         return lo, hi
 
     lo, hi = _bounds()
@@ -1058,7 +1062,7 @@ async def load_cz_events() -> dict[str, list]:
     # Normalize so comparisons/sorts never mix offset-naive with offset-aware.
     def _aware(dt: datetime | None) -> datetime | None:
         if dt is not None and dt.tzinfo is None:
-            return dt.replace(tzinfo=IST)
+            return to_ist(dt)
         return dt
 
     result: dict[str, list] = {}
@@ -1427,7 +1431,7 @@ def _candles_from_rows(rows) -> list[Candle]:
     # Postgres (TIMESTAMPTZ) yield IST-aware datetimes. Normalize naive rows to
     # IST so the aggregator never compares offset-naive vs offset-aware.
     def _start(dt: datetime) -> datetime:
-        return dt if dt.tzinfo else dt.replace(tzinfo=IST)
+        return to_ist(dt)
 
     return [
         Candle(

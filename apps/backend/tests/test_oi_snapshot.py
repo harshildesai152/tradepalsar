@@ -152,9 +152,10 @@ def test_atm_recomputed_when_missing():
     assert res["atm_strike"] in (23300.0, 23400.0)
 
 
-def test_oi_change_pct_does_not_divide_by_zero():
+def test_oi_change_pct_is_none_when_undefined():
+    """No baseline -> None, not a fake 0.0 that reads as "no change"."""
     empty = {"expiry": None, "spot": 0, "atm_strike": 0, "strikes": []}
-    assert to_response(_build("X", empty, SOURCE_STORED, None))["oi_change_pct"] == 0.0
+    assert to_response(_build("X", empty, SOURCE_STORED, None))["oi_change_pct"] is None
 
 
 # --- Indian digit grouping -------------------------------------------------
