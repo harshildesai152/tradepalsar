@@ -30,7 +30,8 @@ from app.api.routes.watchlist import router as watchlist_router
 from app.api.ws import manager
 from app.api.chart_ws import chart_manager
 from app.core.config import get_settings
-from app.data.angel_one import _is_rate_limited, OPT_UNDERLYING
+from app.data.angel_one import OPT_UNDERLYING
+from app.data.angel_pool import is_rate_limited
 from app.engine.orchestrator import Orchestrator
 from app.scheduler.schedule import build_scheduler
 
@@ -363,7 +364,7 @@ async def _consume_feed(app: FastAPI) -> None:
                     idx = await source.index_pct_changes()
                     orch.update_market_data(idx, pct)
             except Exception as e:
-                if _is_rate_limited(e):
+                if is_rate_limited(e):
                     logger.warning("market-data refresh rate-limited; backing off")
                 else:
                     logger.exception("market-data refresh failed")
@@ -619,7 +620,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                     logger.exception("OI 5m persist failed")
                 except Exception as e:
                     app.state.oi_status["last_error"] = repr(e)
-                    if _is_rate_limited(e):
+                    if is_rate_limited(e):
                         logger.warning("OI refresh rate-limited; backing off")
                     else:
                         logger.exception("OI refresh failed")
@@ -690,7 +691,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                 if chain.get("strikes"):
                                     orch.update_oi_analytics(index, chain)
                     except Exception as e:
-                        if _is_rate_limited(e):
+                        if is_rate_limited(e):
                             logger.warning("OI analytics rate-limited for %s; backing off", index)
                         else:
                             logger.exception("OI analytics refresh failed for %s", index)
@@ -819,7 +820,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                     if cur_bucket == bucket and attempt < 2:
                                         await asyncio.sleep(2.0 * (attempt + 1))
                                         continue
-                                    if _is_rate_limited(e):
+                                    if is_rate_limited(e):
                                         logger.warning(
                                             "OI history collector rate-limited for %s; backing off", index
                                         )
@@ -912,7 +913,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                 except Exception:
                                     logger.exception("stock-OI persist failed")
                 except Exception as e:
-                    if _is_rate_limited(e):
+                    if is_rate_limited(e):
                         logger.warning("stock-OI refresh rate-limited; backing off")
                     else:
                         logger.exception("stock-OI refresh failed: %r", e)

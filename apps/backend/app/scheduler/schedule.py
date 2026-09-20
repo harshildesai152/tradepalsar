@@ -359,7 +359,7 @@ def build_scheduler(
                         break
 
             # hl repairs + cz candidates, deduped, capped to protect the API
-            # budget (the shared _rest_gate still spaces every call).
+            # budget (the account pool still spaces every call).
             to_fix = list(dict.fromkeys(to_fix + cz_candidates))[:15]
             if not to_fix:
                 return

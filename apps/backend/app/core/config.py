@@ -11,11 +11,53 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # Angel One SmartAPI
+    # Angel One SmartAPI -- primary account.
     angel_api_key: str = ""
     angel_client_id: str = ""
     angel_password: str = ""
     angel_totp_secret: str = ""
+
+    # Angel One SmartAPI -- optional secondary account for rate-limit failover.
+    # Angel throttles PER ACCOUNT, so a second login is a second independent
+    # budget. When the active account gets throttled (AB1021 / "exceeding access
+    # rate"), the pool parks it for `angel_account_cooldown_seconds` and switches
+    # to the next healthy one; see app/data/angel_pool.py.
+    #
+    # All FOUR fields are required for the account to be usable -- generateSession
+    # needs client_id + password + TOTP, not just the API key. A partially filled
+    # set is ignored (and logged once at startup) rather than failing at runtime.
+    angel_api_key_2: str = ""
+    angel_client_id_2: str = ""
+    angel_password_2: str = ""
+    angel_totp_secret_2: str = ""
+
+    # How long a throttled account is parked before the pool retries it. Angel's
+    # burst windows clear in well under a minute; 60s is deliberately
+    # conservative so we don't flap back onto a still-limited account.
+    angel_account_cooldown_seconds: int = 60
+
+    @property
+    def angel_accounts(self) -> list[dict[str, str]]:
+        """Configured Angel accounts, in failover priority order.
+
+        Only fully-specified accounts are returned. The list may be empty (no
+        credentials at all -- valid in REPLAY_MODE); callers that need live data
+        raise on an empty pool.
+        """
+        raw = [
+            ("primary", self.angel_api_key, self.angel_client_id,
+             self.angel_password, self.angel_totp_secret),
+            ("secondary", self.angel_api_key_2, self.angel_client_id_2,
+             self.angel_password_2, self.angel_totp_secret_2),
+        ]
+        accounts = []
+        for name, key, client_id, password, totp in raw:
+            if all([key, client_id, password, totp]):
+                accounts.append({
+                    "name": name, "api_key": key, "client_id": client_id,
+                    "password": password, "totp_secret": totp,
+                })
+        return accounts
 
     # Market timings (IST). Stored as "HH:MM" strings, parsed in core.timeframes.
     market_open: str = "09:15"

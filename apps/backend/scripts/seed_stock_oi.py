@@ -86,8 +86,11 @@ async def _fetch_candles(source, symbol: str, day: _date) -> list[dict]:
         "fromdate": f"{day.isoformat()} 09:15",
         "todate": f"{day.isoformat()} 15:30",
     }
-    client = await source._ensure_oi_client()
-    r = await asyncio.to_thread(client.getCandleData, params)
+    # Through the pool so this script obeys the same rate gate, retry and
+    # account-failover rules as the app (it used to hold its own client).
+    r = await source._pool.execute(
+        "getCandleData", lambda c: c.getCandleData(params)
+    )
     if isinstance(r, dict) and r.get("status") is False:
         raise SystemExit(
             f"getCandleData failed: {r.get('errorcode')} {r.get('message')}"

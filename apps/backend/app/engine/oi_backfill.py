@@ -23,7 +23,7 @@ Deduplication / cooldown:
 
 Rate-limit safety:
   * The fetch goes through the same `fetch_option_chain_multi` path (which uses
-    the shared `_rest_gate`), so no Angel rate limits are bypassed.
+    the account pool), so no Angel rate limits are bypassed.
   * The job checks `rest_budget_low()` first and defers (clears its cooldown) so
     a later request retries rather than hammering a near-empty budget.
   * On a rate-limit error the cooldown is cleared so the job can be re-scheduled.

@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import random
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -29,6 +28,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.timeframes import IST, MARKET_CLOSE, MARKET_OPEN
+from app.data.angel_pool import AngelAccountPool, is_rate_limited
 from app.models.domain import Candle, Instrument
 
 logger = logging.getLogger(__name__)
@@ -38,135 +38,19 @@ INSTRUMENT_MASTER_URL = (
 )
 SECTOR_MAP_FILE = "data/sector_map.json"
 
-# Angel SmartAPI throttles the REST endpoints (getMarketData, getCandleData)
-# hard: exceeding the burst allowance returns a plain-text
-# "Access denied because of exceeding access rate" body that the SDK can't
-# parse. Every one of our loops -- index refresh (15s), OI (60s), the watchdog,
-# the hl-detector, the pre-sweep -- shares ONE _oi_smart client, so their calls
-# must be serialised through a single global gate that guarantees a minimum
-# spacing between requests. 3 req/s is Angel's documented historical ceiling;
-# we stay just under it.
-_MIN_REQUEST_INTERVAL = 0.34  # seconds between any two _oi_smart REST calls (~2.9/s)
-# Hard per-minute budget on TOP of the spacing. Spacing caps the BURST rate but
-# not total volume: steady-state load is ~130 calls/min and mostly succeeds, but
-# overlapping bursts (pre-sweep 210, SP reconciles 210 each, restart backfill)
-# push demand past 300/min and Angel rejects EVERYTHING. This bucket clips those
-# spikes while leaving steady-state headroom. Calibration knob -- lower it if
-# 429s persist, raise it once loop volume is cut (lever 3).
-_MAX_REQUESTS_PER_MIN = 180
-
-
-def _is_rate_limited(err: object) -> bool:
-    """True if an exception represents Angel throttling the request.
-
-    Angel signals a rate limit in three shapes we've observed:
-      - a plain-text body "Access denied because of exceeding access rate"
-        that the SDK can't JSON-decode (surfaces as a parse error),
-      - a structured reply {'errorcode': 'AB1021', 'message': 'Too many
-        requests'} (raised as RuntimeError by _one),
-      - the SDK's own "Too many requests" log/exception text.
-    Match any of them so callers back off rather than giving up.
-    """
-    msg = str(err).lower()
-    return (
-        "access rate" in msg
-        or "too many requests" in msg
-        or "ab1021" in msg
-    )
-
-
-def _is_invalid_token(resp: object) -> bool:
-    """True if a getMarketData reply signals an expired/invalid Angel session.
-
-    Angel invalidates a SmartAPI session daily (and on some other events); after
-    that EVERY market-data call returns {'success': False, 'errorCode':
-    'AG8001', 'message': 'Invalid Token'} across all segments. Detect it so the
-    caller can drop the dead client, re-login, and retry -- otherwise the feed
-    stays dead until the process is restarted. Matches both the structured
-    errorCode and the message text (and works whether `resp` is the dict or an
-    exception str the SDK raised).
-    """
-    if isinstance(resp, dict):
-        code = str(resp.get("errorCode") or resp.get("errorcode") or "").upper()
-        if code == "AG8001":
-            return True
-        msg = str(resp.get("message") or "").lower()
-        return "invalid token" in msg
-    text = str(resp).lower()
-    return "ag8001" in text or "invalid token" in text
-
-
-class _RateGate:
-    """Async gate enforcing a minimum wall-clock interval between REST calls.
-
-    Shared across every coroutine that touches the REST client, so concurrent
-    scheduler jobs and polling loops can't collectively burst past Angel's
-    limit. Serialises via a lock and sleeps out whatever time remains before the
-    next call is allowed; monotonic clock so it's immune to NTP steps.
-    """
-
-    def __init__(
-        self,
-        min_interval: float = _MIN_REQUEST_INTERVAL,
-        max_per_min: int = _MAX_REQUESTS_PER_MIN,
-    ) -> None:
-        self._min_interval = min_interval
-        self._lock = asyncio.Lock()
-        self._next_allowed = 0.0
-        # Token bucket for the per-minute budget: `capacity` tokens, refilled at
-        # capacity/60 per second. Each call spends one; when empty, callers wait
-        # for a token to refill. This is the hard total-volume cap that spacing
-        # alone can't provide.
-        self._capacity = float(max_per_min)
-        self._tokens = float(max_per_min)
-        self._refill_per_sec = max_per_min / 60.0
-        self._last_refill = time.monotonic()
-
-    def _refill(self, now: float) -> None:
-        self._tokens = min(
-            self._capacity,
-            self._tokens + (now - self._last_refill) * self._refill_per_sec,
-        )
-        self._last_refill = now
-
-    async def wait(self) -> None:
-        async with self._lock:
-            now = time.monotonic()
-            self._refill(now)
-            # Per-minute budget spent: sleep until one token refills.
-            if self._tokens < 1.0:
-                await asyncio.sleep((1.0 - self._tokens) / self._refill_per_sec)
-                now = time.monotonic()
-                self._refill(now)
-            # Minimum spacing between consecutive calls (burst control).
-            if now < self._next_allowed:
-                await asyncio.sleep(self._next_allowed - now)
-                now = time.monotonic()
-            self._tokens -= 1.0
-            self._next_allowed = now + self._min_interval
-
-    async def tokens_available(self) -> float:
-        """Current per-minute budget left (refilled to now). Non-consuming --
-        heavy non-critical loops poll this to decide whether to skip a cycle so
-        critical calls (index board, WS-stall fallback) keep their headroom."""
-        async with self._lock:
-            self._refill(time.monotonic())
-            return self._tokens
-
-
 class AngelOneDataSource:
     def __init__(self, sector_map_file: str = SECTOR_MAP_FILE) -> None:
         self.settings = get_settings()
         self.sector_map_file = Path(sector_map_file)
         self._smart = None          # SmartConnect client (for the WS feed/login)
-        self._oi_smart = None       # separate SmartConnect client for OI REST
-        # One shared gate for ALL _oi_smart REST calls, so concurrent loops
-        # (indices/OI/watchdog/hl-detector/pre-sweep) can't collectively exceed
-        # Angel's rate limit.
-        self._rest_gate = _RateGate()
-        # Serialises OI-client (re-)login so concurrent loops that hit an
-        # expired session don't all try to re-authenticate at once.
-        self._oi_login_lock = asyncio.Lock()
+        # Every REST call goes through this pool: it owns rate-gating, retry,
+        # session recovery, and multi-account failover. Nothing in this class
+        # may hold or poke a REST SmartConnect client directly -- see
+        # app/data/angel_pool.py for why that rule exists.
+        self._pool = AngelAccountPool(
+            self.settings.angel_accounts,
+            cooldown_seconds=self.settings.angel_account_cooldown_seconds,
+        )
         self._ws = None             # SmartWebSocketV2 client
         self._feed_token: str | None = None
         self._auth_token: str | None = None
@@ -215,7 +99,17 @@ class AngelOneDataSource:
     # --- auth -----------------------------------------------------------------
 
     def _login(self) -> None:
-        """Synchronous SmartAPI login (run in a thread by callers)."""
+        """Synchronous SmartAPI login for the WEBSOCKET FEED only.
+
+        This is deliberately NOT routed through the account pool. The pool
+        exists to ration rate-limited REST calls; the feed is a single
+        long-lived socket that needs its own session (sharing one with the REST
+        client makes Angel invalidate whichever logged in first). It always uses
+        the PRIMARY account -- the feed is one connection, so there is nothing
+        to fail over.
+
+        Every REST call, by contrast, must go through self._pool.
+        """
         import pyotp
         from SmartApi import SmartConnect  # type: ignore
 
@@ -234,99 +128,31 @@ class AngelOneDataSource:
         self._feed_token = self._smart.getfeedToken()
         logger.info("Angel One session established for %s", s.angel_client_id)
 
-    def _login_oi_client(self):
-        """Log in a SEPARATE SmartConnect client used only for OI REST polling,
-        so it never shares/invalidates the WebSocket feed's session.
-        """
-        import pyotp
-        from SmartApi import SmartConnect  # type: ignore
-
-        s = self.settings
-        client = SmartConnect(api_key=s.angel_api_key)
-        totp = pyotp.TOTP(s.angel_totp_secret).now()
-        data = client.generateSession(s.angel_client_id, s.angel_password, totp)
-        if not data.get("status"):
-            raise RuntimeError(f"OI client login failed: {data.get('message')}")
-        logger.info("Angel One OI REST client established")
-        return client
-
-    async def _ensure_oi_client(self, *, force: bool = False):
-        """Return a logged-in OI REST client, creating one if needed.
-
-        `force=True` discards the current (dead) client and logs in fresh --
-        used to recover from an expired session (AG8001). Serialised so two
-        concurrent loops hitting an expired session don't double-login.
-        """
-        async with self._oi_login_lock:
-            if force:
-                self._oi_smart = None
-            if self._oi_smart is None:
-                self._oi_smart = await asyncio.to_thread(self._login_oi_client)
-            return self._oi_smart
-
     async def _market_data(self, *, mode: str, exchange_tokens: dict) -> dict:
-        """getMarketData with automatic re-login on an expired session.
+        """getMarketData, routed through the account pool.
 
-        Angel expires the SmartAPI session daily; afterwards every call returns
-        AG8001 "Invalid Token". On that response we drop the dead client, log in
-        again, and retry ONCE so the feed self-heals without a process restart.
+        Rate-gating, throttle detection (exception / AB1021 dict / message),
+        exponential backoff, cross-account failover and re-login on an expired
+        session are all handled by AngelAccountPool.execute -- see
+        app/data/angel_pool.py. This method only shapes the request.
 
-        Angel throttles this endpoint the same two ways it throttles
-        getCandleData: a plain-text "exceeding access rate" body (the SDK raises
-        a JSON parse error) or a {'status': False, 'errorcode': 'AB1021'} dict.
-        Neither used to be handled here -- the exception propagated (the caller
-        logged a traceback and lost the cycle) and the AB1021 dict fell through
-        _parse as "no data", so every loop kept hammering at full rate. We now
-        back off (exponential + jitter, up to 4 tries) exactly like
-        fetch_historical_candles, so the shared funnel self-heals instead of
-        cascading. Rate-limit spacing/budget is enforced by callers via
-        self._rest_gate. Runs the blocking SDK call in a worker thread.
+        Raises when every attempt across every account fails, so the caller logs
+        one rate-limit warning and skips its cycle rather than reading the
+        throttle reply as an empty result set.
         """
-        await self._ensure_oi_client()
-
-        def _call():
-            return self._oi_smart.getMarketData(mode=mode, exchangeTokens=exchange_tokens)
-
-        for attempt in range(4):
-            try:
-                md = await asyncio.to_thread(_call)
-            except Exception as e:
-                # Throttle surfaced as an exception (unparseable body): back off
-                # and retry rather than dropping the whole cycle.
-                if _is_rate_limited(e) and attempt < 3:
-                    await asyncio.sleep(1.5 * (attempt + 1) + random.random())
-                    continue
-                # The SDK raises (rather than returning a dict) on some auth
-                # failures; treat an invalid-token exception the same way.
-                if not _is_invalid_token(e):
-                    raise
-                md = {"success": False, "errorCode": "AG8001"}
-
-            # Throttle surfaced as a well-formed dict ({'errorcode': 'AB1021'}):
-            # retry instead of letting _parse read it as an empty result set.
-            if _is_rate_limited(md) and attempt < 3:
-                await asyncio.sleep(1.5 * (attempt + 1) + random.random())
-                continue
-
-            if _is_invalid_token(md):
-                logger.warning("Angel session invalid (AG8001); re-logging in and retrying")
-                await self._ensure_oi_client(force=True)
-                md = await asyncio.to_thread(_call)
-            # Retries exhausted but still throttled (AB1021 dict on the final
-            # attempt): raise so the caller logs one rate-limit warning and skips
-            # the cycle, instead of _parse reading this as an empty result set.
-            if _is_rate_limited(md):
-                raise RuntimeError(f"getMarketData rate-limited after retries: {md}")
-            return md
-        return md
+        return await self._pool.execute(
+            "getMarketData",
+            lambda c: c.getMarketData(mode=mode, exchangeTokens=exchange_tokens),
+        )
 
     async def rest_budget_low(self, threshold: float = 40.0, priority: str = "LOW") -> bool:
-        """True when the shared REST budget is nearly spent. Heavy, non-critical
-        per-minute sweeps call this and skip a cycle when it's True, leaving bucket
-        headroom so critical calls (option history, index board, WS-stall fallback)
-        keep their headroom."""
-        effective_threshold = 10.0 if priority == "HIGH" else threshold
-        return (await self._rest_gate.tokens_available()) < effective_threshold
+        """True when no Angel account has per-minute budget left.
+
+        Heavy, non-critical per-minute sweeps call this and skip a cycle when
+        it's True, leaving headroom so critical calls (option history, index
+        board, WS-stall fallback) keep theirs.
+        """
+        return await self._pool.budget_low(threshold, priority)
 
     # --- instruments ----------------------------------------------------------
 
@@ -444,9 +270,9 @@ class AngelOneDataSource:
         Returns symbol -> {ltp, price_change, price_change_pct, oi}. Uses
         getMarketData FULL in batches (Angel caps ~50 tokens/call).
 
-        Uses a SEPARATE SmartConnect client from the WebSocket stream. Sharing
-        one client causes Angel to invalidate the first session when the second
-        logs in, which hangs getMarketData. A dedicated REST client avoids that.
+        Routed through the account pool, whose REST sessions are separate from
+        the WebSocket stream's. Sharing one client causes Angel to invalidate
+        the first session when the second logs in, which hangs getMarketData.
         """
         if not self._instruments:
             await self.load_instruments()
@@ -456,7 +282,6 @@ class AngelOneDataSource:
         if getattr(self, "_fut_expiry", None) and _date.today() > self._fut_expiry:
             logger.info("Futures expiry %s rolled; refreshing instrument tokens.", self._fut_expiry)
             await self.load_instruments()
-        await self._ensure_oi_client()
 
         fut_tokens = [i.fut_token for i in self._instruments if i.fut_token]
         result: dict[str, dict] = {}
@@ -475,7 +300,6 @@ class AngelOneDataSource:
 
         # Angel allows up to 50 tokens per FULL request.
         for i in range(0, len(fut_tokens), 50):
-            await self._rest_gate.wait()
             md = await self._market_data(
                 mode="FULL", exchange_tokens={"NFO": fut_tokens[i:i + 50]})
             _parse(md)
@@ -499,7 +323,6 @@ class AngelOneDataSource:
         """
         if not self._instruments:
             await self.load_instruments()
-        await self._ensure_oi_client()
 
         wanted = set(symbols) if symbols else None
         futures = self.settings.use_futures_prices
@@ -511,17 +334,21 @@ class AngelOneDataSource:
         frm = from_dt.strftime("%Y-%m-%d %H:%M")
         to = to_dt.strftime("%Y-%m-%d %H:%M")
 
-        def _one(inst) -> list[Candle]:
+        async def _one(inst) -> list[Candle]:
             params = {
                 "exchange": "NFO" if futures else "NSE",
                 "symboltoken": inst.fut_token if futures else inst.token,
                 "interval": "ONE_MINUTE", "fromdate": frm, "todate": to,
             }
-            r = self._oi_smart.getCandleData(params)
-            # A throttle reply comes back as a well-formed dict, not an
-            # exception: {'status': False, 'errorcode': 'AB1021', 'data': None}.
-            # Raise so the retry/backoff loop below handles it instead of
-            # silently treating it as "no candles" and dropping the symbol.
+            # The pool applies spacing/budget, classifies throttles and expired
+            # sessions in every shape Angel uses, retries with backoff, and fails
+            # over to the next account -- so this only shapes and parses.
+            r = await self._pool.execute(
+                "getCandleData", lambda c: c.getCandleData(params)
+            )
+            # A non-throttle failure still comes back as a well-formed dict
+            # ({'status': False, ...}); raise so the caller counts it as a
+            # skipped symbol instead of reading it as "no candles".
             if isinstance(r, dict) and r.get("status") is False:
                 raise RuntimeError(
                     f"getCandleData failed: {r.get('errorcode')} "
@@ -549,59 +376,38 @@ class AngelOneDataSource:
             return candles
 
         # Angel's historical-data endpoint has a low burst allowance and this
-        # backfill shares _oi_smart with the OI/indices/analytics loops. The
-        # shared _rest_gate already spaces EVERY REST call (across all loops)
-        # under Angel's limit, so a rate-limit rejection here is now rare; when
-        # one still slips through we back off HARD (exponential, up to 5 tries).
-        # This is a one-shot background recovery task, not latency-sensitive, so
-        # completing reliably beats finishing fast. `pace` adds a little extra
-        # per-symbol spacing on top of the gate for the large full-universe sweep.
+        # backfill competes with the OI/indices/analytics loops for the same
+        # per-account budget. The pool spaces and retries every call, so this
+        # loop only adds the LOWEST-PRIORITY yielding on top. It's a one-shot
+        # background recovery task, not latency-sensitive, so completing
+        # reliably beats finishing fast. `pace` adds a little extra per-symbol
+        # spacing for the large full-universe sweep.
         total = 0
         skipped = 0
         for inst in insts:
-            # Backfill is the lowest-priority REST consumer (background recovery,
-            # not latency-sensitive). Yield to the 30s scheduler loops: when the
-            # shared budget is low, wait for it to refill before spending a token
-            # here instead of draining the bucket and forcing Angel's AB1021
-            # rejections (was ~11/210 symbols skipped mid-session). Bounded to
-            # ~30s so a persistently-busy budget still lets the sweep make
-            # progress and lean on the backoff below. Threshold 90 (half the
-            # per-minute capacity) leaves generous headroom for the critical loops.
+            # Backfill is the lowest-priority REST consumer. Yield to the 30s
+            # scheduler loops: when the budget is low, wait for it to refill
+            # before spending a token here instead of draining the bucket and
+            # forcing Angel's AB1021 rejections (was ~11/210 symbols skipped
+            # mid-session). Bounded to ~30s so a persistently-busy budget still
+            # lets the sweep make progress. Threshold 90 (half the per-minute
+            # capacity) leaves generous headroom for the critical loops.
             for _ in range(15):
                 if not await self.rest_budget_low(threshold=90.0):
                     break
                 await asyncio.sleep(2.0)
             candles = None
-            for attempt in range(5):
-                try:
-                    await self._rest_gate.wait()
-                    candles = await asyncio.to_thread(_one, inst)
-                    total += len(candles)
-                    break
-                except Exception as e:
-                    # Angel signals throttling several ways: a plain-text
-                    # "exceeding access rate" body the SDK fails to JSON-parse,
-                    # or a structured {'errorcode': 'AB1021', 'message': 'Too
-                    # many requests'}. Match all of them so we back off (and
-                    # retry) instead of skipping the symbol.
-                    if _is_rate_limited(e) and attempt < 4:
-                        await asyncio.sleep(2.0 * (attempt + 1))   # 2,4,6,8s backoff
-                        continue
-                    # Expired session (AG8001): re-login once, then retry this
-                    # symbol so a daily token expiry mid-sweep doesn't skip the
-                    # rest of the universe.
-                    if _is_invalid_token(e) and attempt < 4:
-                        logger.warning("backfill: Angel session invalid; re-logging in")
-                        await self._ensure_oi_client(force=True)
-                        continue
-                    # Rate-limit exhaustion is expected under load and already
-                    # summarised below -- count it silently instead of emitting
-                    # one warning per symbol (~210 lines during a storm). Real
-                    # (non-throttle) failures still get their own warning.
-                    if not _is_rate_limited(e):
-                        logger.warning("backfill %s failed: %s", inst.symbol, e)
-                    skipped += 1
-                    break
+            try:
+                candles = await _one(inst)
+                total += len(candles)
+            except Exception as e:
+                # The pool already retried, backed off, and tried every healthy
+                # account. Rate-limit exhaustion is expected under load and is
+                # summarised below -- count it silently instead of one warning
+                # per symbol (~210 lines during a storm). Real failures warn.
+                if not is_rate_limited(e):
+                    logger.warning("backfill %s failed: %s", inst.symbol, e)
+                skipped += 1
             # on_candles is intentionally outside the API retry block so a
             # processing error (bad sink logic) is logged with its own traceback
             # and doesn't get retried as if it were a rate-limit rejection.
@@ -705,7 +511,6 @@ class AngelOneDataSource:
         Pass None for full option chain (all strikes).
         """
         await self._ensure_option_index()
-        await self._ensure_oi_client()
 
         chain = self._opt_chains.get(index)
         if not chain:
@@ -731,7 +536,6 @@ class AngelOneDataSource:
         fetched: dict[str, dict] = {}
 
         for i in range(0, len(tokens), 50):
-            await self._rest_gate.wait()
             md = await self._market_data(
                 mode="FULL", exchange_tokens={exchange: tokens[i:i + 50]})
             for d in ((md.get("data") or {}).get("fetched") or []):
@@ -794,7 +598,6 @@ class AngelOneDataSource:
         `expiries` is a list of Angel-format expiry strings (e.g. ["25AUG2026", "01SEP2026"]).
         `strikes_around` limits to N strikes either side of ATM per expiry (pass None for full chain).
         """
-        await self._ensure_oi_client()
 
         # Fetch indices to get spot if not provided
         if not spot:
@@ -854,7 +657,6 @@ class AngelOneDataSource:
             # Fetch market data for these tokens
             fetched: dict[str, dict] = {}
             for i in range(0, len(tokens), 50):
-                await self._rest_gate.wait()
                 md = await self._market_data(
                     mode="FULL", exchange_tokens={exchange: tokens[i:i + 50]})
                 for d in ((md.get("data") or {}).get("fetched") or []):
@@ -961,7 +763,6 @@ class AngelOneDataSource:
         Returns symbol -> {call_oi, put_oi, spot}.
         """
         await self._ensure_stock_option_index()
-        await self._ensure_oi_client()
 
         # Collect near-ATM tokens across every stock into one flat list.
         tok_meta: dict[str, dict] = {}   # token -> {symbol, type}
@@ -985,7 +786,6 @@ class AngelOneDataSource:
         }
 
         for i in range(0, len(tokens), 50):
-            await self._rest_gate.wait()
             md = await self._market_data(
                 mode="FULL", exchange_tokens={"NFO": tokens[i:i + 50]})
             for d in ((md.get("data") or {}).get("fetched") or []):
@@ -1012,7 +812,6 @@ class AngelOneDataSource:
         """
         from app.core.indices import INDICES, TOKEN_TO_INDEX, tokens_by_exchange
 
-        await self._ensure_oi_client()
 
         def _parse(md: dict) -> dict[str, dict]:
             out: dict[str, dict] = {}
@@ -1043,7 +842,6 @@ class AngelOneDataSource:
                 }
             return out
 
-        await self._rest_gate.wait()
         md = await self._market_data(
             mode="FULL", exchange_tokens=tokens_by_exchange())
         return _parse(md)
@@ -1056,7 +854,6 @@ class AngelOneDataSource:
         """
         if not self._instruments:
             await self.load_instruments()
-        await self._ensure_oi_client()
 
         futures = self.settings.use_futures_prices
         if futures:
@@ -1071,7 +868,6 @@ class AngelOneDataSource:
         # (tradeVolume). Without it, fallback candles were volume=0, silently
         # corrupting VWAP / volume-ratio / MPI traded-value during any WS outage.
         for i in range(0, len(tokens), 50):
-            await self._rest_gate.wait()
             md = await self._market_data(
                 mode="FULL", exchange_tokens={exchange: tokens[i:i + 50]})
             for d in ((md.get("data") or {}).get("fetched") or []):
@@ -1094,7 +890,6 @@ class AngelOneDataSource:
         """
         if not self._instruments:
             await self.load_instruments()
-        await self._ensure_oi_client()
 
         futures = self.settings.use_futures_prices
         if futures:
@@ -1106,7 +901,6 @@ class AngelOneDataSource:
         result: dict[str, tuple[float, float]] = {}
 
         for i in range(0, len(tokens), 50):
-            await self._rest_gate.wait()
             md = await self._market_data(
                 mode="FULL", exchange_tokens={exchange: tokens[i:i + 50]})
             for d in ((md.get("data") or {}).get("fetched") or []):
@@ -1484,6 +1278,8 @@ class AngelOneDataSource:
                 await asyncio.to_thread(ws.close_connection)
             except Exception:  # pragma: no cover
                 pass
+        # Release every REST session the pool logged in (best-effort).
+        await self._pool.aclose()
 
 
 # --- options chain --------------------------------------------------------
