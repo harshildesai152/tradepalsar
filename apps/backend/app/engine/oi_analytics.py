@@ -48,6 +48,10 @@ class OIAnalytics(BaseModel):
     pcr_oi: float                 # put OI / call OI
     pcr_volume: float
     max_pain: float               # strike where option writers lose least
+    # Directional pressure: bulls = put writing + call covering, bears the
+    # mirror. Unwinding is negative, so both are sums, not differences.
+    total_bulls_oi: float = 0.0
+    total_bears_oi: float = 0.0
     atm_strike: float
     strikes: list[StrikeRow]
 
@@ -147,6 +151,12 @@ def derive_chain_totals(strikes: list[StrikeRow]) -> dict:
         "pcr_oi": pcr(total_put_oi, total_call_oi),
         "pcr_volume": pcr(total_put_volume, total_call_volume),
         "max_pain": max_pain(strikes),
+        # Directional pressure, per the strategy's own definition:
+        #   bulls = puts being written + calls being covered
+        #   bears = calls being written + puts being covered
+        # Unwinding is negative, so these are sums, not differences.
+        "total_bulls_oi": put_buildup + call_unwinding,
+        "total_bears_oi": call_buildup + put_unwinding,
     }
 
 

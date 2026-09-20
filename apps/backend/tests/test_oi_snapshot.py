@@ -223,3 +223,30 @@ async def test_storage_failure_degrades_to_none_not_a_500(monkeypatch):
         "app.db.repository.latest_index_oi_snapshot", boom, raising=False
     )
     assert await resolve_snapshot(_Orch({}), "NIFTY 50") is None
+
+
+# --- single-derivation invariant ------------------------------------------
+
+def test_bulls_and_bears_come_from_the_shared_derivation():
+    """`repository.latest_index_oi_snapshot` used to compute these itself --
+    a third copy of the maths. Now there is one."""
+    rows = [_strike(100, call_chg=150, put_chg=-80), _strike(200, call_chg=-50, put_chg=120)]
+    t = derive_chain_totals(rows)
+    # bulls = put writing + call covering; bears = call writing + put covering
+    assert t["total_bulls_oi"] == t["put_buildup"] + t["call_unwinding"]
+    assert t["total_bears_oi"] == t["call_buildup"] + t["put_unwinding"]
+
+
+def test_pcr_volume_derives_from_strike_volumes():
+    """The stored snapshot used to omit volume columns from its strike rows, so
+    a re-derived pcr_volume silently came back as 0."""
+    rows = [_strike(100, call_vol=200.0, put_vol=300.0)]
+    assert derive_chain_totals(rows)["pcr_volume"] == 1.5
+
+
+def test_stored_payload_carries_what_derivation_needs():
+    """Guards the contract between the repository and the snapshot service: the
+    stored rows must include ltp and volume, or aggregates silently zero out."""
+    required = {"strike", "call_oi", "put_oi", "call_oi_change", "put_oi_change",
+                "call_ltp", "put_ltp", "call_volume", "put_volume"}
+    assert required <= set(STORED_PAYLOAD["strikes"][0])

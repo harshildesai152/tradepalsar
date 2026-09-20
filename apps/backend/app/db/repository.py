@@ -561,57 +561,27 @@ async def latest_index_oi_snapshot(index_name: str, expiry: str | None = None) -
             .scalars()
             .all()
         )
-    call_buildup = sum(r.call_oi_change for r in strikes if r.call_oi_change > 0)
-    call_unwinding = sum(r.call_oi_change for r in strikes if r.call_oi_change < 0)
-    call_buildup = sum(r.call_oi_change for r in strikes if r.call_oi_change > 0)
-    call_unwinding = sum(r.call_oi_change for r in strikes if r.call_oi_change < 0)
-    put_buildup = sum(r.put_oi_change for r in strikes if r.put_oi_change > 0)
-    put_unwinding = sum(r.put_oi_change for r in strikes if r.put_oi_change < 0)
-
-    prev_call = max(0.0, summ.total_call_oi - summ.total_call_oi_change)
-    prev_put = max(0.0, summ.total_put_oi - summ.total_put_oi_change)
-
-    call_buildup_pct = round((call_buildup / prev_call) * 100, 2) if prev_call > 0 else 0.0
-    call_unwinding_pct = round((call_unwinding / prev_call) * 100, 2) if prev_call > 0 else 0.0
-    call_change_pct = round((summ.total_call_oi_change / prev_call) * 100, 2) if prev_call > 0 else 0.0
-
-    put_buildup_pct = round((put_buildup / prev_put) * 100, 2) if prev_put > 0 else 0.0
-    put_unwinding_pct = round((put_unwinding / prev_put) * 100, 2) if prev_put > 0 else 0.0
-    put_change_pct = round((summ.total_put_oi_change / prev_put) * 100, 2) if prev_put > 0 else 0.0
-
-    # User's exact TOTAL formulas (added per explicit instruction):
-    # Bulls = Put Build Up + Call Unwinding; Bears = Call Build Up + Put Unwinding
-    # Note: build/unwind computed from strike-level changes (DB limitation: no per-strike prev_oi)
-    total_bulls_oi = put_buildup + call_unwinding
-    total_bears_oi = call_buildup + put_unwinding
-
+    # Aggregates are NOT recomputed here. `derive_chain_totals` in
+    # app/engine/oi_analytics.py is the single implementation, applied by
+    # app/services/oi_snapshot.py on every read. This function returns the
+    # STORED row plus its strikes; three copies of the same maths (live,
+    # stored, and this one) was how they drifted apart in the first place.
     return {
         # The bucket this snapshot came from, so callers can report staleness.
         "bucket": summ.bucket,
         "expiry": summ.expiry,
         "spot": summ.spot,
         "atm_strike": summ.atm_strike,
+        # The 10 stored aggregates. Everything else (buildup, unwinding, prev
+        # totals, the pct family, bulls/bears) is derived from `strikes` by the
+        # caller -- see the note above.
         "total_call_oi": summ.total_call_oi,
         "total_put_oi": summ.total_put_oi,
         "total_call_oi_change": summ.total_call_oi_change,
         "total_put_oi_change": summ.total_put_oi_change,
-        "prev_total_call_oi": prev_call,
-        "prev_total_put_oi": prev_put,
-        "call_buildup": call_buildup,
-        "call_unwinding": call_unwinding,
-        "put_buildup": put_buildup,
-        "put_unwinding": put_unwinding,
-        "call_buildup_pct": call_buildup_pct,
-        "call_unwinding_pct": call_unwinding_pct,
-        "call_change_pct": call_change_pct,
-        "put_buildup_pct": put_buildup_pct,
-        "put_unwinding_pct": put_unwinding_pct,
-        "put_change_pct": put_change_pct,
         "pcr_oi": summ.pcr_oi,
         "pcr_volume": summ.pcr_volume,
         "max_pain": summ.max_pain,
-        "total_bulls_oi": total_bulls_oi,
-        "total_bears_oi": total_bears_oi,
         "strikes": [
             {
                 "strike": r.strike,
@@ -619,6 +589,12 @@ async def latest_index_oi_snapshot(index_name: str, expiry: str | None = None) -
                 "put_oi": r.put_oi,
                 "call_oi_change": r.call_oi_change,
                 "put_oi_change": r.put_oi_change,
+                # LTP and volume are stored too; omitting them made the
+                # re-derived pcr_volume come out as 0.
+                "call_ltp": r.call_ltp,
+                "put_ltp": r.put_ltp,
+                "call_volume": r.call_volume,
+                "put_volume": r.put_volume,
             }
             for r in strikes
         ],
