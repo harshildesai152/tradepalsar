@@ -192,6 +192,84 @@ async def set_oi_history(key: str, value: dict, ttl: int) -> None:
     await _run(client.set(key, json.dumps(value), ex=ttl))
 
 
+# --- per-bucket cache -------------------------------------------------------
+# Whole-payload caching (get/set_oi_history above) keys on the ENTIRE request,
+# including the current bucket. So a request at 11:37 has a different key from
+# one at 11:34 and misses completely -- re-reading the whole day from Postgres
+# even though only one new 5-min bucket appeared.
+#
+# Bucket-level entries fix that. One key per (index, date, expiry, bucket), so a
+# later request reuses every bucket it already has and pays only for the new
+# ones. Buckets are immutable once the market moves past them, which is what
+# makes this safe to cache for a long TTL.
+
+
+def bucket_key(index: str, trade_date: str, expiry: str, bucket_iso: str, *, strikes: bool) -> str:
+    """Key for one cached bucket. Strike rows are a separate keyspace so a
+    summary-only request never pays to transfer them."""
+    kind = "s" if strikes else "m"
+    return f"oi_bucket:{kind}:{index}:{trade_date}:{expiry}:{bucket_iso}"
+
+
+async def get_buckets(keys: list[str]) -> dict[str, dict]:
+    """Fetch many buckets in ONE round-trip. Missing keys are simply absent.
+
+    MGET rather than a loop of GETs: with ~76 buckets a day, per-key round-trips
+    would cost more than the Postgres query this is meant to avoid.
+    """
+    if not keys:
+        return {}
+    client = _get_client()
+    if client is None:
+        return {}
+    raw = await _run(client.mget(keys))
+    if not raw:
+        return {}
+    out: dict[str, dict] = {}
+    for key, value in zip(keys, raw):
+        if value is None:
+            continue
+        try:
+            out[key] = json.loads(value)
+        except Exception:
+            _warn_once("Redis returned an unparseable bucket; treating as miss")
+    return out
+
+
+async def set_buckets(entries: dict[str, dict], ttl: int) -> None:
+    """Store many buckets in ONE pipelined round-trip."""
+    if not entries:
+        return
+    client = _get_client()
+    if client is None:
+        return
+
+    async def _do() -> None:
+        pipe = client.pipeline(transaction=False)
+        for key, value in entries.items():
+            pipe.set(key, json.dumps(value), ex=ttl)
+        await pipe.execute()
+
+    await _run(_do())
+
+
+async def invalidate_buckets(index: str, trade_date: str) -> int:
+    """Drop every cached bucket for one index/day (used after a backfill)."""
+    client = _get_client()
+    if client is None:
+        return 0
+
+    async def _do() -> int:
+        deleted = 0
+        for kind in ("m", "s"):
+            async for k in client.scan_iter(match=f"oi_bucket:{kind}:{index}:{trade_date}:*"):
+                await client.delete(k)
+                deleted += 1
+        return deleted
+
+    return await _run(_do()) or 0
+
+
 async def invalidate_oi_history(index: str, expiry: str) -> int:
     """Delete cached history entries for `index` that reference `expiry`.
 

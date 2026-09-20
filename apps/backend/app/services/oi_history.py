@@ -253,6 +253,97 @@ def enqueue_missing_expiries(app, result: dict, req: HistoryRequest) -> dict:
     return result
 
 
+async def _load_via_bucket_cache(app, orch, req: HistoryRequest, now_ist: datetime):
+    """Redis-per-bucket read, or None when this path does not apply.
+
+        Redis (hits)  ->  Postgres (misses only)  ->  Angel (current bucket only)
+
+    Returns None -- so the caller falls back to the plain query -- when there is
+    no expiry filter, because the bucket keys are (index, date, expiry, bucket)
+    and an unenumerable expiry set cannot be looked up.
+    """
+    from app.db.repository import load_index_oi_history
+    from app.services import oi_bucket_cache as bc
+
+    if not req.expiries:
+        return None
+
+    trade_date = req.trade_date or now_ist.date()
+    wanted = bc.expected_buckets(
+        trade_date, req.from_time, req.to_time, req.interval, now_ist
+    )
+    if not wanted:
+        return None
+
+    try:
+        hits, misses = await bc.read_cached_buckets(
+            req.index, trade_date, req.expiries, wanted,
+            include_strikes=req.include_strikes,
+        )
+    except Exception:
+        logger.exception("oi history: bucket cache read failed")
+        return None
+
+    grouped = dict(hits)
+    fetched: dict = {}
+
+    if misses:
+        # One query spanning the missing range. Buckets inside it that Redis
+        # already served are simply overwritten with identical data -- cheaper
+        # than issuing a query per gap.
+        gap = await load_index_oi_history(
+            req.index,
+            trade_date,
+            misses[0].time(),
+            misses[-1].time(),
+            include_strikes=req.include_strikes,
+            expiries=req.expiries,
+            interval=req.interval,
+        )
+        fetched = bc.group_rows_by_bucket(gap.get("summary", []), gap.get("strikes", []))
+        grouped.update(fetched)
+
+        # Still missing the newest bucket? The collector has not written it yet.
+        # Fill it from the live chain the collector already holds -- never by
+        # issuing an Angel request from inside a user's HTTP call.
+        current_iso = floor_to_bucket(now_ist, req.interval).isoformat()
+        if trade_date == now_ist.date() and not any(
+            b == current_iso for _, b in grouped
+        ):
+            live = await bc.fill_current_bucket_from_angel(
+                app, orch, req.index, req.expiries, now_ist, req.interval
+            )
+            grouped.update(live)
+            fetched.update(live)
+
+    if not grouped:
+        return None
+
+    if fetched:
+        try:
+            await bc.write_cached_buckets(
+                req.index, trade_date, fetched,
+                include_strikes=req.include_strikes,
+                now_ist=now_ist, interval=req.interval,
+            )
+        except Exception:
+            logger.exception("oi history: bucket cache write failed")
+
+    summary, strikes = bc.flatten_buckets(grouped)
+    return {
+        "index": req.index,
+        "trade_date": trade_date.isoformat(),
+        "from": req.from_time.strftime("%H:%M") if req.from_time else None,
+        "to": req.to_time.strftime("%H:%M") if req.to_time else None,
+        "expiry": req.expiries[0] if req.expiries else None,
+        "expiries": req.expiries,
+        "count": len(summary),
+        "summary": summary,
+        "strikes": strikes,
+        "bucket_cache": {"hits": len(hits), "fetched": len(fetched)},
+    }
+
+
 async def load_history(app, orch, req: HistoryRequest) -> dict:
     """The full read: cache, storage, gap fill, backfill enqueue, cache write."""
     from app.core.config import get_settings
@@ -277,15 +368,20 @@ async def load_history(app, orch, req: HistoryRequest) -> dict:
 
     if result is None:
         req.expiries = filter_to_valid_expiries(app, req.index, req.expiries)
-        result = await load_index_oi_history(
-            req.index,
-            req.trade_date,
-            req.from_time,
-            req.to_time,
-            include_strikes=req.include_strikes,
-            expiries=req.expiries,
-            interval=req.interval,
-        )
+        # Per-bucket path: reuse every bucket Redis already holds and read only
+        # the gap from Postgres. Needs an explicit expiry list, since without
+        # one the cache keys cannot be enumerated.
+        result = await _load_via_bucket_cache(app, orch, req, now_ist)
+        if result is None:
+            result = await load_index_oi_history(
+                req.index,
+                req.trade_date,
+                req.from_time,
+                req.to_time,
+                include_strikes=req.include_strikes,
+                expiries=req.expiries,
+                interval=req.interval,
+            )
         result["cached"] = False
 
     if is_today and now_ist.time() >= MARKET_OPEN:

@@ -102,11 +102,17 @@ class Settings(BaseSettings):
     # the Redis cache entirely (the history endpoint then computes every time,
     # and nothing is cached across users). Backed by redis.asyncio.
     redis_url: str = ""
-    # How long a computed /api/oi-analytics/{index}/history response is served
-    # from Redis. Data only changes on a 3-min bucket rollover, so this stays a
-    # little under 180s (default 150s) — short enough to stay fresh, long enough
-    # that repeat reads (the 100k-user case) never hit the DB or Angel One.
-    oi_history_cache_ttl: int = 150
+    # Whole-response cache TTL, kept as a coarse fallback. Data changes on the
+    # 5-min bucket rollover, so this sits just under 300s. The per-bucket cache
+    # below is the primary path -- it lets a request reuse buckets it already
+    # has instead of missing entirely when one new bucket appears.
+    oi_history_cache_ttl: int = 290
+    # A COMPLETED bucket never changes -- the market has moved past it -- so it
+    # can be cached for the rest of the session instead of re-read from
+    # Postgres on every poll. The in-progress bucket is cached only briefly
+    # (oi_bucket_live_ttl) because it is still being written.
+    oi_bucket_ttl: int = 21600          # 6h: covers a full trading session
+    oi_bucket_live_ttl: int = 30        # the still-open bucket
     # Background collector: persist ALL tradable expiries (not just the nearest
     # ~6) so a history request for any offered expiry is served from the DB
     # instead of triggering the slow synchronous Angel live-fetch fallback.
