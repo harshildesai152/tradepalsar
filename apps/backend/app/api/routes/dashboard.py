@@ -24,6 +24,11 @@ from app.api.payloads import (
     build_stocks_payload,
     sector_id,
 )
+from app.core.timeframes import (
+    OI_ALLOWED_INTERVALS,
+    OI_BUCKET_MINUTES,
+    floor_to_bucket,
+)
 from app.data.angel_one import OPT_UNDERLYING
 from app.db.models import BreakoutEvent, CZEventRow, IndexOISummary5m, SectorScopeSnapshot
 from app.db.session import get_sessionmaker
@@ -336,13 +341,19 @@ async def oi_analytics_history(
     strikes: bool = False,
     expiry: str | None = None,
     expiries: str | None = None,  # comma-separated list for multi-expiry
+    interval: int = OI_BUCKET_MINUTES,
 ):
-    """Stored intraday option-chain OI history for an index, at 3-min resolution.
+    """Stored intraday option-chain OI history for an index.
+
+    Data is STORED at `OI_BUCKET_MINUTES` (5-min) resolution and folded up to
+    `interval` on read. 5 is the storage atom because it divides evenly into
+    every coarser view the UI offers (15/30/60); the old 3-min buckets could not
+    produce a 5- or 15-minute chart at all.
 
     Unlike the live `/oi-analytics/{index}` (latest snapshot only), this serves
-    the persisted 3-minute time series so the frontend can plot OI / PCR / Max
-    Pain over time and zoom to any window the user selects:
-      * `summary` -- one point per 3-min bucket (PCR, Max Pain, totals, spot)
+    the persisted time series so the frontend can plot OI / PCR / Max Pain over
+    time and zoom to any window the user selects:
+      * `summary` -- one point per bucket (PCR, Max Pain, totals, spot)
       * `strikes` -- one row per (3-min bucket, strike): Call/Put OI, LTP, volume
 
     `index` is case-insensitive with '-' for spaces (e.g. `nifty-50`, `bank-nifty`,
@@ -366,6 +377,16 @@ async def oi_analytics_history(
     from app.db.repository import load_index_oi_history
 
     key = index.upper().replace("-", " ")
+
+    # Reject intervals we cannot fold cleanly. Anything not a multiple of the
+    # storage bucket would produce ragged windows (e.g. a 7-min ask straddling
+    # 5-min rows), so fail loudly instead of returning subtly wrong buckets.
+    if interval not in OI_ALLOWED_INTERVALS:
+        raise HTTPException(
+            400,
+            f"Invalid interval '{interval}'. Allowed: "
+            f"{', '.join(str(i) for i in OI_ALLOWED_INTERVALS)}.",
+        )
 
     trade_date = None
     if date:
@@ -404,7 +425,7 @@ async def oi_analytics_history(
     # compute (see app.db.cache).
     now_ist = datetime.now(_IST)
     is_today = trade_date is None or trade_date == now_ist.date()
-    cur_bucket_dt = now_ist.replace(minute=(now_ist.minute // 3) * 3, second=0, microsecond=0)
+    cur_bucket_dt = floor_to_bucket(now_ist, interval)
     cur_bucket_str = cur_bucket_dt.strftime("%H:%M")
 
     # Redis cache: the history payload is index-scoped (not user-scoped), so one
@@ -418,7 +439,7 @@ async def oi_analytics_history(
         f"oi_history:{key}:{trade_date or ''}:{_b_key}:"
         f"{from_time.strftime('%H:%M') if from_time else ''}:"
         f"{to_time.strftime('%H:%M') if to_time else ''}:"
-        f"strikes={1 if strikes else 0}:{_exp_key}"
+        f"strikes={1 if strikes else 0}:{_exp_key}:i{interval}"
     )
 
     cached = await get_oi_history(cache_key)
@@ -449,7 +470,10 @@ async def oi_analytics_history(
                     )
                 expiry_list = kept
 
-        res = await load_index_oi_history(key, trade_date, from_time, to_time, include_strikes=strikes, expiries=expiry_list)
+        res = await load_index_oi_history(
+            key, trade_date, from_time, to_time,
+            include_strikes=strikes, expiries=expiry_list, interval=interval,
+        )
 
     # Live bucket synthesis for today's active trading session:
     # Any 3-min bucket between min_time and max_time that hasn't been written to DB yet
@@ -473,7 +497,7 @@ async def oi_analytics_history(
         while cur_dt <= end_dt:
             if cur_dt.isoformat() not in existing_buckets:
                 missing_dts.append(cur_dt)
-            cur_dt += timedelta(minutes=3)
+            cur_dt += timedelta(minutes=interval)
 
         if missing_dts:
             res["synthesized"] = True

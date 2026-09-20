@@ -19,7 +19,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.timeframes import IST
+from app.core.timeframes import IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY
+from app.engine.oi_aggregate import fold_strikes, fold_summary
 from app.db import models
 from app.db.session import get_engine, get_sessionmaker
 from app.models.domain import Candle
@@ -430,20 +431,21 @@ async def count_index_oi_buckets(
 
     index_count = len(per_index)
     expiry_count = sum(len(p["expiries"]) for p in per_index.values())
-    expected = index_count * 6 * 126 if index_count else 0  # rough; spec uses totals
+    expected = index_count * 6 * OI_BUCKETS_PER_DAY if index_count else 0  # rough; spec uses totals
 
     return {
         "trade_date": td.isoformat(),
         "as_of": datetime.now(IST).isoformat(),
-        "bucket_step_minutes": 3,
-        "expected_buckets_per_day": 126,
+        "bucket_step_minutes": OI_BUCKET_MINUTES,
+        "expected_buckets_per_day": OI_BUCKETS_PER_DAY,
         "market_open": "09:15",
         "market_close": "15:30",
         "totals": {
             "index_count": index_count,
             "expiry_count": expiry_count,
             "stored_buckets": stored_buckets,
-            "expected_buckets": 3780,
+            # Derived, not hardcoded: indices x expiries x buckets/day.
+            "expected_buckets": expected,
         },
         "per_index": list(per_index.values()),
     }
@@ -454,14 +456,14 @@ async def count_index_oi_buckets_grid(
     index_name: str | None = None,
     expiry: str | None = None,
 ) -> list[dict]:
-    """Grid response: all 126 3-min slots 09:15-15:30 per expiry, count=DB or 0."""
+    """Grid response: every 5-min slot 09:15-15:30 per expiry, count=DB or 0."""
     from datetime import datetime as _dt, timedelta
     result = await count_index_oi_buckets(trade_date=trade_date, index_name=index_name, expiry=expiry)
-    # Build 126 slot grid from market open/close
+    # Build the full slot grid from market open/close
     base = _dt.strptime("09:15", "%H:%M")
     slots = []
-    for i in range(126):
-        t = base + timedelta(minutes=3 * i)
+    for i in range(OI_BUCKETS_PER_DAY):
+        t = base + timedelta(minutes=OI_BUCKET_MINUTES * i)
         slots.append(t.strftime("%H:%M"))
     # For each expiry with data, emit grid rows (count from DB; missing = 0)
     # We query DB counts by (expiry, hour:minute) directly for accuracy.
@@ -632,6 +634,7 @@ async def load_index_oi_history(
     include_strikes: bool = True,
     expiry: str | None = None,
     expiries: list[str] | None = None,
+    interval: int = OI_BUCKET_MINUTES,
 ) -> dict:
     """Load stored intraday option-chain OI for one index, at 5-minute resolution.
 
@@ -787,6 +790,13 @@ async def load_index_oi_history(
     if res_expiries is None and stored_expiries:
         res_expiries = sorted(stored_expiries, key=_expiry_sort_key)
 
+    # Stored rows are OI_BUCKET_MINUTES wide; fold them up when a coarser
+    # interval was asked for. Each field has one correct rule (levels take the
+    # last value, deltas and volumes sum, ratios are recomputed) -- see
+    # app/engine/oi_aggregate.py.
+    summary_rows = fold_summary([_sum(r) for r in summary], interval)
+    strike_rows = fold_strikes([_strk(r) for r in strikes], interval)
+
     return {
         "index": index_name,
         "trade_date": td.isoformat(),
@@ -794,9 +804,10 @@ async def load_index_oi_history(
         "to": to_time.strftime("%H:%M") if to_time else None,
         "expiry": res_expiries[0] if res_expiries else None,  # for backward compat
         "expiries": res_expiries,
-        "count": len(summary),
-        "summary": [_sum(r) for r in summary],
-        "strikes": [_strk(r) for r in strikes],
+        "count": len(summary_rows),
+        "interval": interval,
+        "summary": summary_rows,
+        "strikes": strike_rows,
     }
 
 
