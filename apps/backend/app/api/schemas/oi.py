@@ -74,6 +74,12 @@ class OIChainTotals(BaseModel):
     pcr_volume: float = 0.0
     max_pain: float = 0.0
 
+    # Directional pressure. Unwinding is negative, so these are sums:
+    #   bulls = puts written + calls covered
+    #   bears = calls written + puts covered
+    total_bulls_oi: float = 0.0
+    total_bears_oi: float = 0.0
+
 
 class OISnapshotResponse(OIChainTotals):
     """The option chain for one index at a single moment.
