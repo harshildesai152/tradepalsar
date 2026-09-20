@@ -1,0 +1,134 @@
+"""Index option-chain OI: snapshot, history, expiries, coverage.
+
+Routes orchestrate only. Parsing/validation lives in `app/api/params.py`,
+business logic in `app/services/oi_*.py`, wire shapes in
+`app/api/schemas/oi.py`.
+
+Two endpoints that look similar and are not:
+
+  GET /api/oi/index/{index}          ONE moment, fully derived. Includes the
+                                     buildup/unwinding block, which is NOT
+                                     stored and is recomputed on every read.
+  GET /api/oi/index/{index}/history  The stored time series, foldable to
+                                     5/15/30/60-minute buckets.
+"""
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+
+from app.api.params import OIHistoryQuery, oi_history_query, parse_iso_date
+from app.api.schemas.oi import OIHistoryResponse, OISnapshotResponse
+from app.data.angel_one import OPT_UNDERLYING
+from app.services import oi_expiries, oi_history, oi_snapshot
+
+router = APIRouter(prefix="/api/oi/index", tags=["OI · Index"])
+
+
+def _orchestrator(request: Request):
+    return request.app.state.orchestrator
+
+
+def _normalise_index(index: str) -> str:
+    """URL slug -> the engine's index key: 'nifty-50' -> 'NIFTY 50'."""
+    return index.upper().replace("-", " ")
+
+
+@router.get("", summary="Indices with OI analytics available")
+async def list_indices(request: Request) -> dict:
+    orch = _orchestrator(request)
+    return {
+        "available": list(orch.state.oi_analytics.keys()),
+        "updated_at": orch.state.oi_updated_at,
+    }
+
+
+@router.get("/expiries", summary="Tradable expiries per index")
+async def list_expiries(request: Request) -> dict:
+    """Every tradable expiry for the next two months, per index.
+
+    Sourced from Angel's instrument master, so these are REAL contracts rather
+    than calculated weekly guesses.
+    """
+    expiries = await oi_expiries.list_tradable_expiries(request.app.state.data_source)
+    return {
+        "expiries": expiries,
+        "updated_at": _orchestrator(request).state.oi_updated_at,
+    }
+
+
+@router.get("/coverage", summary="Stored bucket coverage for a trading day")
+async def bucket_coverage(
+    date: str | None = Query(None, description="Trading day as YYYY-MM-DD."),
+    index: str | None = Query(None, description="Restrict to one index."),
+    expiry: str | None = Query(None, description="Restrict to one expiry."),
+    grid: bool = Query(False, description="Return the per-slot grid instead of totals."),
+) -> dict:
+    """How many buckets are stored per (index, expiry).
+
+    Diagnostic: shows collector gaps. Never cached — a stale coverage number is
+    worse than no number.
+    """
+    from app.db.repository import count_index_oi_buckets, count_index_oi_buckets_grid
+
+    trade_date = parse_iso_date(date)
+    if grid:
+        return await count_index_oi_buckets_grid(
+            trade_date=trade_date, index_name=index, expiry=expiry
+        )
+    return await count_index_oi_buckets(
+        trade_date=trade_date, index_name=index, expiry=expiry
+    )
+
+
+@router.get(
+    "/{index}",
+    response_model=OISnapshotResponse,
+    response_model_exclude_none=True,
+    summary="Current option chain for one index",
+)
+async def index_snapshot(index: str, request: Request) -> dict:
+    """The chain as of now, with every aggregate derived from the strikes.
+
+    Falls back to the newest stored bucket when nothing is live (restart,
+    pre-open, market closed) instead of 404-ing, and reports which it used via
+    `source`. Never fetches from Angel -- the collector owns that budget.
+    """
+    key = _normalise_index(index)
+    snapshot = await oi_snapshot.resolve_snapshot(_orchestrator(request), key)
+    if snapshot is None:
+        raise HTTPException(
+            404,
+            f"No OI analytics for '{index}'. This index has no tradable options, "
+            f"or its chain has not loaded yet. Supported: {sorted(OPT_UNDERLYING)}",
+        )
+    return oi_snapshot.to_response(snapshot)
+
+
+@router.get(
+    "/{index}/history",
+    response_model=OIHistoryResponse,
+    response_model_by_alias=True,
+    summary="Stored OI time series for one index",
+)
+async def index_history(
+    index: str,
+    request: Request,
+    query: OIHistoryQuery = Depends(oi_history_query),
+) -> dict:
+    """The persisted series, folded to `interval` minutes on read.
+
+    Stored at 5-minute buckets; 15/30/60 are derived. Windows anchor to the
+    09:15 open so they line up with the CZ/SP hour candles.
+    """
+    request_spec = oi_history.HistoryRequest(
+        index=_normalise_index(index),
+        trade_date=query.trade_date,
+        from_time=query.from_time,
+        to_time=query.to_time,
+        include_strikes=query.include_strikes,
+        expiries=query.expiries,
+        interval=query.interval,
+    )
+    return await oi_history.load_history(
+        request.app, _orchestrator(request), request_spec
+    )

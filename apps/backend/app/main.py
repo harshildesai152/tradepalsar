@@ -21,6 +21,8 @@ from app.api.routes.auth import get_current_user
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.dashboard import router as dashboard_router
+from app.api.routes.oi import legacy_router as oi_legacy_router
+from app.api.routes.oi import router as oi_router
 from app.api.routes.dmpe import router as dmpe_router
 from app.api.routes.journal import router as journal_router
 from app.api.routes.mpi import router as mpi_router
@@ -1124,6 +1126,12 @@ app.include_router(auth_router, prefix="/api")
 # dependency at include time gates every route in the router at once (no
 # per-endpoint edits, and a new route can't accidentally ship unprotected).
 app.include_router(dashboard_router, prefix="/api", dependencies=[Depends(get_current_user)])
+# OI lives in its own package (app/api/routes/oi/). Paths are absolute inside
+# those modules, so no prefix here. `oi_legacy_router` re-serves the previous
+# /api/oi-analytics and /api/stock-oi URLs, marked deprecated, so the frontend
+# keeps working until it migrates.
+app.include_router(oi_router, dependencies=[Depends(get_current_user)])
+app.include_router(oi_legacy_router, dependencies=[Depends(get_current_user)])
 app.include_router(mpi_router, prefix="/api", dependencies=[Depends(get_current_user)])
 app.include_router(dmpe_router, dependencies=[Depends(get_current_user)])
 app.include_router(journal_router, prefix="/api")
