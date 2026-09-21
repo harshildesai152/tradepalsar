@@ -142,7 +142,7 @@ export function StockOiDashboard() {
   }, [live.connected, live.oi]);
 
   useEffect(() => {
-    apiGet("/api/oi")
+    apiGet("/api/oi/buildup")
       .then((res) => {
         const arr = Array.isArray(res) ? res : res?.stocks || [];
         const syms = arr.map((r) => r?.symbol).filter(Boolean);
@@ -158,9 +158,9 @@ export function StockOiDashboard() {
     setLoading(true); setError(""); setSymbol(s); setQuery(s);
     try {
       const [t, m, f] = await Promise.all([
-        apiGet(`/api/stock-oi/${encodeURIComponent(s)}`),
-        apiGet(`/api/stock-oi/${encodeURIComponent(s)}/minute`).catch(() => null),
-        apiGet(`/api/stock-oi/${encodeURIComponent(s)}/futures-history`).catch(() => null),
+        apiGet(`/api/oi/stock/${encodeURIComponent(s)}`),
+        apiGet(`/api/oi/stock/${encodeURIComponent(s)}/minute`).catch(() => null),
+        apiGet(`/api/oi/stock/${encodeURIComponent(s)}/futures-history`).catch(() => null),
       ]);
       setTimed(t); setMinute(m); setFutures(f);
     } catch {
