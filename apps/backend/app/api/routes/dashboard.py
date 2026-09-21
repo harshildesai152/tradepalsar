@@ -36,6 +36,10 @@ from app.db.session import get_sessionmaker
 from app.models.domain import StockCategory
 
 _IST = ZoneInfo("Asia/Kolkata")
+_TIMESTEPS = (
+    "09:15", "09:45", "10:15", "10:45", "11:15", "11:45",
+    "12:15", "12:45", "13:15", "13:45", "14:15", "14:45", "15:15",
+)
 
 
 # Auth-gated data router: mounted with a get_current_user dependency in main.py,
