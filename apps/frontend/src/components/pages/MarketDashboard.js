@@ -216,7 +216,7 @@ export function MarketDashboard() {
     supported.forEach((idxName) => {
       const slug = INDEX_SLUG[idxName];
       if (!slug) return;
-      apiGet(`/api/oi-analytics/${slug}`)
+      apiGet(`/api/oi/index/${slug}`)
         .then((data) => {
           if (data?.spot && data.spot > 0) {
             setIndicesData((prev) => ({
@@ -261,7 +261,7 @@ export function MarketDashboard() {
     setBucketGridLoading(true);
     setBucketGridError(null);
     const slug = INDEX_SLUG[index] || index;
-    apiGet(`/api/oi-analytics/buckets/count`, { index: slug, format: "grid" })
+    apiGet(`/api/oi/index/coverage`, { index: slug, grid: true })
       .then((data) => {
         setBucketGrid(Array.isArray(data) ? data : []);
         setBucketGridLoading(false);
@@ -306,7 +306,7 @@ export function MarketDashboard() {
 
     const fetchOi = () => {
       setOiLoading(true);
-      apiGet(`/api/oi-analytics/${slug}`)
+      apiGet(`/api/oi/index/${slug}`)
         .then((data) => {
           setOiData(data);
           // The snapshot's expiry is the ONLY expiry the engine tracks.
@@ -361,15 +361,17 @@ export function MarketDashboard() {
     const slug = INDEX_SLUG[index];
     const qs = new URLSearchParams({ strikes: "true" });
 
-    // Add selected expiries to the query only when a subset is selected.
-    if (selectedExpiries.length > 0) {
-      const indexMap = expiriesByIndex[index] || {};
-      const matchingExpiries = selectedExpiries.filter(id => id in indexMap);
-      const totalIndexExpiries = Object.keys(indexMap).length;
-      if (totalIndexExpiries > 0 && matchingExpiries.length < totalIndexExpiries) {
-        const expiriesParam = matchingExpiries.map(id => indexMap[id]).join(",");
-        if (expiriesParam) qs.set("expiries", expiriesParam);
-      }
+    // Always pass expiries parameter so backend hits the Redis fast path (<1 ms)
+    const indexMap = expiriesByIndex[index] || {};
+    const matchingExpiries = selectedExpiries
+      .filter((id) => id in indexMap)
+      .map((id) => indexMap[id]);
+    const expiriesParam =
+      matchingExpiries.length > 0
+        ? matchingExpiries.join(",")
+        : activeExpiry || (Object.values(indexMap)[0] ?? "");
+    if (expiriesParam) {
+      qs.set("expiries", expiriesParam);
     }
 
     // Scope the request to the selected preset's window: send the preset's
@@ -388,7 +390,7 @@ export function MarketDashboard() {
     }
 
     const reqId = ++windowReqId.current;
-    return apiGet(`/api/oi-analytics/${slug}/history?${qs.toString()}`, { signal })
+    return apiGet(`/api/oi/index/${slug}/history?${qs.toString()}`, { signal })
       .then((history) => {
         if (reqId !== windowReqId.current) return;
         setNormHistory(normalizeHistory(history));
@@ -453,7 +455,7 @@ export function MarketDashboard() {
     if (OI_SUPPORTED.has(selectedIndex)) {
       const slug = INDEX_SLUG[selectedIndex];
       setOiLoading(true);
-      apiGet(`/api/oi-analytics/${slug}`)
+      apiGet(`/api/oi/index/${slug}`)
         .then((data) => {
           setOiData(data);
           if (data?.expiry) setActiveExpiry(data.expiry);

@@ -1,0 +1,549 @@
+"use client";
+
+import { useEffect } from "react";
+
+/* CSS is loaded externally from style.css — no inline styles or design changes here */
+
+const css = `/* CSS moved to separate file: style.css */`;
+
+export default function OIBuildupIntraday() {
+  useEffect(() => {
+
+    /* ---------- helpers ---------- */
+    const $=s=>document.querySelector(s);
+    const pad=n=>String(n).padStart(2,'0');
+    const timeOf=b=>{const m=9*60+15+3*b;return pad(Math.floor(m/60))+':'+pad(m%60)};
+    const num=(v,d=0)=>Number(v).toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d});
+    function fmt(v,signed){
+      const a=Math.abs(v);let s;
+      if(a>=1e7)s=(a/1e7).toFixed(2)+'Cr';else if(a>=1e5)s=(a/1e5).toFixed(2)+'L';else if(a>=1e3)s=(a/1e3).toFixed(1)+'K';else s=String(Math.round(a));
+      return (v<0?'−':(signed&&v>0?'+':''))+s;
+    }
+    const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+    const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+    /* ---------- data (synthetic; replace build() with your API snapshot) ----------
+       A snapshot needs: K[] strikes, spot[b], dC[b][i], dP[b][i] (ΔOI per 3-min bucket),
+       oiC[b][i], oiP[b][i] (OI level). Everything else is derived below. */
+    const INDICES={
+      'NIFTY 50':{spot:23428.3,step:50,oi:1,seed:11},
+      'BANK NIFTY':{spot:52340.6,step:100,oi:.55,seed:23},
+      'SENSEX':{spot:76412.4,step:100,oi:.7,seed:37},
+      'FIN NIFTY':{spot:24610.2,step:50,oi:.35,seed:41},
+      'MIDCPNIFTY':{spot:12480.9,step:25,oi:.3,seed:53}
+    };
+    const EXPIRIES=['22 SEP 2026','29 SEP 2026','06 OCT 2026'];
+    function mulberry(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+
+    function build(cfg,seed){
+      const rnd=mulberry(seed),randn=()=>{let u=0,v=0;while(!u)u=rnd();while(!v)v=rnd();return Math.sqrt(-2*Math.log(u))*Math.cos(6.2831853*v)};
+      const S0=cfg.spot,st=cfg.step,NB=69,HALF=22;
+      const atm0=Math.round(S0/st)*st;
+      const K=[];for(let i=-HALF;i<=HALF;i++)K.push(atm0+i*st);
+      const n=K.length;
+      const g=(k,c,w)=>Math.exp(-Math.pow((k-c)/w,2));
+      const rp=x=>Math.round(S0*x/st)*st;
+      const cp=rp(1.0244),pp=rp(0.9817),cm=rp(1.0064),pm=rp(0.9983);
+      let c0=K.map(k=>(0.3+0.7*g(k,cp,7*st)+0.35*g(k,cm,3*st))*(k<S0?0.55:1)*(0.85+0.3*rnd()));
+      let p0=K.map(k=>(0.14+0.86*g(k,pp,7*st)+0.4*g(k,pm,3*st))*(k>S0?0.55:1)*(0.85+0.3*rnd()));
+      const cmax=Math.max(...c0.filter((_,i)=>K[i]>=S0)),pmax=Math.max(...p0.filter((_,i)=>K[i]<=S0));
+      c0=c0.map(x=>x/cmax*1.46e7*cfg.oi);p0=p0.map(x=>x/pmax*1.16e7*cfg.oi);
+      const spot=[S0*1.0009];
+      for(let b=1;b<NB;b++)spot.push(spot[b-1]+(S0*0.9999-spot[b-1])*0.04+randn()*S0*0.00028);
+      const sh=S0-spot[NB-1];for(let b=0;b<NB;b++)spot[b]=Math.round((spot[b]+sh)*20)/20;
+      const ph=K.map(()=>rnd()*6.28),base=1.4e5*cfg.oi;
+      const zero=()=>new Array(n).fill(0);
+      const dC=[zero()],dP=[zero()],oiC=[c0.slice()],oiP=[p0.slice()];
+      for(let b=1;b<NB;b++){
+        const sp=spot[b],burst=(b===17||b===18)?3:(b===41?2.2:1);
+        const rc=[],rq=[],lc=[],lp=[];
+        for(let i=0;i<n;i++){
+          const dist=(K[i]-sp)/st,gg=Math.exp(-Math.pow(dist/8,2));
+          const gc=Math.sin(b/9+0.6),gp=Math.sin(b/11+2.4);
+          const mc=(K[i]>=sp?0.2:0.05)+0.9*Math.sin(b/7+ph[i])*(K[i]>=sp?1:0.5)+0.55*gc*(K[i]>=sp?1:0.4);
+          const mp=(K[i]<=sp?0.2:0.05)+0.9*Math.sin(b/8+ph[i]+1.3)*(K[i]<=sp?1:0.5)+0.55*gp*(K[i]<=sp?1:0.4);
+          let c=(mc*base*gg+randn()*base*0.9*gg)*burst,p=(mp*base*gg+randn()*base*0.9*gg)*burst;
+          if(K[i]===cp)c+=0.12*base;if(K[i]===pp)p+=0.1*base;
+          const nc=Math.max(0,oiC[b-1][i]+c),np=Math.max(0,oiP[b-1][i]+p);
+          rc.push(Math.round((nc-oiC[b-1][i])/25)*25);rq.push(Math.round((np-oiP[b-1][i])/25)*25);
+          lc.push(oiC[b-1][i]+rc[i]);lp.push(oiP[b-1][i]+rq[i]);
+        }
+        dC.push(rc);dP.push(rq);oiC.push(lc);oiP.push(lp);
+      }
+      const fut=spot.map((x,b)=>Math.round((x+S0*0.0029+S0*0.00008*Math.sin(b/9+1)+S0*0.00005*Math.sin(b/3.7))*20)/20);
+      const cum=d=>{const o=[d[0].slice()];for(let b=1;b<NB;b++)o.push(o[b-1].map((x,i)=>x+d[b][i]));return o};
+      const cC=cum(dC),cP=cum(dP);
+      const sum=a=>a.reduce((x,y)=>x+y,0);
+      const totC=oiC.map(sum),totP=oiP.map(sum),pcr=totP.map((p,b)=>p/totC[b]);
+      const maxPain=[],callWall=[],putWall=[];
+      for(let b=0;b<NB;b++){
+        let best=0,bv=Infinity;
+        for(let j=0;j<n;j++){let s=0;for(let i=0;i<n;i++){s+=oiC[b][i]*Math.max(K[j]-K[i],0)+oiP[b][i]*Math.max(K[i]-K[j],0)}if(s<bv){bv=s;best=K[j]}}
+        maxPain.push(best);
+        let cw=-1,pw=-1;
+        for(let i=0;i<n;i++){
+          if(K[i]>=spot[b]&&(cw<0||oiC[b][i]>oiC[b][cw]))cw=i;
+          if(K[i]<=spot[b]&&(pw<0||oiP[b][i]>oiP[b][pw]))pw=i;
+        }
+        callWall.push(cw);putWall.push(pw);
+      }
+      const regime=[];
+      for(let b=0;b<NB;b++){
+        if(b<3){regime.push(null);continue}
+        let d=0;for(let j=b-2;j<=b;j++)d+=sum(dC[j])+sum(dP[j]);
+        const ds=spot[b]-spot[b-3];
+        if(Math.abs(ds)<S0*0.00003){regime.push({k:'flat',d,ds});continue}
+        const k=d>=0?(ds>0?'lb':'sb'):(ds>0?'sc':'lu');
+        regime.push({k,d,ds});
+      }
+      return {K,n,NB,step:st,S0,spot,fut,dC,dP,oiC,oiP,cC,cP,totC,totP,pcr,maxPain,callWall,putWall,regime};
+    }
+
+    /* ---------- state ---------- */
+    const S={idx:'NIFTY 50',exp:EXPIRIES[0],t:68,play:null,side:'call',metric:'bucket',bn:5,range:10,legs:[],lab:'build',view:'merged',theme:null};
+    let D=null;
+    function load(){D=build(INDICES[S.idx],INDICES[S.idx].seed+EXPIRIES.indexOf(S.exp)*7);S.t=D.NB-1;S.legs=[{k:D.K[D.callWall[S.t]],c:true,p:false},{k:D.K[D.putWall[S.t]],c:false,p:true}];}
+    const atmIdx=b=>Math.round((D.spot[b]-D.K[0])/D.step);
+    const sumWin=(side,i,a,b)=>{const c=side==='c'?D.cC:D.cP;return c[b][i]-(a>0?c[a-1][i]:0)};
+    const totWin=(side,a,b)=>{let s=0;for(let i=0;i<D.n;i++)s+=sumWin(side,i,a,b);return s};
+    const REG={lb:{n:'Long Buildup',c:'Price ↑ + OI ↑',v:'--r-lb',ic:'<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5"/>'},sb:{n:'Short Buildup',c:'Price ↓ + OI ↑',v:'--r-sb',ic:'<path d="M12 5v14M5.5 12.5 12 19l6.5-6.5"/>'},sc:{n:'Short Covering',c:'Price ↑ + OI ↓',v:'--r-sc',ic:'<path d="M7 17 17 7M9 7h8v8"/>'},lu:{n:'Long Unwinding',c:'Price ↓ + OI ↓',v:'--r-lu',ic:'<path d="M7 7l10 10M17 9v8H9"/>'}};
+
+    /* ---------- tooltip ---------- */
+    const tip=$('#tip');
+    function showTip(html,e){
+      tip.innerHTML=html;tip.style.opacity=1;
+      const w=tip.offsetWidth,h=tip.offsetHeight;
+      let x=e.clientX+14,y=e.clientY+14;
+      if(x+w>innerWidth-8)x=e.clientX-w-14;if(y+h>innerHeight-8)y=e.clientY-h-14;
+      tip.style.left=Math.max(8,x)+'px';tip.style.top=Math.max(8,y)+'px';
+    }
+    const hideTip=()=>{tip.style.opacity=0};
+
+    /* ---------- small svg helpers ---------- */
+    function spark(vals,color,w=120,h=30,area=true){
+      const lo=Math.min(...vals),hi=Math.max(...vals),r=hi-lo||1;
+      const pts=vals.map((v,i)=>[i/(vals.length-1)*w,h-2-(v-lo)/r*(h-4)]);
+      const d=pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join('');
+      return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true">${area?`<path d="${d}L${w} ${h}L0 ${h}Z" fill="${color}" opacity=".12"/>`:''}<path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/><circle cx="${pts[pts.length-1][0]}" cy="${pts[pts.length-1][1]}" r="2.6" fill="${color}"/></svg>`;
+    }
+
+    function lineChart(host,o){
+      const W=host.clientWidth||520,H=o.h||220,m={l:o.ml||46,r:o.r1?56:12,t:10,b:22};
+      const iw=W-m.l-m.r,ih=H-m.t-m.b,n=D.NB,t=S.t;
+      const X=i=>m.l+iw*i/(n-1);
+      const rng=ax=>{let lo=Infinity,hi=-Infinity;o.series.filter(s=>(s.ax||0)===ax).forEach(s=>s.v.forEach(x=>{lo=Math.min(lo,x);hi=Math.max(hi,x)}));if(!isFinite(lo))return null;if(hi-lo<1e-9){hi+=1;lo-=1}const p=(hi-lo)*.12;return[lo-p,hi+p]};
+      const R=[rng(0),rng(1)];
+      const Y=(ax,v)=>m.t+ih-(v-R[ax][0])/(R[ax][1]-R[ax][0])*ih;
+      let g='';
+      for(let j=0;j<4;j++){
+        const y=m.t+ih*j/3;
+        g+=`<line class="grid" x1="${m.l}" x2="${W-m.r}" y1="${y}" y2="${y}"/>`;
+        [0,1].forEach(ax=>{if(!R[ax])return;const v=R[ax][1]-(R[ax][1]-R[ax][0])*j/3;const f=(ax?o.f1:o.f0)||(x=>num(x));g+=`<text x="${ax?W-m.r+6:m.l-6}" y="${y+3}" text-anchor="${ax?'start':'end'}">${f(v)}</text>`});
+      }
+      for(let b=0;b<n;b+=20)g+=`<text x="${X(b)}" y="${H-6}" text-anchor="${b===0?'start':'middle'}">${timeOf(b)}</text>`;
+      let paths='';
+      o.series.forEach(s=>{
+        const ax=s.ax||0;let d='';
+        for(let i=0;i<=t;i++){
+          const x=X(i),y=Y(ax,s.v[i]);
+          if(!i)d+=`M${x} ${y}`;else d+=s.step?`L${x} ${Y(ax,s.v[i-1])}L${x} ${y}`:`L${x} ${y}`;
+        }
+        paths+=`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.w||1.7}" ${s.dash?`stroke-dasharray="${typeof s.dash==='string'?s.dash:'6 4'}"`:''} stroke-linejoin="round" stroke-linecap="round" opacity="${s.op||1}"/>`;
+        paths+=`<circle cx="${X(t)}" cy="${Y(ax,s.v[t])}" r="3" fill="${s.color}"/>`;
+      });
+      if(R[0]&&R[0][0]<0&&R[0][1]>0)g+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(0,0)}" y2="${Y(0,0)}" stroke="var(--faint)" opacity=".7"/>`;
+      if(o.zl&&R[0]&&R[0][0]<0&&R[0][1]>0)g+=`<text x="${m.l+6}" y="${Y(0,0)-6}">▲ Building</text><text x="${m.l+6}" y="${Y(0,0)+14}">▼ Unwinding</text>`;
+      const cur=`<line x1="${X(t)}" x2="${X(t)}" y1="${m.t}" y2="${m.t+ih}" stroke="var(--faint)" stroke-dasharray="2 3" opacity=".7"/>`;
+      host.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${o.label||'chart'}">${g}${cur}${paths}<line id="xh" y1="${m.t}" y2="${m.t+ih}" stroke="var(--ink)" opacity="0"/><rect id="ov" x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/></svg>${o.noLeg?'':`<div class="leg">${o.series.filter(s=>s.name).map(s=>`<span><i style="background:${s.dash?`repeating-linear-gradient(90deg,${s.color} 0 5px,transparent 5px 8px)`:s.color}"></i>${s.name}</span>`).join('')}</div>`}`;
+      const svg=host.querySelector('svg'),ov=svg.querySelector('#ov'),xh=svg.querySelector('#xh');
+      ov.addEventListener('mousemove',e=>{
+        const r=svg.getBoundingClientRect(),mx=(e.clientX-r.left)*(W/r.width);
+        const i=clamp(Math.round((mx-m.l)/iw*(n-1)),0,t);
+        xh.setAttribute('x1',X(i));xh.setAttribute('x2',X(i));xh.setAttribute('opacity',.35);
+        showTip(`<b>${timeOf(i)}</b>`+o.series.filter(s=>s.name).map(s=>`<div class="r"><span>${s.name}</span><span class="m">${(s.tf||(x=>num(x)))(s.v[i])}</span></div>`).join(''),e);
+      });
+      ov.addEventListener('mouseleave',()=>{xh.setAttribute('opacity',0);hideTip()});
+    }
+
+    /* ---------- analysis ---------- */
+    function wallState(side,i){
+      const t=S.t,a=Math.max(1,t-4),oi=(side==='c'?D.oiC:D.oiP)[t][i];
+      const d=sumWin(side,i,a,t);
+      return d>oi*0.004?'build':d<-oi*0.004?'unwind':'hold';
+    }
+    function analyse(){
+      const t=S.t,sp=D.spot[t],cw=D.callWall[t],pw=D.putWall[t],a5=Math.max(1,t-4),a10=Math.max(1,t-9);
+      const cB=sumWin('c',cw,a5,t),pB=sumWin('p',pw,a5,t);
+      const inside=sp>D.K[pw]&&sp<D.K[cw];
+      const pcr=D.pcr[t],mp=D.maxPain[t],mpd=(mp-sp)/sp*100;
+      const cN=totWin('c',a10,t),pN=totWin('p',a10,t),rg=D.regime[t];
+      let score=0;const ev=[];
+      ev.push(inside?{tone:'flat',h:'Spot is between the walls',b:`${num(D.K[pw])} put wall and ${num(D.K[cw])} call wall both contain price.`}
+        :{tone:sp>=D.K[cw]?'bull':'bear',h:sp>=D.K[cw]?'Spot is above the call wall':'Spot is below the put wall',b:'Price has moved outside the range the writers defended.'});
+      if(!inside)score+=sp>=D.K[cw]?1.5:-1.5;
+      if(cB>0&&pB>0)ev.push({tone:'flat',h:'Both walls are adding OI',b:`Call wall ${fmt(cB,true)} and put wall ${fmt(pB,true)} in the last 15 min.`});
+      else if(cB>0){ev.push({tone:'bear',h:'Call wall is getting heavier',b:`${fmt(cB,true)} at ${num(D.K[cw])} while the put wall is flat.`});score-=1}
+      else if(pB>0){ev.push({tone:'bull',h:'Put wall is getting heavier',b:`${fmt(pB,true)} at ${num(D.K[pw])} while the call wall is flat.`});score+=1}
+      else ev.push({tone:'flat',h:'Neither wall is adding',b:'Writers are not defending either side right now.'});
+      if(pcr<0.7){ev.push({tone:'bear',h:'Call-heavy positioning',b:`PCR ${pcr.toFixed(2)} means more call OI than put OI.`});score-=1}
+      else if(pcr>1.2){ev.push({tone:'bull',h:'Put-heavy positioning',b:`PCR ${pcr.toFixed(2)} means more put OI than call OI.`});score+=1}
+      else ev.push({tone:'flat',h:'Balanced positioning',b:`PCR ${pcr.toFixed(2)} is close to even.`});
+      if(Math.abs(mpd)>0.3){ev.push({tone:mpd>0?'bull':'bear',h:`Max pain is ${mpd>0?'above':'below'} spot`,b:`${num(mp)} is ${num(Math.abs(mp-sp))} pts away, which pulls price ${mpd>0?'up':'down'}.`});score+=mpd>0?.5:-.5}
+      else ev.push({tone:'flat',h:'Spot is near max pain',b:`${num(mp)} is within ${num(Math.abs(mp-sp))} pts of spot.`});
+      if(pN-cN>0&&Math.abs(pN-cN)>0){ev.push({tone:pN>cN?'bull':'bear',h:`${pN>cN?'Puts':'Calls'} added more in 30 min`,b:`Put ${fmt(pN,true)} against call ${fmt(cN,true)}.`});score+=pN>cN?.5:-.5}
+      else ev.push({tone:'bear',h:'Calls added more in 30 min',b:`Call ${fmt(cN,true)} against put ${fmt(pN,true)}.`}),score-=.5;
+      let title='Range lean',color='var(--faint)';
+      if(score>=1.5){title='Bullish lean';color='var(--put)'}
+      else if(score<=-1.5){title='Bearish lean';color='var(--call)'}
+      else if(!inside){title=sp>=D.K[cw]?'Breakout risk':'Breakdown risk';color='var(--amber)'}
+      const conf=clamp(Math.round(38+Math.abs(score)*13+(inside&&Math.abs(score)<1.5?14:0)),25,92);
+      const text=inside?`Spot ${num(sp,1)} sits between the ${num(D.K[pw])} put wall and the ${num(D.K[cw])} call wall. ${cB>0&&pB>0?'Both walls are still adding OI.':'Writers are not adding on both sides.'}`
+        :`Spot ${num(sp,1)} is outside the ${num(D.K[pw])} to ${num(D.K[cw])} writer range.`;
+      return {title,color,text,conf,ev,inside,cw,pw,cB,pB,mp,rg,sp,pcr,score};
+    }
+
+    /* ---------- render: header controls ---------- */
+    function renderChrome(){
+      $('#tabs').innerHTML=Object.keys(INDICES).map(k=>`<button data-i="${k}" aria-pressed="${k===S.idx}">${k}</button>`).join('');
+      $('#tabs').querySelectorAll('button').forEach(b=>b.onclick=()=>{S.idx=b.dataset.i;stop();load();renderAll()});
+      $('#expiry').innerHTML=EXPIRIES.map(e=>`<option ${e===S.exp?'selected':''}>${e}</option>`).join('');
+      $('#expiry').onchange=e=>{S.exp=e.target.value;stop();load();renderAll()};
+      $('#play').innerHTML=S.play?'<svg viewBox="0 0 12 12" fill="currentColor"><rect x="1.5" y="1" width="3.2" height="10" rx="1"/><rect x="7.3" y="1" width="3.2" height="10" rx="1"/></svg>':'<svg viewBox="0 0 12 12" fill="currentColor"><path d="M2.5 1.2v9.6a.6.6 0 0 0 .9.5l7.6-4.8a.6.6 0 0 0 0-1L3.4.7a.6.6 0 0 0-.9.5z"/></svg>';
+      const sl=$('#slider');sl.max=D.NB-1;sl.value=S.t;
+      $('#asof').textContent=timeOf(S.t);
+      document.body.classList.toggle('replay',S.t<D.NB-1);
+      $('#delay').textContent=S.t<D.NB-1?'Not live':'Data delayed about 15 min';
+      $('#endtick').textContent=timeOf(D.NB-1);
+    }
+
+    /* ---------- render: hero + kpis ---------- */
+    function ladder(A){
+      const cwK=D.K[A.cw],pwK=D.K[A.pw],sp=A.sp,mp=A.mp;
+      const lo0=Math.min(pwK,sp,mp),hi0=Math.max(cwK,sp,mp),pd=(hi0-lo0)*.07,lo=lo0-pd,hi=hi0+pd;
+      const P=v=>((v-lo)/(hi-lo)*100);
+      const dPut=sp-pwK,dCall=cwK-sp;
+      return `<div class="ladder">
+        <div class="lad-track"></div>
+        <div class="lad-zone" style="left:${P(pwK)}%;width:${P(cwK)-P(pwK)}%"></div>
+        <div class="mk wall" style="left:${P(pwK)}%"><div class="stem" style="background:var(--put)"></div><div class="val" style="position:absolute;top:76px;left:-24px;color:var(--put)">${num(pwK)}</div><div class="lbl" style="position:absolute;top:92px;left:-24px">Put wall</div></div>
+        <div class="mk wall" style="left:${P(cwK)}%"><div class="stem" style="background:var(--call)"></div><div class="val" style="position:absolute;top:76px;left:-24px;color:var(--call)">${num(cwK)}</div><div class="lbl" style="position:absolute;top:92px;left:-24px">Call wall</div></div>
+        <div class="mk spot" style="left:${P(sp)}%"><div class="dot"></div><div class="val" style="position:absolute;top:20px;left:-30px">${num(sp,1)}</div><div class="lbl" style="position:absolute;top:2px;left:-10px">Spot</div></div>
+        <div class="mk pain" style="left:${P(mp)}%"><div class="dia"></div><div class="lbl" style="position:absolute;top:70px;left:-22px;color:var(--amber)">Max pain ${num(mp)}</div></div>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:2px">${num(dPut)} pts above the put wall · ${num(dCall)} pts below the call wall</div>`;
+    }
+    function renderHero(A){
+      const t=S.t;
+      $('#hero').innerHTML=`<div class="ph"><div><h3>Where price sits between the walls</h3><p>Writers defend the put wall below and the call wall above</p></div></div>${ladder(A)}`;
+      const sp=D.spot[t],dS=sp-D.spot[0],pcr=D.pcr[t],dP=pcr-D.pcr[0];
+      const fu=D.fut[t],dF=fu-D.fut[0],prem=fu-sp;
+      const cD=D.totC[t]-D.totC[0],pD=D.totP[t]-D.totP[0],cPct=cD/D.totC[0]*100,pPct=pD/D.totP[0]*100;
+      const upto=arr=>arr.slice(0,t+1),cv=[],qv=[];
+      for(let b=0;b<=t;b++){cv.push(D.totC[b]-D.totC[0]);qv.push(D.totP[b]-D.totP[0])}
+      const sg=(v,d=1)=>(v>=0?'+':'−')+num(Math.abs(v),d);
+      const chip=(pc,side)=>`<span class="pchip" style="--pc:${pc>=0?(side==='c'?'var(--call)':'var(--put)'):(side==='c'?'var(--put)':'var(--call)')}">${pc>=0?'+':'−'}${Math.abs(pc).toFixed(2)}%</span>`;
+      $('#kpis').innerHTML=`
+       <div class="kpi"><div class="k">Spot</div><div class="v">${num(sp,1)}</div><div class="d ${dS>=0?'up':'dn'}">${sg(dS)} pts today</div>${spark(upto(D.spot),'var(--ink)',130,28)}</div>
+       <div class="kpi"><div class="k">Futures</div><div class="v">${num(fu,1)}</div><div class="d"><span class="${dF>=0?'up':'dn'}">${sg(dF)} pts today</span> · premium ${sg(prem)}</div>${spark(upto(D.fut),'var(--amber)',130,28)}</div>
+       <div class="kpi"><div class="k">PCR (OI)</div><div class="v">${pcr.toFixed(2)}</div><div class="d ${dP>=0?'up':'dn'}">${dP>=0?'▲':'▼'} ${Math.abs(dP).toFixed(3)} today</div>${spark(upto(D.pcr),'var(--accent)',130,28)}</div>
+       <div class="kpi"><div class="k">Max pain</div><div class="v">${num(A.mp)}</div><div class="d">${sg(A.mp-sp,0)} pts from spot</div>${spark(upto(D.maxPain),'var(--faint)',130,28)}</div>
+       <div class="kpi"><div class="k">ΔCall OI</div><div class="v" style="color:var(--call)">${fmt(cD,true)}</div><div class="d">${chip(cPct,'c')}vs 9:15</div>${spark(cv,'var(--call)',130,28)}</div>
+       <div class="kpi"><div class="k">ΔPut OI</div><div class="v" style="color:var(--put)">${fmt(pD,true)}</div><div class="d">${chip(pPct,'p')}vs 9:15</div>${spark(qv,'var(--put)',130,28)}</div>`;
+    }
+
+    /* ---------- render: walls ---------- */
+    function renderWall(el,side,A){
+      const i=side==='c'?A.cw:A.pw,t=S.t,K=D.K[i],oiA=side==='c'?D.oiC:D.oiP;
+      const oi=oiA[t][i],st=wallState(side,i),pts=K-D.spot[t];
+      const oi0=oiA[0][i],dTot=oi-oi0,pct=oi0?dTot/oi0*100:0;
+      const series=[];for(let b=0;b<=t;b++)series.push(oiA[b][i]);
+      const col=side==='c'?'var(--call)':'var(--put)';
+      const stTxt={build:'▲ Building',unwind:'▼ Unwinding',hold:'■ Holding'}[st];
+      el.innerHTML=`<div class="ph" style="margin-bottom:10px"><h3>${side==='c'?'Resistance wall':'Support wall'}</h3><span class="tag ${st}">${stTxt}</span></div>
+      <div class="wall2">
+        <div><div class="big" style="color:${col}">${num(K)}<small>${side==='c'?'CE':'PE'}</small></div><div class="muted" style="margin-top:4px">${num(Math.abs(pts))} pts ${pts>=0?'above':'below'} spot</div></div>
+        <div class="w-spark">${spark(series,col,240,64)}</div>
+        <div class="w-stats"><div><div class="k">Open interest</div><div class="v">${fmt(oi)}</div></div><div><div class="k">${side==='c'?'ΔCall OI':'ΔPut OI'} since 9:15</div><div class="v">${fmt(dTot,true)}<span class="pchip" style="--pc:${pct>=0?col:(side==='c'?'var(--put)':'var(--call)')}" title="Change against this strike's OI at 9:15">${pct>=0?'+':'−'}${Math.abs(pct).toFixed(2)}%</span></div></div></div>
+      </div>`;
+    }
+
+    /* ---------- render: heatmap ---------- */
+    const SIDES=[['call','Call'],['put','Put'],['split','Split'],['net','Net']];
+    function seg(id,opts,key,cb){
+      const el=$(id);
+      el.innerHTML=opts.map(([v,l])=>`<button data-v="${v}" aria-pressed="${String(S[key])===String(v)}">${l}</button>`).join('');
+      el.querySelectorAll('button').forEach(b=>b.onclick=()=>{const v=b.dataset.v;S[key]=isNaN(+v)?v:+v;cb()});
+    }
+    function renderHeat(){
+      seg('#sSide',SIDES,'side',renderHeat);
+      seg('#sMetric',[['bucket','Per bucket'],['cum','Since open']],'metric',renderHeat);
+      seg('#sBucket',[[5,'15M'],[10,'30M'],[15,'45M'],[20,'1H']],'bn',renderHeat);
+      seg('#sRange',[[5,'±5'],[10,'±10'],[15,'±15'],[22,'All']],'range',renderHeat);
+      const t=S.t,n=S.bn,cols=[{base:true,a:0,b:0}];
+      for(let s=1;s<=t;s+=n)cols.push({a:s,b:Math.min(s+n-1,t)});
+      const ai=atmIdx(t),lo=Math.max(0,ai-S.range),hi=Math.min(D.n-1,ai+S.range);
+      const rows=[];for(let i=hi;i>=lo;i--)rows.push(i);
+      const cwI=D.callWall[t],pwI=D.putWall[t];
+      const val=(side,i,c)=>{const cc=side==='c'?D.cC:D.cP;return S.metric==='cum'?cc[c.b][i]:cc[c.b][i]-cc[c.a-1][i]};
+      const cell=(i,c)=>{
+        if(c.base){const C=D.oiC[0][i],P=D.oiP[0][i];return S.side==='call'?[C]:S.side==='put'?[P]:S.side==='split'?[C,P]:[P-C]}
+        if(S.side==='call')return[val('c',i,c)];
+        if(S.side==='put')return[val('p',i,c)];
+        if(S.side==='split')return[val('c',i,c),val('p',i,c)];
+        return[val('p',i,c)-val('c',i,c)];
+      };
+      const cumM=S.metric==='cum',sLo=cumM?1e5:1e4,sHi=cumM?1e7:1e6;
+      const al=v=>{const a=Math.abs(v);return a<sLo?.06:.12+.78*Math.min(1,Math.log(a/sLo)/Math.log(sHi/sLo))};
+      const alB=v=>{const a=Math.abs(v);return a<1e5?.05:.05+.4*Math.min(1,Math.log(a/1e5)/Math.log(100))};
+      const tone=(v,sd)=>v===0?'z':(sd==='c'?(v>0?'cr':'cg'):(v>0?'cg':'cr'));
+      const dark=(v)=>v!==0&&al(v)>.62?' hi':'';
+      const lab=v=>v===0?'·':`<span class="ar">${v>0?'▲':'▼'}</span>${fmt(Math.abs(v))}`;
+      const wide=S.side==='split',sdList=wide?['c','p']:S.side==='call'?['c']:S.side==='put'?['p']:['n'];
+      const cpLabel=S.side==='call'?'Call':S.side==='put'?'Put':'Put − Call';
+      let h=`<table class="hmt ${wide?'wide':''}"><thead><tr><th class="k">Strike</th>`;
+      cols.forEach((c,j)=>h+=`<th data-c="${j}" class="${c.base?'base':''}${j===cols.length-1?' last':''}">${timeOf(c.b)}${c.base?'<span class="bh">OI</span>':''}</th>`);
+      h+=`</tr><tr class="sp"><th class="k">Spot</th>`;
+      cols.forEach((c,j)=>h+=`<th data-c="${j}" class="${c.base?'base':''}">${Math.round(D.spot[c.b])}</th>`);
+      h+=`</tr><tr class="cp"><th class="k">${wide?'Call · Put':''}</th>`;
+      cols.forEach((c,j)=>{const b=c.base?'base':'';h+=wide?`<th data-c="${j}" class="sp2 ${b}"><div><span class="lc">Call</span><span class="lp">Put</span></div></th>`:`<th data-c="${j}" class="${b} ${S.side==='call'?'lc':S.side==='put'?'lp':''}">${cpLabel}</th>`});
+      h+='</tr></thead><tbody>';
+      rows.forEach(i=>{
+        const tags=(i===ai?'<span class="wt atm">ATM</span>':'')+(i===cwI?'<span class="wt cw">Call wall</span>':'')+(i===pwI?'<span class="wt pw">Put wall</span>':'');
+        h+=`<tr class="${i===ai?'atmrow':''}"><th class="k ${S.legs.some(l=>l.k===D.K[i])?'sel':''}" data-k="${D.K[i]}" title="Add or remove ${num(D.K[i])} in the comparison">${num(D.K[i])}${tags}</th>`;
+        cols.forEach((c,j)=>{
+          const vs=cell(i,c),at=atmIdx(c.b)===i?' at':'' ,bs=c.base?' base':'';
+          if(c.base){
+            h+=`<td class="spl${bs}${at}" data-r="${i}" data-c="${j}"><div class="${vs.length===1?'one':''}">${vs.map((v,q)=>`<span class="${tone(v,sdList[q])}" style="--a:${alB(v).toFixed(2)}">${v===0?'·':fmt(v,sdList[q]==='n')}</span>`).join('')}</div></td>`;
+          }else if(wide){
+            h+=`<td class="spl${at}" data-r="${i}" data-c="${j}"><div>${vs.map((v,q)=>`<span class="${tone(v,q?'p':'c')}${dark(v)}" style="--a:${al(v).toFixed(2)}">${lab(v)}</span>`).join('')}</div></td>`;
+          }else{
+            const v=vs[0],cl=tone(v,sdList[0]);
+            h+=`<td class="${cl}${dark(v)}${at}" data-r="${i}" data-c="${j}" style="--a:${al(v).toFixed(2)}">${lab(v)}</td>`;
+          }
+        });
+        h+='</tr>';
+      });
+      h+='</tbody></table>';
+      const hm=$('#hm');hm.innerHTML=h;hm.scrollLeft=hm.scrollWidth;
+      const tb=hm.querySelector('table');let prev=[];
+      tb.addEventListener('mouseover',e=>{
+        prev.forEach(x=>x.classList.remove('hl'));prev=[];
+        const td=e.target.closest('td');if(!td){hideTip();return}
+        const r=+td.dataset.r,cI=+td.dataset.c;
+        hm.querySelectorAll(`th[data-c="${cI}"]`).forEach(x=>{x.classList.add('hl');prev.push(x)});
+        const rh=tb.querySelector(`th.k[data-k="${D.K[r]}"]`);if(rh){rh.classList.add('hl');prev.push(rh)}
+      });
+      tb.addEventListener('mousemove',e=>{
+        const td=e.target.closest('td');if(!td)return;
+        const r=+td.dataset.r,c=cols[+td.dataset.c];
+        if(c.base){showTip(`<b>${num(D.K[r])}</b> at ${timeOf(0)}<div class="r"><span>Call OI</span><span class="m">${fmt(D.oiC[0][r])}</span></div><div class="r"><span>Put OI</span><span class="m">${fmt(D.oiP[0][r])}</span></div>`,e);return}
+        const cv=val('c',r,c),pv=val('p',r,c),sp=v=>`<span class="m">${v===0?'0':fmt(v,true)}</span>`;
+        const span=S.metric==='cum'?`${timeOf(0)} to ${timeOf(c.b)}`:`${timeOf(c.a-1)} to ${timeOf(c.b)}`;
+        showTip(`<b>${num(D.K[r])}</b> · ${span}<div class="r"><span>Call change</span>${sp(cv)}</div><div class="r"><span>Put change</span>${sp(pv)}</div><div class="r"><span>Call OI</span><span class="m">${fmt(D.oiC[c.b][r])}</span></div><div class="r"><span>Put OI</span><span class="m">${fmt(D.oiP[c.b][r])}</span></div>`,e);
+      });
+      tb.addEventListener('mouseleave',()=>{prev.forEach(x=>x.classList.remove('hl'));hideTip()});
+      tb.querySelectorAll('th.k[data-k]').forEach(th=>th.onclick=()=>{const k=+th.dataset.k,sd=S.side==='put'?'p':'c',ot=sd==='c'?'p':'c',ch=S.legs.find(l=>l.k===k);if(ch){if(!ch[sd])ch[sd]=true;else if(ch[ot])ch[sd]=false;else if(S.legs.length>1)S.legs.splice(S.legs.indexOf(ch),1)}else{S.legs.push({k,c:sd==='c',p:sd==='p'});if(S.legs.length>4)S.legs.shift()}renderLab();markSel()});
+      const red='linear-gradient(90deg,rgba(var(--call-rgb),.12),rgba(var(--call-rgb),.9))',grn='linear-gradient(90deg,rgba(var(--put-rgb),.12),rgba(var(--put-rgb),.9))';
+      const scaleTxt=cumM?'1L, 10L, 1Cr':'10K, 1L, 10L';
+      $('#hmLegend').innerHTML=(S.side==='net'?`<span><i style="background:${grn}"></i>Put build-up leads</span><span><i style="background:${red}"></i>Call build-up leads</span>`
+        :`<span><i style="background:${red}"></i>Red: call build-up ▲ or put unwinding ▼</span><span><i style="background:${grn}"></i>Green: put build-up ▲ or call unwinding ▼</span>`)
+        +`<span>Darker means more OI: ${scaleTxt}</span><span><i style="box-shadow:inset 0 0 0 1.5px var(--ink);background:transparent"></i>Strike nearest spot at that time</span>`;
+    }
+
+    /* ---------- render: strike comparison ---------- */
+    function markSel(){document.querySelectorAll('#hm th.k[data-k]').forEach(th=>th.classList.toggle('sel',S.legs.some(l=>l.k===+th.dataset.k)))}
+    function legSeries(){
+      const t=S.t,build=S.lab==='build',seen=new Set(),legs=[];
+      S.legs.forEach(l=>{if(D.K.indexOf(l.k)<0)return;['c','p'].forEach(sd=>{
+        if(!l[sd])return;const id=l.k+sd;if(seen.has(id))return;seen.add(id);
+        const i=D.K.indexOf(l.k),src=build?(sd==='c'?D.cC:D.cP):(sd==='c'?D.oiC:D.oiP),v=[];
+        for(let b=0;b<D.NB;b++)v.push(src[b][i]);legs.push({k:l.k,s:sd,v,cur:v[t]});
+      })});
+      ['c','p'].forEach(sd=>legs.filter(l=>l.s===sd).sort((a,b)=>b.cur-a.cur).forEach((l,j)=>{l.rank=j}));
+      const pat=[false,'6 4','2 4','9 3 2 3'];
+      return legs.map(l=>({name:`${num(l.k)} ${l.s==='c'?'CE':'PE'}`,v:l.v,s:l.s,color:cssv(l.s==='c'?'--call':'--put'),dash:pat[Math.min(l.rank,3)],w:l.rank?1.9:2.5,tf:x=>fmt(x,build&&x>0)}));
+    }
+    function renderLegs(){
+      const opts=[...D.K].reverse().map(k=>`<option value="${k}">${num(k)}</option>`).join('');
+      const bar=$('#legs');
+      bar.innerHTML=S.legs.map((l,i)=>`<div class="leg-chip ${l.c&&l.p?'both':''}" data-i="${i}" style="--c:${l.c&&!l.p?'var(--call)':'var(--put)'}"><select class="sel" aria-label="Strike ${i+1}">${opts}</select><div class="seg" role="group" aria-label="Sides, pick one or both"><button data-s="c" aria-pressed="${!!l.c}">CE</button><button data-s="p" aria-pressed="${!!l.p}">PE</button></div>${S.legs.length>1?'<button class="x" aria-label="Remove this strike">×</button>':''}</div>`).join('')
+        +`<button class="btn" id="legAdd" ${S.legs.length>=4?'disabled':''}>+ Add strike</button><span class="presets"><button class="btn" data-p="walls">Call wall vs put wall</button><button class="btn" data-p="atm">ATM call and put</button></span>`;
+      bar.querySelectorAll('.leg-chip').forEach(chip=>{
+        const i=+chip.dataset.i,sel=chip.querySelector('select');sel.value=S.legs[i].k;
+        sel.onchange=()=>{S.legs[i].k=+sel.value;renderLab();markSel()};
+        chip.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{const sd=b.dataset.s,l=S.legs[i],ot=sd==='c'?'p':'c';if(l[sd]&&!l[ot])return;l[sd]=!l[sd];renderLab()});
+        const x=chip.querySelector('.x');if(x)x.onclick=()=>{S.legs.splice(i,1);renderLab();markSel()};
+      });
+      $('#legAdd').onclick=()=>{const a=D.K[atmIdx(S.t)];S.legs.push({k:a,c:true,p:true});renderLab();markSel()};
+      bar.querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>{
+        const t=S.t;
+        S.legs=b.dataset.p==='walls'?[{k:D.K[D.callWall[t]],c:true,p:false},{k:D.K[D.putWall[t]],c:false,p:true}]:[{k:D.K[atmIdx(t)],c:true,p:true}];
+        renderLab();markSel();
+      });
+    }
+    function renderLab(){
+      const build=S.lab==='build';
+      renderLegs();
+      seg('#sLab',[['build','Intraday build-up'],['net','Net OI']],'lab',renderLab);
+      seg('#sView',[['merged','One chart'],['split','CE and PE apart']],'view',renderLab);
+      const series=legSeries(),hasC=series.some(x=>x.s==='c'),hasP=series.some(x=>x.s==='p'),both=hasC&&hasP;
+      $('#sView').style.display=both?'':'none';
+      $('#labSub').textContent=build?'Pick strikes, then turn CE and PE on or off for each. Above zero is building, below zero is unwinding.':'Pick strikes, then turn CE and PE on or off for each. Lines show total open interest.';
+      const grid=$('.lab-grid'),C=$('#labC'),P=$('#labP'),fx=x=>fmt(x,build&&x>0),what=build?'build-up and unwinding':'open interest';
+      P.innerHTML='';
+      if(both&&S.view==='split'){
+        grid.classList.remove('one');
+        [[C,'c','Call'],[P,'p','Put']].forEach(([host,sd,nm])=>{
+          const title=`${nm} ${what}`;
+          host.innerHTML=`<div class="lab-h"><h4>${title}</h4></div><div class="chart" id="lc-${sd}"></div>`;
+          lineChart($('#lc-'+sd),{h:270,ml:58,label:title,f0:fx,series:series.filter(x=>x.s===sd)});
+        });
+      }else{
+        grid.classList.add('one');
+        const title=(series.length<=2?series.map(x=>x.name).join(' vs '):'Selected strikes')+' · '+what;
+        C.innerHTML=`<div class="lab-h"><h4>${title}</h4></div><div class="chart" id="lc-m"></div>`;
+        lineChart($('#lc-m'),{h:330,ml:58,label:title,f0:fx,series});
+      }
+    }
+
+    /* ---------- render: charts ---------- */
+    function renderCharts(){
+      const t=S.t,ink=cssv('--ink'),acc=cssv('--accent'),am=cssv('--amber'),cl=cssv('--call'),pt=cssv('--put'),fa=cssv('--faint');
+      lineChart($('#chPcr'),{h:220,r1:true,label:'PCR trend',f0:x=>x.toFixed(3),f1:x=>num(x),series:[
+        {name:'PCR (OI)',v:D.pcr,color:acc,tf:x=>x.toFixed(3),ax:0},{name:'Spot',v:D.spot,color:fa,ax:1,w:1.3,tf:x=>num(x,1)}]});
+      lineChart($('#chPain'),{h:220,label:'Max pain migration',ml:52,series:[
+        {name:'Max pain',v:D.maxPain,color:am,step:true,tf:x=>num(x)},{name:'Spot',v:D.spot,color:ink,w:1.3,tf:x=>num(x,1)}]});
+      const cc=[],pp=[];for(let b=0;b<D.NB;b++){cc.push(totWin('c',1,Math.max(1,b))*(b?1:0));pp.push(totWin('p',1,Math.max(1,b))*(b?1:0))}
+      lineChart($('#chCum'),{h:220,r1:true,ml:54,label:'Cumulative build-up vs spot',f0:x=>fmt(x),f1:x=>num(x),series:[
+        {name:'Call ΔOI',v:cc,color:cl,tf:x=>fmt(x,true)},{name:'Put ΔOI',v:pp,color:pt,tf:x=>fmt(x,true)},{name:'Spot',v:D.spot,color:fa,ax:1,dash:true,w:1.3,tf:x=>num(x,1)}]});
+    }
+
+    /* ---------- render: regime + signals ---------- */
+    function renderRegime(A){
+      const t=S.t,rg=D.regime[t]||{k:'flat',d:0,ds:0};
+      const tiles=['lb','sb','sc','lu'].map(k=>`<div class="q ${rg.k===k?'on':''}" style="--rc:var(${REG[k].v})" ${rg.k===k?'aria-current="true"':''}><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${REG[k].ic}</svg></span><div><div class="n">${REG[k].n}</div><div class="c">${REG[k].c}</div></div>${rg.k===k?'<span class="now">Now</span>':''}</div>`).join('');
+      const strip=D.regime.slice(3,t+1).map((r,j)=>`<span data-b="${j+3}" style="background:${r.k==='flat'?'var(--line)':`var(${REG[r.k].v})`}"></span>`).join('');
+      $('#regime').innerHTML=`<div class="ph" style="margin-bottom:14px"><h3 style="font-size:16px">Regime (Intraday)</h3></div>
+       <div class="quad">${tiles}</div>
+       <div class="strip" id="strip" aria-label="Regime through the day">${strip}</div>`;
+      $('#strip').querySelectorAll('span').forEach(s=>{
+        s.addEventListener('mousemove',e=>{const b=+s.dataset.b,r=D.regime[b];showTip(`<b>${timeOf(b)}</b> ${r.k==='flat'?'Flat':REG[r.k].n}<div class="r"><span>ΔOI</span><span class="m">${fmt(r.d,true)}</span></div><div class="r"><span>Δspot</span><span class="m">${r.ds>=0?'+':'−'}${num(Math.abs(r.ds),1)}</span></div>`,e)});
+        s.addEventListener('mouseleave',hideTip);
+        s.addEventListener('click',()=>{S.t=+s.dataset.b;renderAll()});
+      });
+    }
+
+    /* ---------- orchestration ---------- */
+    function renderAll(){
+      const A=analyse();
+      renderChrome();renderHero(A);
+      renderWall($('#wallC'),'c',A);renderWall($('#wallP'),'p',A);
+      renderHeat();renderLab();renderCharts();renderRegime(A);
+    }
+    function stop(){if(S.play){clearInterval(S.play);S.play=null}}
+    function toggle(){
+      if(S.play){stop();renderChrome();return}
+      if(S.t>=D.NB-1)S.t=3;
+      S.play=setInterval(()=>{if(S.t>=D.NB-1){stop();renderChrome();return}S.t++;renderAll()},380);
+      renderAll();
+    }
+    $('#play').onclick=toggle;
+    $('#live').onclick=()=>{stop();S.t=D.NB-1;renderAll()};
+    $('#slider').oninput=e=>{stop();S.t=+e.target.value;renderAll()};
+    const onKey=e=>{
+      if(/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)&&document.activeElement.type!=='range')return;
+      if(e.key==='ArrowLeft'&&S.t>3){S.t--;stop();renderAll()}
+      if(e.key==='ArrowRight'&&S.t<D.NB-1){S.t++;stop();renderAll()}
+    };
+    document.addEventListener('keydown',onKey);
+    $('#theme').onclick=()=>{
+      const cur=document.documentElement.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+      document.documentElement.dataset.theme=cur==='dark'?'light':'dark';
+      try{localStorage.setItem('oi-theme',document.documentElement.dataset.theme)}catch(_){}
+      renderAll();
+    };
+    try{const th=localStorage.getItem('oi-theme');if(th)document.documentElement.dataset.theme=th}catch(_){}
+    let rz;const onRz=()=>{clearTimeout(rz);rz=setTimeout(()=>{renderLab();renderCharts()},150)};
+    addEventListener('resize',onRz);
+    load();renderAll();
+
+    return()=>{stop();clearTimeout(rz);document.removeEventListener('keydown',onKey);removeEventListener('resize',onRz);};
+  }, []);
+
+  return (
+    <>
+      <link rel="stylesheet" href="style.css" />
+
+      <div className="dock">
+        <header className="top">
+          <div className="brand">
+            <div className="logo" aria-hidden="true">OI</div>
+            <div><h2>OI build-up · Intraday</h2><p>How index option writers build and unwind through the day</p></div>
+          </div>
+          <nav className="tabs" id="tabs" aria-label="Index"></nav>
+          <div className="top-r">
+            <select className="sel" id="expiry" aria-label="Expiry"></select>
+            <span className="pill"><i></i>Market open</span>
+            <span className="pill sample" title="All numbers on this page are generated for the demo">Sample data</span>
+            <button className="icon-btn" id="theme" aria-label="Switch light or dark theme">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>
+            </button>
+          </div>
+        </header>
+        <div className="scrub">
+          <button className="play" id="play" aria-label="Replay the day"></button>
+          <div className="rail">
+            <input type="range" id="slider" min="3" max="68" defaultValue="68" aria-label="Time of day" />
+            <div className="ticks"><span>09:15</span><span>10:15</span><span>11:15</span><span>12:15</span><span id="endtick">12:39</span></div>
+          </div>
+          <div className="asof"><span id="asof">12:39</span> IST<small><span className="replay-flag">Replaying · </span><span id="delay">Data delayed about 15 min</span></small></div>
+          <button className="btn" id="live">Jump to latest</button>
+        </div>
+      </div>
+
+      <main className="wrap">
+        <section className="panel c12" id="hero"></section>
+        <section className="panel c12 kpis" id="kpis"></section>
+        <section className="panel c6" id="wallC"></section>
+        <section className="panel c6" id="wallP"></section>
+
+        <section className="panel c12">
+          <div className="ph">
+            <div><h3>Build-up by time and strike</h3><p>The 09:15 column is the total open interest at the open. Every column after it is the change in that period. Higher strikes are at the top.</p></div>
+            <div className="ctl">
+              <div className="seg" id="sSide" role="group" aria-label="Side"></div>
+              <div className="seg" id="sMetric" role="group" aria-label="Measure"></div>
+              <div className="seg" id="sBucket" role="group" aria-label="Bucket size"></div>
+              <div className="seg" id="sRange" role="group" aria-label="Strike range"></div>
+            </div>
+          </div>
+          <div className="hm" id="hm"></div>
+          <div className="legend" id="hmLegend"></div>
+        </section>
+
+        <section className="panel c12" id="lab">
+          <div className="ph">
+            <div><h3>Strike comparison</h3><p id="labSub"></p></div>
+            <div className="ctl">
+              <div className="seg" id="sLab" role="group" aria-label="Measure"></div>
+              <div className="seg" id="sView" role="group" aria-label="Chart layout"></div>
+            </div>
+          </div>
+          <div className="legs-bar" id="legs"></div>
+          <div className="lab-grid"><div id="labC"></div><div id="labP"></div></div>
+        </section>
+
+        <div className="c12 tri" style={{ display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gap: '16px', padding: 0 }}>
+          <section className="panel c4"><div className="ph"><div><h3>PCR (OI) trend</h3><p>PCR on the left axis, spot on the right</p></div></div><div className="chart" id="chPcr"></div></section>
+          <section className="panel c4"><div className="ph"><div><h3>Max pain migration</h3><p>Where option buyers lose the most at expiry</p></div></div><div className="chart" id="chPain"></div></section>
+          <section className="panel c4"><div className="ph"><div><h3>Cumulative build-up vs spot</h3><p>Call and put OI added since the open</p></div></div><div className="chart" id="chCum"></div></section>
+        </div>
+
+        <section className="panel c12" id="regime"></section>
+
+        <p className="foot">Open interest is two-sided: a rise can be fresh writing or fresh buying. Regimes combine the change in OI with the change in price and are inference, not confirmed intent. Values are in K (thousand), L (lakh) and Cr (crore). All numbers on this page are sample data.</p>
+      </main>
+      <div id="tip" role="tooltip"></div>
+    </>
+  );
+}

@@ -1,8 +1,8 @@
 // Transformation layer for the OI Analytics page.
 //
 // Every value here is derived from REAL API payloads only:
-//   * `/api/oi-analytics/{index}`      -> live snapshot (atm, active expiry, spot)
-//   * `/api/oi-analytics/{index}/history?from=&to=&strikes=true`
+//   * `/api/oi/index/{index}`          -> live snapshot (atm, active expiry, spot)
+//   * `/api/oi/index/{index}/history?from=&to=&strikes=true`
 //                                      -> the persisted 3-min time series
 //
 // Nothing is interpolated, extrapolated, or back-filled. If a window has no
