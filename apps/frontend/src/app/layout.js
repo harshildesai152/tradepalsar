@@ -24,6 +24,7 @@ export default function RootLayout({ children }) {
   return (
     <html lang="en" className={`${sora.variable} ${dmSans.variable}`} style={{ height: "100%" }} suppressHydrationWarning>
       <head>
+        <link rel="stylesheet" href="/style.css" />
         {/* Apply the stored theme class before first paint to prevent a
             light->dark flash for dark-mode users. Runs synchronously. */}
         <script

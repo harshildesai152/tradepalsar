@@ -87,7 +87,7 @@ export function ExpiriesDropdown({ selectedExpiries, setSelectedExpiries, classN
   const fetchExpiries = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await apiGet("/api/oi-analytics/expiries");
+      const data = await apiGet("/api/oi/index/expiries");
       if (data?.expiries && Object.keys(data.expiries).length > 0) {
         const list = Object.entries(data.expiries).flatMap(([backendIndexName, angelExpiries]) => {
           // Normalize backend index name to match frontend naming convention

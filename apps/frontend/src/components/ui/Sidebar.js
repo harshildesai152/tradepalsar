@@ -383,7 +383,7 @@ export function Sidebar({
       )}
     >
       {/* Brand Header */}
-      <div className="flex items-center gap-2.5 px-4.5 py-5 border-b border-slate-100 dark:border-slate-800/80">
+      <div className="flex items-center gap-2.5 px-4 py-5 border-b border-slate-100 dark:border-slate-800/80">
         {/* Slanted Astroid Star Logo */}
         <div
           onClick={() => router.push("/")}
@@ -432,7 +432,7 @@ export function Sidebar({
                 type="button"
                 onClick={item.onClick}
                 className={cn(
-                  "w-full flex items-center py-3 px-4.5 cursor-pointer transition-all duration-200 relative group select-none",
+                  "w-full flex items-center py-3 px-4 cursor-pointer transition-all duration-200 relative group select-none",
                   isActive
                     ? "bg-gradient-to-r from-blue-50/50 to-transparent dark:from-blue-950/15 dark:to-transparent"
                     : "hover:bg-slate-50/40 dark:hover:bg-slate-800/10"
@@ -497,7 +497,7 @@ export function Sidebar({
 
               {/* Sub-menu dropdown list for OI Analytics */}
               {item.id === "OI Analytics" && isOiDropdownOpen && (
-                <div className="flex flex-col pl-10.5 pr-4 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4.5 animate-fade-in">
+                <div className="flex flex-col pl-7 pr-3 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4 animate-fade-in">
                   <button
                     type="button"
                     onClick={() => {
@@ -506,7 +506,7 @@ export function Sidebar({
                       }
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer",
+                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
                       currentPage === "oianalytics"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
@@ -520,7 +520,7 @@ export function Sidebar({
                       router.push("/oianalytics/buildup");
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer",
+                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
                       currentPage === "buildup"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
@@ -534,7 +534,7 @@ export function Sidebar({
                       router.push("/oianalytics/stock-oi");
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer",
+                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
                       currentPage === "stock-oi"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
@@ -547,7 +547,7 @@ export function Sidebar({
 
               {/* Sub-menu dropdown list for SP ENGINE */}
               {item.id === "Scanners" && isSpDropdownOpen && (
-                <div className="flex flex-col pl-10.5 pr-4 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4.5 animate-fade-in">
+                <div className="flex flex-col pl-7 pr-3 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4 animate-fade-in">
                   <button
                     type="button"
                     onClick={() => {
@@ -556,7 +556,7 @@ export function Sidebar({
                       }
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer",
+                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
                       currentPage === "sectorscope"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
@@ -572,7 +572,7 @@ export function Sidebar({
                       }
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2 text-[10px] font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer",
+                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
                       currentPage === "spstructure"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
