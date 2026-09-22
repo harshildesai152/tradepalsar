@@ -247,6 +247,7 @@ export function OiDistribution({
     prevStartIndex.current = startIdx;
     prevEndIndex.current = endIdx;
     setSelectedTime(intradayTimes[endIdx]);
+    if (setSelectedPreset) setSelectedPreset(null);
   };
 
   const getClientX = (e) => {
