@@ -72,20 +72,17 @@ HOUR_CANDLES: list[tuple[time, time]] = [
 
 
 # --- OI analytics bucketing -------------------------------------------------
-# Index option-chain OI is sampled into fixed intraday buckets. FIVE minutes is
-# the storage atom: it is the finest resolution the UI ever plots, and unlike 3
-# it divides evenly into every coarser view (15/30/60). Storing 3-min data made
-# a 5- or 15-minute chart impossible to derive, which is why this is now a
-# single named constant instead of `(minute // 3) * 3` scattered across six
-# call sites.
-OI_BUCKET_MINUTES = 5
+# Index option-chain OI is sampled into fixed intraday buckets. THREE minutes is
+# the storage atom: it is the resolution requested for DB storage (9:15, 9:18, ...),
+# and can be folded into coarser views (15/30/60).
+OI_BUCKET_MINUTES = 3
 
-# Read-side intervals the history API will aggregate to. Every entry MUST be a
-# multiple of OI_BUCKET_MINUTES, or folding would produce ragged buckets.
-OI_ALLOWED_INTERVALS: tuple[int, ...] = (5, 15, 30, 60)
+# Read-side intervals the history API will aggregate to.
+OI_ALLOWED_INTERVALS: tuple[int, ...] = (3, 5, 15, 30, 60)
 
 # Buckets in one session: 09:15 -> 15:30 inclusive of the opening bucket.
-OI_BUCKETS_PER_DAY = 76
+# 375 minutes / 3 = 125 intervals -> 126 bucket starts.
+OI_BUCKETS_PER_DAY = 126
 
 
 def floor_to_bucket(dt, minutes: int = OI_BUCKET_MINUTES):

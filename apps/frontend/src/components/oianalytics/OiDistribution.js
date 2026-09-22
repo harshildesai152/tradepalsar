@@ -2,6 +2,19 @@ import React from "react";
 import { cn } from "@/lib/utils";
 import { INDEX_STRIKES, INTRADAY_TIMES, formatLakhs, computePresetRanges } from "./constants";
 import { VerticalOiChangeChart } from "./VerticalOiChangeChart";
+import {
+  ResponsiveContainer,
+  ComposedChart,
+  BarChart,
+  Bar,
+  Cell,
+  LabelList,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as RechartsTooltip,
+  ReferenceLine,
+} from "recharts";
 
 const formatTimeAMPM = (timeStr) => {
   if (!timeStr) return "";
@@ -39,6 +52,138 @@ const formatPctVal = (pct, showSign = true) => {
   const sign = showSign ? (num > 0 ? "+" : "") : "";
   return `(${sign}${num.toFixed(1)}%)`;
 };
+
+function CustomStrikeTick({ x, y, payload, atmStrike }) {
+  if (!payload || payload.value == null) return null;
+  const strikeVal = payload.value;
+  const isAtm = atmStrike != null && Math.abs(Number(strikeVal) - Number(atmStrike)) < 1;
+
+  return (
+    <g transform={`translate(${x},${y})`}>
+      <text
+        x={0}
+        y={0}
+        dy={8}
+        dx={-6}
+        textAnchor="end"
+        transform="rotate(-45)"
+        fontSize={10}
+        fontWeight={isAtm ? "bold" : "600"}
+        fill={isAtm ? "#3B82F6" : "rgba(148, 163, 184, 0.9)"}
+      >
+        {strikeVal}
+      </text>
+    </g>
+  );
+}
+
+function CustomChartTooltip({ active, payload }) {
+  if (!active || !payload || !payload.length) return null;
+  const item = payload[0].payload;
+  return (
+    <div className="bg-popover/95 backdrop-blur-md border border-border/80 px-3 py-2 rounded-xl text-[10px] font-medium text-popover-foreground z-50 shadow-xl pointer-events-none space-y-1 font-mono">
+      <div className="font-extrabold text-[11px] text-foreground text-center border-b border-border/40 pb-0.5 mb-1 font-sans">
+        Strike: {item.strike?.toLocaleString("en-IN")}
+      </div>
+      <div className="flex items-center justify-between gap-6 text-red-500 dark:text-red-400 font-bold">
+        <span>Call OI:</span>
+        <span>{formatLakhsCr((item.call || 0) * 100000, false)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-6 text-emerald-500 dark:text-emerald-400 font-bold">
+        <span>Put OI:</span>
+        <span>{formatLakhsCr((item.put || 0) * 100000, false)}</span>
+      </div>
+    </div>
+  );
+}
+
+function SpotPriceBadge({ viewBox, indexName, spotPrice }) {
+  if (!viewBox) return null;
+  const { x, y } = viewBox;
+  const text = `${indexName || ""} ${spotPrice ? spotPrice.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : ""}`;
+  return (
+    <g transform={`translate(${x}, ${y - 10})`}>
+      <rect
+        x={-55}
+        y={-14}
+        width={110}
+        height={20}
+        rx={5}
+        fill="#0F172A"
+        stroke="#334155"
+        strokeWidth={1}
+        className="dark:fill-slate-900 dark:stroke-slate-700 fill-slate-900 stroke-slate-800 shadow-md"
+      />
+      <text
+        x={0}
+        y={0}
+        textAnchor="middle"
+        fontSize={9}
+        fontWeight="900"
+        fill="#F8FAFC"
+        fontFamily="monospace"
+      >
+        {text}
+      </text>
+    </g>
+  );
+}
+
+function CustomBuildUpTooltip({ active, payload }) {
+  if (!active || !payload || !payload.length) return null;
+  const item = payload[0].payload;
+  const color = item.isBuildup
+    ? (item.name.includes("Put") ? "#10B981" : "#EF4444")
+    : (item.name.includes("Put") ? "#059669" : "#DC2626");
+  return (
+    <div className="bg-popover/95 backdrop-blur-md border border-border/80 px-3 py-2 rounded-xl text-[10px] font-medium text-popover-foreground z-50 shadow-xl pointer-events-none space-y-1 font-mono">
+      <div className="font-extrabold text-[11px] text-foreground text-center border-b border-border/40 pb-0.5 mb-1 font-sans">
+        {item.name}
+      </div>
+      <div className="flex items-center justify-between gap-4 font-bold" style={{ color }}>
+        <span>Value:</span>
+        <span>{formatLakhsCr(item.rawVal)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-4 text-muted-foreground text-[9px]">
+        <span>Percentage:</span>
+        <span>{formatPctVal(item.pct)}</span>
+      </div>
+    </div>
+  );
+}
+
+function CustomBarValueLabel(props) {
+  const { x, y, width, height, value, payload } = props;
+  if (value == null || isNaN(value) || value === 0) return null;
+  const isPositive = value >= 0;
+  const displayVal = formatLakhsCr(value, true);
+
+  const isPut = payload?.name ? payload.name.toLowerCase().includes("put") : true;
+
+  const color = isPut
+    ? (isPositive ? "#10B981" : "#059669")
+    : (isPositive ? "#EF4444" : "#DC2626");
+
+  const textX = x + width / 2;
+  // For positive bar (Build Up): y is top tip of bar -> 6px above (y - 6)
+  // For negative bar (Unwinding): y is 0-line, bottom tip is y + Math.abs(height) -> 14px below bottom tip
+  const absHeight = Math.abs(height || 0);
+  const textY = isPositive ? y - 6 : y + absHeight + 14;
+
+  return (
+    <text
+      x={textX}
+      y={textY}
+      fill={color}
+      textAnchor="middle"
+      fontSize={10}
+      fontWeight="800"
+      fontFamily="monospace"
+    >
+      {displayVal}
+    </text>
+  );
+}
 
 export function OiDistribution({
   selectedIndex,
@@ -475,99 +620,73 @@ export function OiDistribution({
       ) : (
         <div className="space-y-4 relative w-full pt-4">
 
-          {/* Main Chart Container */}
-          <div className="relative border border-border/60 rounded-xl p-4 bg-card/40 mt-3 pt-8 pb-14">
-
-            {/* Plot Workspace Grid (Y-axis + Bars Area) */}
-            <div className="flex h-[240px] w-full relative">
-
-              {/* Left Y-Axis Grid labels */}
-              <div className="flex flex-col justify-between text-[9px] font-bold text-muted-foreground w-12 text-right pr-2 select-none h-full font-mono">
-                {gridLevels.map((lvl) => (
-                  <span key={lvl}>{formatYAxisLabel(yAxisMax * lvl)}</span>
-                ))}
-              </div>
-
-              {/* Grid lines + Bars plot area */}
-              <div className="flex-1 h-full relative border-l border-b border-border/80">
-
-                {/* Horizontal Grid lines */}
-                {gridLevels.slice(0, 4).map((lvl) => (
-                  <div
-                    key={lvl}
-                    style={{ bottom: `${lvl * 100}%` }}
-                    className="absolute w-full border-t border-border/30 border-dashed"
+          {/* Main Chart Container with Recharts */}
+          <div className="relative border border-border/60 rounded-xl p-4 bg-card/40 mt-3 pt-6 pb-2">
+            <div className="w-full h-[280px]">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart
+                  data={distributionData}
+                  margin={{ top: 28, right: 16, left: 4, bottom: 25 }}
+                  barGap={3}
+                  barCategoryGap={distributionData && distributionData.length > 20 ? "15%" : "25%"}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.2)" />
+                  <XAxis
+                    dataKey="strike"
+                    tickLine={false}
+                    axisLine={{ stroke: "rgba(148, 163, 184, 0.4)" }}
+                    interval={0}
+                    tick={
+                      <CustomStrikeTick
+                        atmStrike={
+                          distributionData && distributionData[atmIdx]
+                            ? distributionData[atmIdx].strike
+                            : spotPrice
+                        }
+                      />
+                    }
+                    height={45}
                   />
-                ))}
-
-                {/* Vertical Spot Price Line */}
-                {spotLinePct >= 0 && spotLinePct <= 100 && (
-                  <div
-                    style={{ left: `${spotLinePct}%` }}
-                    className="absolute top-0 bottom-0 border-l border-dashed border-slate-400 dark:border-slate-600 z-0 flex flex-col justify-start"
-                  >
-                    {/* Spot Price tooltip badge at top */}
-                    <div className="absolute -top-7 -translate-x-1/2 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 shadow-md px-2 py-0.5 rounded-lg text-[9px] font-black font-mono tracking-tight whitespace-nowrap z-20 select-none">
-                      {selectedIndex} {spotPrice.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
-                    </div>
-                  </div>
-                )}
-
-                {/* Side-by-side Grouped Bars */}
-                <div className="absolute inset-0 flex justify-between px-1.5 select-none z-10">
-                  {distributionData.map((d) => {
-                    const putHeightPct = Math.min(100, (d.put / yAxisMax) * 100);
-                    const callHeightPct = Math.min(100, (d.call / yAxisMax) * 100);
-
-                    return (
-                      <div
-                        key={d.strike}
-                        className="h-full flex items-end justify-center gap-[2.5px] w-full max-w-[28px] mx-auto hover:bg-secondary/20 rounded-md transition-colors duration-150 cursor-help"
-                        onMouseMove={(e) => handleMouseMoveData(e, d)}
-                        onMouseLeave={() => setHoveredData(null)}
-                      >
-                        {/* Put Bar (Green) */}
-                        <div
-                          style={{ height: `${putHeightPct}%` }}
-                          className="w-[7px] bg-emerald-500 rounded-t-[1.5px] transition-all duration-300"
-                        />
-                        {/* Call Bar (Red) */}
-                        <div
-                          style={{ height: `${callHeightPct}%` }}
-                          className="w-[7px] bg-red-500 rounded-t-[1.5px] transition-all duration-300"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-
-              </div>
+                  <YAxis
+                    tickFormatter={formatYAxisLabel}
+                    tick={{ fill: "rgba(148, 163, 184, 0.8)", fontSize: 10, fontFamily: "monospace" }}
+                    tickLine={false}
+                    axisLine={false}
+                    width={48}
+                  />
+                  <RechartsTooltip content={<CustomChartTooltip />} cursor={{ fill: "rgba(59, 130, 246, 0.06)" }} />
+                  {distributionData && distributionData.length > 0 && (
+                    <ReferenceLine
+                      x={
+                        distributionData.reduce((best, d) =>
+                          Math.abs((d.strike || 0) - spotPrice) < Math.abs((best.strike || 0) - spotPrice) ? d : best, distributionData[0]
+                        )?.strike
+                      }
+                      stroke="rgba(148, 163, 184, 0.7)"
+                      strokeDasharray="3 3"
+                      strokeWidth={1.5}
+                      label={<SpotPriceBadge indexName={selectedIndex} spotPrice={spotPrice} />}
+                    />
+                  )}
+                  <Bar
+                    dataKey="put"
+                    name="Put OI"
+                    fill="#10B981"
+                    radius={[2, 2, 0, 0]}
+                    maxBarSize={18}
+                    isAnimationActive={false}
+                  />
+                  <Bar
+                    dataKey="call"
+                    name="Call OI"
+                    fill="#EF4444"
+                    radius={[2, 2, 0, 0]}
+                    maxBarSize={18}
+                    isAnimationActive={false}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
             </div>
-
-            {/* X-Axis Strike Price labels (Rotated 45 degrees) */}
-            <div className="flex w-full select-none pl-12 relative">
-              <div className="flex-1 relative mt-2">
-                {distributionData.map((d, idx) => {
-                  const isAtmLabel = idx === atmIdx;
-                  const pct = (idx / (distributionData.length - 1)) * 100;
-                  return (
-                    <div
-                      key={d.strike}
-                      className={`absolute text-[9px] font-bold font-mono whitespace-nowrap ${isAtmLabel ? "text-primary" : "text-muted-foreground/80"
-                        }`}
-                      style={{
-                        left: `${pct}%`,
-                        transform: "rotate(-45deg) translate(-12px, 4px)",
-                        transformOrigin: "top left"
-                      }}
-                    >
-                      {d.strike}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
           </div>
 
           {/* Legends centered at the bottom */}
@@ -804,9 +923,9 @@ export function OiDistribution({
 
           {/* Side-by-side Charts */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-            {/* Put Build Up vs Unwinding Chart (Bi-directional Zero-Centered) */}
+            {/* Put Build Up vs Unwinding Chart (Bi-directional Zero-Centered Recharts) */}
             <div className="border border-border/55 rounded-xl p-4 bg-white/20 dark:bg-slate-950/20 flex flex-col">
-              <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-1.5">
                   <svg className="w-4 h-4 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M7 12l3-3 3 3 4-4M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
@@ -823,100 +942,73 @@ export function OiDistribution({
               {(() => {
                 const absBuildUp = Math.abs(parseChangeNumber(displayData?.put_buildup));
                 const absUnwinding = Math.abs(parseChangeNumber(displayData?.put_unwinding));
-                const maxVal = Math.max(100000, Math.ceil(Math.max(absBuildUp, absUnwinding) * 1.25 / 100000) * 100000);
+                const maxVal = Math.max(100000, Math.ceil(Math.max(absBuildUp, absUnwinding) * 1.35 / 100000) * 100000);
 
-                const scaleTicks = [
-                  maxVal,
-                  maxVal * 0.5,
-                  0,
-                  -maxVal * 0.5,
-                  -maxVal
+                const putBarData = [
+                  {
+                    name: "Put Build Up",
+                    label: "Put Build Up (▲ UP)",
+                    val: absBuildUp,
+                    rawVal: displayData?.put_buildup,
+                    pct: displayData?.put_buildup_pct,
+                    isBuildup: true,
+                  },
+                  {
+                    name: "Put Unwinding",
+                    label: "Put Unwinding (▼ DOWN)",
+                    val: -absUnwinding,
+                    rawVal: displayData?.put_unwinding,
+                    pct: displayData?.put_unwinding_pct,
+                    isBuildup: false,
+                  },
                 ];
 
-                const buildUpH = Math.min(50, Math.max(0, (absBuildUp / maxVal) * 50));
-                const unwindH = Math.min(50, Math.max(0, (absUnwinding / maxVal) * 50));
-
                 return (
-                  <div className="space-y-4 flex flex-col">
-                    <div className="flex h-[220px] w-full relative">
-                      {/* Y-Axis Labels */}
-                      <div className="flex flex-col justify-between text-[9px] font-bold text-muted-foreground/70 w-16 text-right pr-2 select-none h-full font-mono">
-                        {scaleTicks.map((val) => (
-                          <span key={val}>{formatLakhsCr(val, true)}</span>
-                        ))}
-                      </div>
-
-                      {/* Plot Area */}
-                      <div className="flex-1 h-full relative border-l border-b border-border/80">
-                        {/* Grid lines */}
-                        {[0, 25, 50, 75, 100].map((pct) => (
-                          <div
-                            key={pct}
-                            style={{ top: `${pct}%` }}
-                            className={cn(
-                              "absolute w-full",
-                              pct === 50
-                                ? "border-t-2 border-slate-400 dark:border-slate-600 z-20"
-                                : "border-t border-border/30 border-dashed"
-                            )}
+                  <div className="space-y-2 flex flex-col">
+                    <div className="w-full h-[250px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={putBarData}
+                          margin={{ top: 32, right: 20, left: 10, bottom: 36 }}
+                        >
+                          <defs>
+                            <pattern id="greenStripePattern" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                              <line x1="0" y1="0" x2="0" y2="8" stroke="#10B981" strokeWidth="4" />
+                              <line x1="4" y1="0" x2="4" y2="8" stroke="rgba(16, 185, 129, 0.25)" strokeWidth="4" />
+                            </pattern>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.2)" />
+                          <XAxis
+                            dataKey="name"
+                            tickLine={false}
+                            axisLine={{ stroke: "rgba(148, 163, 184, 0.4)" }}
+                            tick={{ fill: "#10B981", fontSize: 10, fontWeight: "bold" }}
                           />
-                        ))}
-
-                        {/* Bars Container */}
-                        <div className="absolute inset-0 flex justify-around items-center select-none z-10 px-8">
-                          {/* Build Up Column (UPWARD above zero line) */}
-                          <div className="w-16 h-full relative flex justify-center items-center">
-                            {buildUpH > 0 ? (
-                              <>
-                                <div
-                                  style={{ height: `${buildUpH}%`, bottom: "50%" }}
-                                  className="absolute w-12 bg-emerald-500 rounded-t-md shadow-xs transition-all duration-300 z-10"
-                                />
-                                <span
-                                  style={{ bottom: `calc(50% + ${buildUpH}% + 4px)` }}
-                                  className="absolute text-[9px] font-black text-emerald-500 dark:text-emerald-400 font-mono text-center whitespace-nowrap z-30"
-                                >
-                                  {formatLakhsCr(displayData?.put_buildup)}
-                                  <br />
-                                  <span className="text-[8px] text-emerald-600/90">{formatPctVal(displayData?.put_buildup_pct)}</span>
-                                </span>
-                              </>
-                            ) : (
-                              <span style={{ bottom: "calc(50% + 4px)" }} className="absolute text-[9px] font-black text-emerald-500 font-mono">
-                                0
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Unwinding Column (DOWNWARD below zero line) */}
-                          <div className="w-16 h-full relative flex justify-center items-center">
-                            {unwindH > 0 ? (
-                              <>
-                                <div
-                                  style={{ height: `${unwindH}%`, top: "50%" }}
-                                  className="absolute w-12 border-2 border-emerald-500/80 pattern-stripe-green-bg rounded-b-md shadow-xs transition-all duration-300 z-10"
-                                />
-                                <span
-                                  style={{ top: `calc(50% + ${unwindH}% + 4px)` }}
-                                  className="absolute text-[9px] font-black text-emerald-600 dark:text-emerald-400 font-mono text-center whitespace-nowrap z-30"
-                                >
-                                  {formatLakhsCr(displayData?.put_unwinding)}
-                                  <br />
-                                  <span className="text-[8px] text-emerald-600/90">{formatPctVal(displayData?.put_unwinding_pct)}</span>
-                                </span>
-                              </>
-                            ) : (
-                              <span style={{ top: "calc(50% + 4px)" }} className="absolute text-[9px] font-black text-emerald-500 font-mono">
-                                0
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
+                          <YAxis
+                            domain={[-maxVal, maxVal]}
+                            tickFormatter={(v) => formatLakhsCr(v, true)}
+                            tick={{ fill: "rgba(148, 163, 184, 0.8)", fontSize: 9, fontFamily: "monospace" }}
+                            tickLine={false}
+                            axisLine={false}
+                            width={55}
+                          />
+                          <ReferenceLine y={0} stroke="rgba(148, 163, 184, 0.6)" strokeWidth={1.5} />
+                          <RechartsTooltip content={<CustomBuildUpTooltip />} cursor={{ fill: "rgba(16, 185, 129, 0.05)" }} />
+                          <Bar dataKey="val" maxBarSize={48} radius={[4, 4, 4, 4]} isAnimationActive={false}>
+                            {putBarData.map((entry, index) => (
+                              <Cell
+                                key={`cell-put-${index}`}
+                                fill={entry.isBuildup ? "#10B981" : "url(#greenStripePattern)"}
+                              />
+                            ))}
+                            <LabelList dataKey="val" content={<CustomBarValueLabel />} />
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
                     </div>
 
                     {/* Column Labels */}
-                    <div className="flex w-full select-none pl-16">
+                    <div className="flex w-full select-none pl-14">
                       <div className="w-1/2 text-center text-[10px] font-extrabold text-emerald-600 dark:text-emerald-400 uppercase">
                         Put Build Up (▲ UP)
                       </div>
@@ -926,7 +1018,7 @@ export function OiDistribution({
                     </div>
 
                     {/* Legends for PUT */}
-                    <div className="flex items-center justify-around text-[9px] font-bold text-muted-foreground uppercase pl-12 pt-2 border-t border-border/20">
+                    <div className="flex items-center justify-around text-[9px] font-bold text-muted-foreground uppercase pl-10 pt-2 border-t border-border/20">
                       <div className="flex items-center gap-1.5">
                         <span className="w-3 h-3 rounded bg-emerald-500 shadow-sm" />
                         <span>PUT Build Up (Added)</span>
@@ -941,9 +1033,9 @@ export function OiDistribution({
               })()}
             </div>
 
-            {/* Call Build Up vs Unwinding Chart (Bi-directional Zero-Centered) */}
+            {/* Call Build Up vs Unwinding Chart (Bi-directional Zero-Centered Recharts) */}
             <div className="border border-border/55 rounded-xl p-4 bg-white/20 dark:bg-slate-950/20 flex flex-col">
-              <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-1.5">
                   <svg className="w-4 h-4 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                     <path strokeLinecap="round" strokeLinejoin="round" d="M13 17h8m0 0V9m0 8l-8-8-4 4-6-6" />
@@ -960,100 +1052,75 @@ export function OiDistribution({
               {(() => {
                 const absBuildUp = Math.abs(parseChangeNumber(displayData?.call_buildup));
                 const absUnwinding = Math.abs(parseChangeNumber(displayData?.call_unwinding));
-                const maxVal = Math.max(100000, Math.ceil(Math.max(absBuildUp, absUnwinding) * 1.25 / 100000) * 100000);
+                const maxVal = Math.max(100000, Math.ceil(Math.max(absBuildUp, absUnwinding) * 1.35 / 100000) * 100000);
 
-                const scaleTicks = [
-                  maxVal,
-                  maxVal * 0.5,
-                  0,
-                  -maxVal * 0.5,
-                  -maxVal
+                const callBarData = [
+                  {
+                    name: "Call Build Up",
+                    label: "Call Build Up (▲ UP)",
+                    val: absBuildUp,
+                    rawVal: displayData?.call_buildup,
+                    pct: displayData?.call_buildup_pct,
+                    isBuildup: true,
+                  },
+                  {
+                    name: "Call Unwinding",
+                    label: "Call Unwinding (▼ DOWN)",
+                    val: -absUnwinding,
+                    rawVal: displayData?.call_unwinding,
+                    pct: displayData?.call_unwinding_pct,
+                    isBuildup: false,
+                  },
                 ];
 
-                const buildUpH = Math.min(50, Math.max(0, (absBuildUp / maxVal) * 50));
-                const unwindH = Math.min(50, Math.max(0, (absUnwinding / maxVal) * 50));
-
                 return (
-                  <div className="space-y-4 flex flex-col">
-                    <div className="flex h-[220px] w-full relative">
-                      {/* Y-Axis Labels */}
-                      <div className="flex flex-col justify-between text-[9px] font-bold text-muted-foreground/70 w-16 text-right pr-2 select-none h-full font-mono">
-                        {scaleTicks.map((val) => (
-                          <span key={val}>{formatLakhsCr(val, true)}</span>
-                        ))}
-                      </div>
-
-                      {/* Plot Area */}
-                      <div className="flex-1 h-full relative border-l border-b border-border/80">
-                        {/* Grid lines */}
-                        {[0, 25, 50, 75, 100].map((pct) => (
-                          <div
-                            key={pct}
-                            style={{ top: `${pct}%` }}
-                            className={cn(
-                              "absolute w-full",
-                              pct === 50
-                                ? "border-t-2 border-slate-400 dark:border-slate-600 z-20"
-                                : "border-t border-border/30 border-dashed"
-                            )}
+                  <div className="space-y-2 flex flex-col">
+                    <div className="w-full h-[250px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={callBarData}
+                          margin={{ top: 32, right: 20, left: 10, bottom: 36 }}
+                        >
+                          <defs>
+                            <pattern id="redStripePattern" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                              <line x1="0" y1="0" x2="0" y2="8" stroke="#EF4444" strokeWidth="4" />
+                              <line x1="4" y1="0" x2="4" y2="8" stroke="rgba(239, 68, 68, 0.25)" strokeWidth="4" />
+                            </pattern>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(148, 163, 184, 0.2)" />
+                          <XAxis
+                            dataKey="name"
+                            tickLine={false}
+                            axisLine={{ stroke: "rgba(148, 163, 184, 0.4)" }}
+                            tick={{ fill: "#EF4444", fontSize: 10, fontWeight: "bold" }}
                           />
-                        ))}
-
-                        {/* Bars Container */}
-                        <div className="absolute inset-0 flex justify-around items-center select-none z-10 px-8">
-                          {/* Build Up Column (UPWARD above zero line) */}
-                          <div className="w-16 h-full relative flex justify-center items-center">
-                            {buildUpH > 0 ? (
-                              <>
-                                <div
-                                  style={{ height: `${buildUpH}%`, bottom: "50%" }}
-                                  className="absolute w-12 bg-rose-500 rounded-t-md shadow-xs transition-all duration-300 z-10"
-                                />
-                                <span
-                                  style={{ bottom: `calc(50% + ${buildUpH}% + 4px)` }}
-                                  className="absolute text-[9px] font-black text-rose-500 dark:text-rose-400 font-mono text-center whitespace-nowrap z-30"
-                                >
-                                  {formatLakhsCr(displayData?.call_buildup)}
-                                  <br />
-                                  <span className="text-[8px] text-rose-600/90">{formatPctVal(displayData?.call_buildup_pct)}</span>
-                                </span>
-                              </>
-                            ) : (
-                              <span style={{ bottom: "calc(50% + 4px)" }} className="absolute text-[9px] font-black text-rose-500 font-mono">
-                                0
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Unwinding Column (DOWNWARD below zero line) */}
-                          <div className="w-16 h-full relative flex justify-center items-center">
-                            {unwindH > 0 ? (
-                              <>
-                                <div
-                                  style={{ height: `${unwindH}%`, top: "50%" }}
-                                  className="absolute w-12 border-2 border-rose-500/80 pattern-stripe-red-bg rounded-b-md shadow-xs transition-all duration-300 z-10"
-                                />
-                                <span
-                                  style={{ top: `calc(50% + ${unwindH}% + 4px)` }}
-                                  className="absolute text-[9px] font-black text-rose-600 dark:text-rose-400 font-mono text-center whitespace-nowrap z-30"
-                                >
-                                  {formatLakhsCr(displayData?.call_unwinding)}
-                                  <br />
-                                  <span className="text-[8px] text-rose-600/90">{formatPctVal(displayData?.call_unwinding_pct)}</span>
-                                </span>
-                              </>
-                            ) : (
-                              <span style={{ top: "calc(50% + 4px)" }} className="absolute text-[9px] font-black text-rose-500 font-mono">
-                                0
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
+                          <YAxis
+                            domain={[-maxVal, maxVal]}
+                            tickFormatter={(v) => formatLakhsCr(v, true)}
+                            tick={{ fill: "rgba(148, 163, 184, 0.8)", fontSize: 9, fontFamily: "monospace" }}
+                            tickLine={false}
+                            axisLine={false}
+                            width={55}
+                          />
+                          <ReferenceLine y={0} stroke="rgba(148, 163, 184, 0.6)" strokeWidth={1.5} />
+                          <RechartsTooltip content={<CustomBuildUpTooltip />} cursor={{ fill: "rgba(239, 68, 68, 0.05)" }} />
+                          <Bar dataKey="val" maxBarSize={48} radius={[4, 4, 4, 4]} isAnimationActive={false}>
+                            {callBarData.map((entry, index) => (
+                              <Cell
+                                key={`cell-call-${index}`}
+                                fill={entry.isBuildup ? "#EF4444" : "url(#redStripePattern)"}
+                              />
+                            ))}
+                            <LabelList dataKey="val" content={<CustomBarValueLabel />} />
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
                     </div>
 
+
+
                     {/* Column Labels */}
-                    <div className="flex w-full select-none pl-16">
+                    <div className="flex w-full select-none pl-14">
                       <div className="w-1/2 text-center text-[10px] font-extrabold text-rose-600 dark:text-rose-400 uppercase">
                         Call Build Up (▲ UP)
                       </div>
@@ -1063,7 +1130,7 @@ export function OiDistribution({
                     </div>
 
                     {/* Legends for CALL */}
-                    <div className="flex items-center justify-around text-[9px] font-bold text-muted-foreground uppercase pl-12 pt-2 border-t border-border/20">
+                    <div className="flex items-center justify-around text-[9px] font-bold text-muted-foreground uppercase pl-10 pt-2 border-t border-border/20">
                       <div className="flex items-center gap-1.5">
                         <span className="w-3 h-3 rounded bg-rose-500 shadow-sm" />
                         <span>CALL Build Up (Added)</span>
@@ -1078,6 +1145,7 @@ export function OiDistribution({
               })()}
             </div>
           </div>
+
 
           {/* Definitions Footer Bar */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-4 border-t border-border/40 text-[9px] text-muted-foreground font-semibold">

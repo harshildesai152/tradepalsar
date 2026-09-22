@@ -33,8 +33,8 @@ def test_expected_buckets_spans_the_window():
 def test_today_is_capped_at_the_current_bucket():
     """Nothing to serve for a slot the market has not reached; generating them
     would make the cache chase keys that can never exist."""
-    out = expected_buckets(DAY, time(9, 15), None, 5, to_ist(datetime(2026, 9, 22, 9, 27)))
-    assert [b.strftime("%H:%M") for b in out] == ["09:15", "09:20", "09:25"]
+    out = expected_buckets(DAY, time(9, 15), None, 3, to_ist(datetime(2026, 9, 22, 9, 27)))
+    assert [b.strftime("%H:%M") for b in out] == ["09:15", "09:18", "09:21", "09:24", "09:27"]
 
 
 def test_past_days_are_not_capped():

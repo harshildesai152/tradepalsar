@@ -404,8 +404,8 @@ export default function OIAnalyticsChart() {
               strokeWidth={1.3}
               label={<SpotBadge text={`${instrument.label} ${instrument.spot.toLocaleString("en-IN")}`} />}
             />
-            <Bar dataKey="putOiChange" name="Put OI chg" fill="#48C97C" radius={[2, 2, 0, 0]} />
-            <Bar dataKey="callOiChange" name="Call OI chg" fill="#EF6A5F" radius={[2, 2, 0, 0]} />
+            <Bar dataKey="putOiChange" name="Put OI chg" fill="#48C97C" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+            <Bar dataKey="callOiChange" name="Call OI chg" fill="#EF6A5F" radius={[2, 2, 0, 0]} isAnimationActive={false} />
           </ComposedChart>
         </ResponsiveContainer>
       </div>

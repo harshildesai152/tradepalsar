@@ -2,6 +2,7 @@
 
 import React from "react";
 import { cn } from "@/lib/utils";
+import { ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 
 export function BullsBearsOiChart({ oiData, loading, className }) {
   if (loading) {
@@ -79,6 +80,20 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
 
   const needleAngle = getNeedleAngle(pcr);
 
+  // Recharts Data for Donut Ring
+  const donutData = [
+    { name: "Call OI", value: callOi > 0 ? callOi : 50, color: "#22c55e" },
+    { name: "Put OI", value: putOi > 0 ? putOi : 50, color: "#ef4444" },
+  ];
+
+  // Recharts Data for Market Sentiment Gauge Arc
+  const gaugeSegments = [
+    { name: "Bearish Strong", value: 25, color: "#ef4444" },
+    { name: "Bearish Mild", value: 25, color: "#fca5a5" },
+    { name: "Bullish Mild", value: 25, color: "#86efac" },
+    { name: "Bullish Strong", value: 25, color: "#22c55e" },
+  ];
+
   return (
     <div className={cn("grid grid-cols-1 md:grid-cols-2 gap-5 w-full select-none", className)}>
       
@@ -98,31 +113,44 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
 
         {/* Card Body: Donut on Left + Stats Box on Right */}
         <div className="flex items-center justify-between gap-4 my-auto">
-          {/* Left: Donut Chart */}
+          {/* Left: Donut Chart using Recharts */}
           <div className="relative flex items-center justify-center w-36 h-36 shrink-0">
-            <div
-              style={{
-                background: `conic-gradient(#22c55e 0% ${callPct}%, #ef4444 ${callPct}% 100%)`
-              }}
-              className="w-36 h-36 rounded-full relative flex items-center justify-center shadow-sm"
-            >
-              {/* Callout percentage labels on ring */}
-              <div className="absolute top-2 left-1 text-[10px] font-black text-red-500 bg-card/90 px-1 rounded shadow-xs border border-red-500/20">
-                {putPctStr}
-              </div>
-              <div className="absolute bottom-2 right-1 text-[10px] font-black text-emerald-500 bg-card/90 px-1 rounded shadow-xs border border-emerald-500/20">
-                {callPctStr}
-              </div>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={donutData}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={46}
+                  outerRadius={65}
+                  startAngle={90}
+                  endAngle={-270}
+                  dataKey="value"
+                  stroke="none"
+                  isAnimationActive={false}
+                >
+                  <Cell key="cell-call" fill="#22c55e" />
+                  <Cell key="cell-put" fill="#ef4444" />
+                </Pie>
+              </PieChart>
+            </ResponsiveContainer>
 
-              {/* Inner Hole */}
-              <div className="w-24 h-24 rounded-full bg-card flex flex-col items-center justify-center shadow-inner text-center p-1">
-                <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono leading-tight">
-                  {formattedTotalOi}
-                </span>
-                <span className="text-[10px] font-medium text-muted-foreground mt-0.5">
-                  Total OI
-                </span>
-              </div>
+            {/* Callout percentage labels on ring */}
+            <div className="absolute top-2 left-1 text-[10px] font-black text-red-500 bg-card/90 px-1 rounded shadow-xs border border-red-500/20 pointer-events-none">
+              {putPctStr}
+            </div>
+            <div className="absolute bottom-2 right-1 text-[10px] font-black text-emerald-500 bg-card/90 px-1 rounded shadow-xs border border-emerald-500/20 pointer-events-none">
+              {callPctStr}
+            </div>
+
+            {/* Inner Hole */}
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
+              <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono leading-tight">
+                {formattedTotalOi}
+              </span>
+              <span className="text-[10px] font-medium text-muted-foreground mt-0.5">
+                Total OI
+              </span>
             </div>
           </div>
 
@@ -177,38 +205,45 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
           </div>
         </div>
 
-        {/* Card Body: Semi-circle Arc Gauge */}
+        {/* Card Body: Semi-circle Arc Gauge using Recharts */}
         <div className="flex flex-col items-center justify-center relative w-full pt-1 my-auto">
-          {/* SVG Gauge */}
+          {/* Recharts Semi-circle Pie Gauge */}
           <div className="relative w-full max-w-[220px] h-[110px] flex items-center justify-center">
-            <svg viewBox="0 0 200 110" className="w-full h-full overflow-visible">
-              <defs>
-                <linearGradient id="sentimentGradient" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#ef4444" />
-                  <stop offset="45%" stopColor="#fca5a5" />
-                  <stop offset="55%" stopColor="#86efac" />
-                  <stop offset="100%" stopColor="#22c55e" />
-                </linearGradient>
-              </defs>
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                <Pie
+                  data={gaugeSegments}
+                  cx="50%"
+                  cy="90%"
+                  startAngle={180}
+                  endAngle={0}
+                  innerRadius={65}
+                  outerRadius={82}
+                  paddingAngle={0}
+                  dataKey="value"
+                  stroke="none"
+                  isAnimationActive={false}
+                >
+                  {gaugeSegments.map((entry, index) => (
+                    <Cell key={`gauge-cell-${index}`} fill={entry.color} />
+                  ))}
+                </Pie>
+              </PieChart>
+            </ResponsiveContainer>
 
-              {/* Outer colored Arc */}
-              <path
-                d="M 20 100 A 80 80 0 0 1 180 100"
-                fill="none"
-                stroke="url(#sentimentGradient)"
-                strokeWidth="16"
-                strokeLinecap="round"
-              />
-
-              {/* Rotating Needle Pointer */}
-              <g transform={`rotate(${needleAngle}, 100, 100)`} className="transition-transform duration-700 ease-out">
+            {/* Rotating Needle Pointer */}
+            <svg
+              viewBox="0 0 200 110"
+              className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+            >
+              <g transform={`rotate(${needleAngle}, 100, 100)`}>
                 <line x1="100" y1="100" x2="100" y2="34" stroke="#1e293b" strokeWidth="4" strokeLinecap="round" className="dark:stroke-slate-100" />
                 <circle cx="100" cy="100" r="6" fill="#1e293b" className="dark:fill-slate-100" />
               </g>
             </svg>
 
             {/* Center PCR Text inside Arc */}
-            <div className="absolute bottom-1 left-1/2 -translate-x-1/2 flex flex-col items-center text-center">
+            <div className="absolute bottom-1 left-1/2 -translate-x-1/2 flex flex-col items-center text-center pointer-events-none">
               <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono leading-none">
                 {pcrStr}
               </span>

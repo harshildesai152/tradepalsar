@@ -19,6 +19,8 @@ export function AuthInitializer({ children }) {
       const isAuthPath = pathname.startsWith("/login");
       const isProtectedPath =
         pathname.startsWith("/oianalytics") ||
+        pathname.startsWith("/buildup") ||
+        pathname.startsWith("/stock-oi") ||
         pathname.startsWith("/sectorscope") ||
         pathname.startsWith("/cz") ||
         pathname.startsWith("/signals") ||

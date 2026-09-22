@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 class OIStrikeRow(BaseModel):
     """One strike's Call/Put state at a point in time."""
 
+    bucket: str | None = None
     strike: float
     call_oi: float = 0.0
     put_oi: float = 0.0

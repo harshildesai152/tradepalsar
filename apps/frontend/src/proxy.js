@@ -5,6 +5,8 @@ import { NextResponse } from "next/server";
 // protection agree on every route.
 const PROTECTED_PREFIXES = [
   "/oianalytics",
+  "/buildup",
+  "/stock-oi",
   "/sectorscope",
   "/signals",
   "/cz",
@@ -52,6 +54,8 @@ export const config = {
   matcher: [
     "/login",
     "/oianalytics/:path*",
+    "/buildup/:path*",
+    "/stock-oi/:path*",
     "/sectorscope/:path*",
     "/signals/:path*",
     "/cz/:path*",

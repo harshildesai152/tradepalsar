@@ -10,6 +10,20 @@ const nextConfig = {
     buildActivity: false,
     appIsrStatus: false,
   },
+  async redirects() {
+    return [
+      {
+        source: "/buildup",
+        destination: "/oianalytics/buildup",
+        permanent: true,
+      },
+      {
+        source: "/stock-oi",
+        destination: "/oianalytics/stock-oi",
+        permanent: true,
+      },
+    ];
+  },
   async rewrites() {
     return [
       {

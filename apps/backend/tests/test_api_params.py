@@ -82,7 +82,7 @@ def test_accepts_every_allowed_interval(interval):
     assert OIHistoryQuery.from_raw(interval=interval).interval == interval
 
 
-@pytest.mark.parametrize("interval", [0, 3, 7, 4, 45, -5, 1440])
+@pytest.mark.parametrize("interval", [0, 1, 7, 4, 45, -5, 1440])
 def test_rejects_intervals_that_do_not_divide_the_bucket(interval):
     """A non-multiple would straddle stored rows and yield ragged windows."""
     with pytest.raises(HTTPException) as e:
