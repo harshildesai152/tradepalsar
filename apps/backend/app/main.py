@@ -629,9 +629,7 @@ async def _consume_feed(app: FastAPI) -> None:
                         if settings.persistence_enabled and settings.persist_candles:
                             now = _dtoi.now(_ISToi)
                             in_session = now.weekday() < 5 and _MOoi <= now.time() <= _MCoi
-                            bucket = now.replace(
-                                minute=(now.minute // 5) * 5, second=0, microsecond=0
-                            )
+                            bucket = floor_to_bucket(now)
                             if in_session and bucket != last_oi_bucket:
                                 try:
                                     n = await repository.save_oi_5m(bucket, oi_raw)

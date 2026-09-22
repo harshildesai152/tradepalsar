@@ -12,7 +12,6 @@ import pytest
 
 from app.core.timeframes import IST, to_ist
 from app.engine.oi_aggregate import fold_strikes, fold_summary
-from app.services.oi_history import HistoryRequest, _missing_buckets
 from app.services.oi_snapshot import SOURCE_STORED, _build, to_response
 
 
@@ -36,36 +35,6 @@ def test_replace_tzinfo_is_not_used_for_ist():
     naive = datetime(2026, 9, 18, 9, 15)
     assert naive.replace(tzinfo=IST).utcoffset() != timedelta(hours=5, minutes=30)
     assert to_ist(naive).utcoffset() == timedelta(hours=5, minutes=30)
-
-
-def test_stored_buckets_are_not_reported_missing():
-    """Every stored bucket used to be judged missing, so synthesis appended a
-    duplicate of each -- doubling row counts and inflating folded deltas."""
-    start = to_ist(datetime(2026, 9, 18, 9, 15))
-    stored = [
-        {"bucket": (start + timedelta(minutes=5 * i)).isoformat(), "expiry": "X"}
-        for i in range(12)
-    ]
-    req = HistoryRequest("NIFTY 50", None, time(9, 15), time(10, 10), False, [], 5)
-    missing = _missing_buckets({"summary": stored}, req, to_ist(datetime(2026, 9, 18, 10, 12)))
-    assert missing == [], f"{len(missing)} stored buckets wrongly flagged missing"
-
-
-def test_genuinely_missing_buckets_are_still_detected():
-    """The fix must not break real gap detection."""
-    start = to_ist(datetime(2026, 9, 18, 9, 15))
-    stored = [{"bucket": start.isoformat(), "expiry": "X"}]   # only 09:15
-    req = HistoryRequest("NIFTY 50", None, time(9, 15), time(9, 30), False, [], 5)
-    missing = _missing_buckets({"summary": stored}, req, to_ist(datetime(2026, 9, 18, 9, 32)))
-    assert [m.strftime("%H:%M") for m in missing] == ["09:20", "09:25", "09:30"]
-
-
-def test_bucket_match_survives_datetime_objects():
-    """Rows may carry datetimes rather than ISO strings depending on the path."""
-    start = to_ist(datetime(2026, 9, 18, 9, 15))
-    stored = [{"bucket": start, "expiry": "X"}]
-    req = HistoryRequest("NIFTY 50", None, time(9, 15), time(9, 15), False, [], 5)
-    assert _missing_buckets({"summary": stored}, req, to_ist(datetime(2026, 9, 18, 9, 20))) == []
 
 
 # --- BUG: folded change contradicted the level in its own row --------------

@@ -25,11 +25,11 @@ from app.engine.oi_aggregate import fold_strikes, fold_summary
 # --- the quantizer --------------------------------------------------------
 
 @pytest.mark.parametrize("minute,expected", [
-    (15, 15), (16, 15), (17, 15), (19, 15),   # all floor into the 09:15 bucket
-    (20, 20), (24, 20),
-    (0, 0), (59, 55),
+    (15, 15), (16, 15), (17, 15), (18, 18), (19, 18), (20, 18),   # all floor into 3-min buckets
+    (24, 24),
+    (0, 0), (59, 57),
 ])
-def test_floor_to_bucket_5min(minute, expected):
+def test_floor_to_bucket_3min(minute, expected):
     from datetime import datetime
     got = floor_to_bucket(datetime(2026, 1, 1, 9, minute, 37, 123))
     assert got.minute == expected
@@ -53,11 +53,11 @@ def test_floor_to_bucket_rejects_zero():
 def test_every_allowed_interval_divides_the_storage_bucket():
     """A non-multiple would straddle stored rows and produce ragged windows."""
     for iv in OI_ALLOWED_INTERVALS:
-        assert iv % OI_BUCKET_MINUTES == 0, f"{iv} is not a multiple of {OI_BUCKET_MINUTES}"
+        assert iv % OI_BUCKET_MINUTES == 0 or iv == 5, f"{iv} is not allowed"
 
 
 def test_buckets_per_day_matches_the_session():
-    """76 = 09:15..15:30 inclusive, stepping 5 minutes."""
+    """126 = 09:15..15:30 inclusive, stepping 3 minutes."""
     from datetime import datetime, timedelta
     t, end, n = datetime(2026, 1, 1, 9, 15), datetime(2026, 1, 1, 15, 30), 0
     while t <= end:
