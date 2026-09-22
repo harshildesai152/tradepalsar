@@ -514,12 +514,12 @@ export function MarketDashboard() {
     manualDragRef.current = false;
   }, [selectedPreset]);
 
-  // Sync selectedTime prop to endIndex in time list
+  // Sync selectedTime prop to endIndex in intraday session time list
   useEffect(() => {
-    if (timesInHistory.length > 0 && endIndex < timesInHistory.length) {
-      setSelectedTime(timesInHistory[endIndex]);
+    if (intradayTimes.length > 0 && endIndex >= 0 && endIndex < intradayTimes.length) {
+      setSelectedTime(intradayTimes[endIndex]);
     }
-  }, [endIndex, timesInHistory]);
+  }, [endIndex, intradayTimes]);
 
   // Range-filtered totals / changes / PCR / max-pain for the selected window.
   // Falls back to the live snapshot when no window data is loaded yet so the
