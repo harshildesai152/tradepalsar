@@ -142,7 +142,16 @@ export function TrendsGrid({ D, S, showTip, hideTip, theme }) {
         padding: 0,
       }}
     >
-      <section className="panel c4">
+      <section className="panel c12">
+        <div className="ph">
+          <div>
+            <h3>Cumulative build-up vs spot</h3>
+            <p>Call and put OI added since the open</p>
+          </div>
+        </div>
+        <div className="chart" id="chCum" ref={cumRef}></div>
+      </section>
+      <section className="panel c6">
         <div className="ph">
           <div>
             <h3>PCR (OI) trend</h3>
@@ -151,7 +160,7 @@ export function TrendsGrid({ D, S, showTip, hideTip, theme }) {
         </div>
         <div className="chart" id="chPcr" ref={pcrRef}></div>
       </section>
-      <section className="panel c4">
+      <section className="panel c6">
         <div className="ph">
           <div>
             <h3>Max pain migration</h3>
@@ -159,15 +168,6 @@ export function TrendsGrid({ D, S, showTip, hideTip, theme }) {
           </div>
         </div>
         <div className="chart" id="chPain" ref={painRef}></div>
-      </section>
-      <section className="panel c4">
-        <div className="ph">
-          <div>
-            <h3>Cumulative build-up vs spot</h3>
-            <p>Call and put OI added since the open</p>
-          </div>
-        </div>
-        <div className="chart" id="chCum" ref={cumRef}></div>
       </section>
     </div>
   );

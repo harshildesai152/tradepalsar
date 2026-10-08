@@ -197,6 +197,12 @@ async def _load_via_bucket_cache(app, orch, req: HistoryRequest, now_ist: dateti
     }
 
 
+def fill_missing_buckets(result: dict, req: HistoryRequest, now_ist: datetime) -> dict:
+    """Disabled: never synthesize, forward-fill, or generate missing bucket records."""
+    return result
+
+
+
 async def load_history(app, orch, req: HistoryRequest) -> dict:
     """The full read: cache, storage, gap fill, backfill enqueue, cache write."""
     from app.core.config import get_settings
@@ -237,6 +243,7 @@ async def load_history(app, orch, req: HistoryRequest) -> dict:
             )
         result["cached"] = False
 
+    result = fill_missing_buckets(result, req, now_ist)
     result = enqueue_missing_expiries(app, result, req)
     result["interval"] = req.interval
 

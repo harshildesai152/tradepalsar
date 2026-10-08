@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { num, fmt, timeOf, atmIdx } from '../utils/buildupEngine';
 
 const SIDES = [
@@ -12,30 +12,52 @@ const SIDES = [
 
 export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
   const containerRef = useRef(null);
+  const [activeCol, setActiveCol] = useState(null);
+  const [activeRow, setActiveRow] = useState(null);
 
-  if (!D) return null;
+  // Auto-scroll to the rightmost column when data or state updates
+  useEffect(() => {
+    if (containerRef.current) {
+      containerRef.current.scrollLeft = containerRef.current.scrollWidth;
+    }
+  }, [D, S.bn, S.range]);
 
-  const t = S.t,
-    n = S.bn,
-    cols = [{ base: true, a: 0, b: 0 }];
-  for (let s = 1; s <= t; s += n) cols.push({ a: s, b: Math.min(s + n - 1, t) });
-  const ai = atmIdx(D, t),
-    lo = Math.max(0, ai - S.range),
-    hi = Math.min(D.n - 1, ai + S.range);
+  if (!D || !D.NB) return null;
+
+  const t = Math.max(0, Math.min(S.t ?? 0, D.NB - 1));
+  const n = S.bn || 5;
+
+  const cols = [{ base: true, a: 0, b: 0 }];
+  for (let s = 1; s <= t; s += n) {
+    cols.push({ a: s, b: Math.min(s + n - 1, t) });
+  }
+
+  const ai = atmIdx(D, t);
+  const range = S.range || 10;
+  const lo = Math.max(0, ai - range);
+  const hi = Math.min((D.n || 1) - 1, ai + range);
   const rows = [];
   for (let i = hi; i >= lo; i--) rows.push(i);
-  const cwI = D.callWall[t],
-    pwI = D.putWall[t];
+
+  const cwI = D.callWall?.[t] ?? -1;
+  const pwI = D.putWall?.[t] ?? -1;
 
   const val = (side, i, c) => {
+    if (!D || !c) return 0;
     const cc = side === 'c' ? D.cC : D.cP;
-    return S.metric === 'cum' ? cc[c.b][i] : cc[c.b][i] - cc[c.a - 1][i];
+    if (!cc || !cc.length) return 0;
+    const safeB = Math.max(0, Math.min(c.b ?? 0, (D.NB || 1) - 1));
+    const safeA = Math.max(0, Math.min(Math.max(0, (c.a ?? 1) - 1), (D.NB || 1) - 1));
+    const safeI = Math.max(0, Math.min(i ?? 0, (D.n || 1) - 1));
+    const valB = cc[safeB]?.[safeI] ?? 0;
+    const valA = c.a > 0 && cc[safeA] ? cc[safeA][safeI] ?? 0 : 0;
+    return S.metric === 'cum' ? valB : valB - valA;
   };
 
   const cell = (i, c) => {
     if (c.base) {
-      const C = D.oiC[0][i],
-        P = D.oiP[0][i];
+      const C = D.oiC?.[0]?.[i] ?? 0;
+      const P = D.oiP?.[0]?.[i] ?? 0;
       return S.side === 'call'
         ? [C]
         : S.side === 'put'
@@ -50,9 +72,27 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     return [val('p', i, c) - val('c', i, c)];
   };
 
-  const cumM = S.metric === 'cum',
-    sLo = cumM ? 1e5 : 1e4,
-    sHi = cumM ? 1e7 : 1e6;
+  // Percentage change vs 9:15 open for a given OI series at bucket b, strike i
+  const pctChange = (oiArr, b, i) => {
+    if (!oiArr || !oiArr[0]) return null;
+    const safeI = Math.max(0, Math.min(i ?? 0, (D.n || 1) - 1));
+    const safeB = Math.max(0, Math.min(b ?? 0, (D.NB || 1) - 1));
+    const base = oiArr[0]?.[safeI];
+    const cur = oiArr[safeB]?.[safeI];
+    if (!base || base === 0 || cur === undefined) return null;
+    return ((cur - base) / base) * 100;
+  };
+
+  const fmtPct = (v) => {
+    if (v === null || v === undefined || isNaN(v)) return '—';
+    const s = v >= 0 ? '+' : '−';
+    return s + Math.abs(v).toFixed(2) + '%';
+  };
+
+  const cumM = S.metric === 'cum';
+  const sLo = cumM ? 1e5 : 1e4;
+  const sHi = cumM ? 1e7 : 1e6;
+
   const al = (v) => {
     const a = Math.abs(v);
     return a < sLo
@@ -69,185 +109,95 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
   const lab = (v) =>
     v === 0 ? '·' : `<span class="ar">${v > 0 ? '▲' : '▼'}</span>${fmt(Math.abs(v))}`;
 
-  const wide = S.side === 'split',
-    sdList = wide
-      ? ['c', 'p']
-      : S.side === 'call'
-      ? ['c']
-      : S.side === 'put'
-      ? ['p']
-      : ['n'];
+  const wide = S.side === 'split';
+  const sdList = wide
+    ? ['c', 'p']
+    : S.side === 'call'
+    ? ['c']
+    : S.side === 'put'
+    ? ['p']
+    : ['n'];
   const cpLabel =
     S.side === 'call' ? 'Call' : S.side === 'put' ? 'Put' : 'Put − Call';
 
-  /* Build table HTML string */
-  let h = `<table class="hmt ${wide ? 'wide' : ''}"><thead><tr><th class="k">Strike</th>`;
-  cols.forEach(
-    (c, j) =>
-      (h += `<th data-c="${j}" class="${c.base ? 'base' : ''}${
-        j === cols.length - 1 ? ' last' : ''
-      }">${timeOf(c.b)}${c.base ? '<span class="bh">OI</span>' : ''}</th>`)
-  );
-  h += `</tr><tr class="sp"><th class="k">Spot</th>`;
-  cols.forEach(
-    (c, j) =>
-      (h += `<th data-c="${j}" class="${c.base ? 'base' : ''}">${Math.round(
-        D.spot[c.b]
-      )}</th>`)
-  );
-  h += `</tr><tr class="cp"><th class="k">${wide ? 'Call · Put' : ''}</th>`;
-  cols.forEach((c, j) => {
-    const b = c.base ? 'base' : '';
-    h += wide
-      ? `<th data-c="${j}" class="sp2 ${b}"><div><span class="lc">Call</span><span class="lp">Put</span></div></th>`
-      : `<th data-c="${j}" class="${b} ${
-          S.side === 'call' ? 'lc' : S.side === 'put' ? 'lp' : ''
-        }">${cpLabel}</th>`;
-  });
-  h += '</tr></thead><tbody>';
+  /* Handlers for Tooltips */
+  const handleCellMouseMove = (rIdx, c, e) => {
+    const strikePrice = D.K?.[rIdx];
+    if (strikePrice === undefined) return;
 
-  rows.forEach((i) => {
-    const tags =
-      (i === ai ? '<span class="wt atm">ATM</span>' : '') +
-      (i === cwI ? '<span class="wt cw">Call wall</span>' : '') +
-      (i === pwI ? '<span class="wt pw">Put wall</span>' : '');
-    const isSel = S.legs.some((l) => l.k === D.K[i]);
-    h += `<tr class="${i === ai ? 'atmrow' : ''}"><th class="k ${
-      isSel ? 'sel' : ''
-    }" data-k="${D.K[i]}" title="Add or remove ${num(D.K[i])} in the comparison">${num(
-      D.K[i]
-    )}${tags}</th>`;
-    cols.forEach((c, j) => {
-      const vs = cell(i, c),
-        at = atmIdx(D, c.b) === i ? ' at' : '',
-        bs = c.base ? ' base' : '';
-      if (c.base) {
-        h += `<td class="spl${bs}${at}" data-r="${i}" data-c="${j}"><div class="${
-          vs.length === 1 ? 'one' : ''
-        }">${vs
-          .map(
-            (v, q) =>
-              `<span class="${tone(v, sdList[q])}" style="--a:${alB(v).toFixed(
-                2
-              )}">${v === 0 ? '·' : fmt(v, sdList[q] === 'n')}</span>`
-          )
-          .join('')}</div></td>`;
-      } else if (wide) {
-        h += `<td class="spl${at}" data-r="${i}" data-c="${j}"><div>${vs
-          .map(
-            (v, q) =>
-              `<span class="${tone(v, q ? 'p' : 'c')}${dark(v)}" style="--a:${al(
-                v
-              ).toFixed(2)}">${lab(v)}</span>`
-          )
-          .join('')}</div></td>`;
-      } else {
-        const v = vs[0],
-          cl = tone(v, sdList[0]);
-        h += `<td class="${cl}${dark(v)}${at}" data-r="${i}" data-c="${j}" style="--a:${al(
-          v
-        ).toFixed(2)}">${lab(v)}</td>`;
-      }
-    });
-    h += '</tr>';
-  });
-  h += '</tbody></table>';
+    const safeB = Math.max(0, Math.min(c.b ?? 0, (D.NB || 1) - 1));
+    const safeAPrev = Math.max(0, Math.min(Math.max(0, (c.a ?? 1) - 1), (D.NB || 1) - 1));
+    const safeI = Math.max(0, Math.min(rIdx, (D.n || 1) - 1));
 
-  /* Attach DOM event listeners */
-  useEffect(() => {
-    const hm = containerRef.current;
-    if (!hm) return;
-
-    hm.scrollLeft = hm.scrollWidth;
-    const tb = hm.querySelector('table');
-    if (!tb) return;
-
-    let prev = [];
-
-    const onMouseOver = (e) => {
-      prev.forEach((x) => x.classList.remove('hl'));
-      prev = [];
-      const td = e.target.closest('td');
-      if (!td) {
-        hideTip();
-        return;
-      }
-      const r = +td.dataset.r,
-        cI = +td.dataset.c;
-      hm.querySelectorAll(`th[data-c="${cI}"]`).forEach((x) => {
-        x.classList.add('hl');
-        prev.push(x);
-      });
-      const rh = tb.querySelector(`th.k[data-k="${D.K[r]}"]`);
-      if (rh) {
-        rh.classList.add('hl');
-        prev.push(rh);
-      }
-    };
-
-    const onMouseMove = (e) => {
-      const td = e.target.closest('td');
-      if (!td) return;
-      const r = +td.dataset.r,
-        c = cols[+td.dataset.c];
-      if (c.base) {
-        showTip(
-          `<b>${num(D.K[r])}</b> at ${timeOf(0)}<div class="r"><span>Call OI</span><span class="m">${fmt(
-            D.oiC[0][r]
-          )}</span></div><div class="r"><span>Put OI</span><span class="m">${fmt(
-            D.oiP[0][r]
-          )}</span></div>`,
-          e
-        );
-        return;
-      }
-      const cv = val('c', r, c),
-        pv = val('p', r, c),
-        sp = (v) => `<span class="m">${v === 0 ? '0' : fmt(v, true)}</span>`;
-      const span =
-        S.metric === 'cum'
-          ? `${timeOf(0)} to ${timeOf(c.b)}`
-          : `${timeOf(c.a - 1)} to ${timeOf(c.b)}`;
+    if (c.base) {
+      const callOI = D.oiC?.[0]?.[safeI] ?? 0;
+      const putOI = D.oiP?.[0]?.[safeI] ?? 0;
+      const callPct = pctChange(D.oiC, 0, safeI);
+      const putPct = pctChange(D.oiP, 0, safeI);
       showTip(
-        `<b>${num(
-          D.K[r]
-        )}</b> · ${span}<div class="r"><span>Call change</span>${sp(
-          cv
-        )}</div><div class="r"><span>Put change</span>${sp(
-          pv
-        )}</div><div class="r"><span>Call OI</span><span class="m">${fmt(
-          D.oiC[c.b][r]
-        )}</span></div><div class="r"><span>Put OI</span><span class="m">${fmt(
-          D.oiP[c.b][r]
-        )}</span></div>`,
+        `<b>${num(strikePrice)}</b> at ${timeOf(0, D.timestamps)}<div class="r"><span>Call OI</span><span class="m">${fmt(callOI)}</span>${callPct != null ? `<span class="pct">${callPct >= 0 ? '+' : '−'}${Math.abs(callPct).toFixed(2)}%</span>` : ''}</div><div class="r"><span>Put OI</span><span class="m">${fmt(putOI)}</span>${putPct != null ? `<span class="pct">${putPct >= 0 ? '+' : '−'}${Math.abs(putPct).toFixed(2)}%</span>` : ''}</div>`,
         e
       );
-    };
+      return;
+    }
 
-    const onMouseLeave = () => {
-      prev.forEach((x) => x.classList.remove('hl'));
-      hideTip();
-    };
+    const cv = val('c', safeI, c);
+    const pv = val('p', safeI, c);
+    const callOI = D.oiC?.[safeB]?.[safeI] ?? 0;
+    const putOI = D.oiP?.[safeB]?.[safeI] ?? 0;
+    const cPct = pctChange(D.oiC, safeB, safeI);
+    const pPct = pctChange(D.oiP, safeB, safeI);
 
-    const onClickTh = (e) => {
-      const th = e.target.closest('th.k[data-k]');
-      if (th && onToggleLeg) {
-        onToggleLeg(+th.dataset.k);
-      }
-    };
+    const sp = (v) => `<span class="m">${v === 0 ? '0' : fmt(v, true)}</span>`;
+    const span =
+      S.metric === 'cum'
+        ? `${timeOf(0, D.timestamps)} to ${timeOf(safeB, D.timestamps)}`
+        : `${timeOf(safeAPrev, D.timestamps)} to ${timeOf(safeB, D.timestamps)}`;
 
-    tb.addEventListener('mouseover', onMouseOver);
-    tb.addEventListener('mousemove', onMouseMove);
-    tb.addEventListener('mouseleave', onMouseLeave);
-    tb.addEventListener('click', onClickTh);
+    showTip(
+      `<b>${num(
+        strikePrice
+      )}</b> · ${span}<div class="r"><span>Call change</span>${sp(
+        cv
+      )}${cPct != null ? `<span class="pct">${cPct >= 0 ? '+' : '−'}${Math.abs(cPct).toFixed(2)}%</span>` : ''}</div><div class="r"><span>Put change</span>${sp(
+        pv
+      )}${pPct != null ? `<span class="pct">${pPct >= 0 ? '+' : '−'}${Math.abs(pPct).toFixed(2)}%</span>` : ''}</div><div class="r"><span>Call OI</span><span class="m">${fmt(
+        callOI
+      )}</span></div><div class="r"><span>Put OI</span><span class="m">${fmt(
+        putOI
+      )}</span></div>`,
+      e
+    );
+  };
 
-    return () => {
-      tb.removeEventListener('mouseover', onMouseOver);
-      tb.removeEventListener('mousemove', onMouseMove);
-      tb.removeEventListener('mouseleave', onMouseLeave);
-      tb.removeEventListener('click', onClickTh);
-    };
-  }, [h, S.side, S.metric, S.bn, S.range, D, t]);
+  const handleHeaderMouseMove = (c, e) => {
+    const timeStr = c.base
+      ? `at ${timeOf(0, D.timestamps)}`
+      : S.metric === 'cum'
+      ? `${timeOf(0, D.timestamps)} to ${timeOf(c.b, D.timestamps)}`
+      : `${timeOf(Math.max(0, (c.a ?? 1) - 1), D.timestamps)} to ${timeOf(c.b, D.timestamps)}`;
+    const spotVal = D.spot?.[c.b] ?? 0;
+    showTip(
+      `<b>Time: ${timeStr}</b><div class="r"><span>Spot Price</span><span class="m">${num(spotVal, 1)}</span></div>`,
+      e
+    );
+  };
+
+  const handleStrikeMouseMove = (strikePrice, e) => {
+    const currentSpot = D.spot?.[t] ?? 0;
+    const diff = strikePrice - currentSpot;
+    const distStr = diff >= 0 ? `+${num(diff, 1)}` : num(diff, 1);
+    showTip(
+      `<b>Strike ${num(strikePrice)}</b><div class="r"><span>Distance to Spot</span><span class="m">${distStr}</span></div>`,
+      e
+    );
+  };
+
+  const handleTableMouseLeave = () => {
+    setActiveCol(null);
+    setActiveRow(null);
+    hideTip();
+  };
 
   const red = 'linear-gradient(90deg,rgba(var(--call-rgb),.12),rgba(var(--call-rgb),.9))';
   const grn = 'linear-gradient(90deg,rgba(var(--put-rgb),.12),rgba(var(--put-rgb),.9))';
@@ -327,12 +277,224 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
           </div>
         </div>
       </div>
+
       <div
         className="hm"
         id="hm"
         ref={containerRef}
-        dangerouslySetInnerHTML={{ __html: h }}
-      />
+        onMouseLeave={handleTableMouseLeave}
+      >
+        <table className={`hmt ${wide ? 'wide' : ''}`}>
+          <thead>
+            <tr>
+              <th className="k">Strike</th>
+              {cols.map((c, j) => (
+                <th
+                  key={j}
+                  data-c={j}
+                  className={`${c.base ? 'base' : ''}${
+                    j === cols.length - 1 ? ' last' : ''
+                  }${activeCol === j ? ' hl' : ''}`}
+                  onMouseEnter={() => setActiveCol(j)}
+                  onMouseMove={(e) => handleHeaderMouseMove(c, e)}
+                >
+                  {timeOf(c.b, D.timestamps)}
+                  {c.base && <span className="bh">OI</span>}
+                </th>
+              ))}
+            </tr>
+            <tr className="sp">
+              <th className="k">Spot</th>
+              {cols.map((c, j) => (
+                <th
+                  key={j}
+                  data-c={j}
+                  className={`${c.base ? 'base' : ''}${
+                    activeCol === j ? ' hl' : ''
+                  }`}
+                  onMouseEnter={() => setActiveCol(j)}
+                  onMouseMove={(e) => handleHeaderMouseMove(c, e)}
+                >
+                  {Math.round(D.spot?.[c.b] ?? 0)}
+                </th>
+              ))}
+            </tr>
+            <tr className="cp">
+              <th className="k">{wide ? 'Call · Put' : ''}</th>
+              {cols.map((c, j) => {
+                const b = c.base ? 'base' : '';
+                return wide ? (
+                  <th
+                    key={j}
+                    data-c={j}
+                    className={`sp2 ${b}${activeCol === j ? ' hl' : ''}`}
+                    onMouseEnter={() => setActiveCol(j)}
+                    onMouseMove={(e) => handleHeaderMouseMove(c, e)}
+                  >
+                    <div>
+                      <span className="lc">Call</span>
+                      <span className="lp">Put</span>
+                    </div>
+                  </th>
+                ) : (
+                  <th
+                    key={j}
+                    data-c={j}
+                    className={`${b} ${
+                      S.side === 'call' ? 'lc' : S.side === 'put' ? 'lp' : ''
+                    }${activeCol === j ? ' hl' : ''}`}
+                    onMouseEnter={() => setActiveCol(j)}
+                    onMouseMove={(e) => handleHeaderMouseMove(c, e)}
+                  >
+                    {cpLabel}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((i) => {
+              const isAtm = i === ai;
+              const isCw = i === cwI;
+              const isPw = i === pwI;
+              const isSel = S.legs?.some((l) => l.k === D.K[i]);
+              const isRowHl = activeRow === i;
+
+              return (
+                <tr key={i} className={isAtm ? 'atmrow' : ''}>
+                  <th
+                    className={`k ${isSel ? 'sel' : ''}${isRowHl ? ' hl' : ''}`}
+                    data-k={D.K[i]}
+                    title={`Add or remove ${num(D.K[i])} in the comparison`}
+                    onClick={() => onToggleLeg && onToggleLeg(D.K[i])}
+                    onMouseEnter={() => setActiveRow(i)}
+                    onMouseMove={(e) => handleStrikeMouseMove(D.K[i], e)}
+                  >
+                    {num(D.K[i])}
+                    {isAtm && <span className="wt atm">ATM</span>}
+                    {isCw && <span className="wt cw">Call wall</span>}
+                    {isPw && <span className="wt pw">Put wall</span>}
+                  </th>
+                  {cols.map((c, j) => {
+                    const vs = cell(i, c);
+                    const at = atmIdx(D, c.b) === i ? ' at' : '';
+                    const bs = c.base ? ' base' : '';
+                    const isColHl = activeCol === j;
+
+                    if (c.base) {
+                      const cPct = pctChange(D.oiC, 0, i);
+                      const pPct = pctChange(D.oiP, 0, i);
+                      return (
+                        <td
+                          key={j}
+                          className={`spl${bs}${at}${isColHl ? ' hl' : ''}`}
+                          data-r={i}
+                          data-c={j}
+                          onMouseEnter={() => {
+                            setActiveCol(j);
+                            setActiveRow(i);
+                          }}
+                          onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                        >
+                          <div className={vs.length === 1 ? 'one' : ''}>
+                            {vs.map((v, q) => {
+                              const pct = q === 0 ? cPct : pPct;
+                              const sd = sdList[q];
+                              return (
+                                <span
+                                  key={q}
+                                  className={tone(v, sd)}
+                                  style={{ '--a': alB(v).toFixed(2) }}
+                                >
+                                  {v === 0 ? '·' : fmt(v, sd === 'n')}
+                                  {pct != null && (
+                                    <span className="pct">
+                                      {pct >= 0 ? '+' : '−'}
+                                      {Math.abs(pct).toFixed(2)}%
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      );
+                    }
+
+                    // Non-base columns: show value with percentage
+                    const cPct = pctChange(D.oiC, c.b, i);
+                    const pPct = pctChange(D.oiP, c.b, i);
+
+                    if (wide) {
+                      return (
+                        <td
+                          key={j}
+                          className={`spl${at}${isColHl ? ' hl' : ''}`}
+                          data-r={i}
+                          data-c={j}
+                          onMouseEnter={() => {
+                            setActiveCol(j);
+                            setActiveRow(i);
+                          }}
+                          onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                        >
+                          <div>
+                            {vs.map((v, q) => {
+                              const pctVal = q === 0 ? cPct : pPct;
+                              return (
+                                <span
+                                  key={q}
+                                  className={`${tone(v, q ? 'p' : 'c')}${dark(v)}`}
+                                  style={{ '--a': al(v).toFixed(2) }}
+                                >
+                                  {v === 0 ? '·' : fmt(v, true)}
+                                  {pctVal != null && (
+                                    <span className="pct">
+                                      {pctVal >= 0 ? '+' : '−'}
+                                      {Math.abs(pctVal).toFixed(1)}%
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </td>
+                      );
+                    }
+
+                    const v = vs[0];
+                    const cl = tone(v, sdList[0]);
+                    const pctVal = sdList[0] === 'c' ? cPct : sdList[0] === 'p' ? pPct : null;
+                    return (
+                      <td
+                        key={j}
+                        className={`${cl}${dark(v)}${at}${isColHl ? ' hl' : ''}`}
+                        data-r={i}
+                        data-c={j}
+                        style={{ '--a': al(v).toFixed(2) }}
+                        onMouseEnter={() => {
+                          setActiveCol(j);
+                          setActiveRow(i);
+                        }}
+                        onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                      >
+                        <span dangerouslySetInnerHTML={{ __html: lab(v) }} />
+                        {pctVal != null && (
+                          <span className="pct">
+                            {pctVal >= 0 ? '+' : '−'}
+                            {Math.abs(pctVal).toFixed(1)}%
+                          </span>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
       <div className="legend" id="hmLegend">
         {S.side === 'net' ? (
           <>

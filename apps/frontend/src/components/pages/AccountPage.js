@@ -17,15 +17,28 @@ export function AccountPage() {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const currentTime = useISTClock();
 
+  const [updateAllExpiries, setUpdateAllExpiries] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+
   // Static account type for now — will be replaced with backend data later
   const accountType = "Standard";
 
   useEffect(() => {
-    async function fetchUser() {
+    async function fetchAccountData() {
       try {
         setLoading(true);
-        const response = await apiClient.get("/api/auth/me");
-        setUser(response.data.user);
+        const [meRes, settingsRes] = await Promise.allSettled([
+          apiClient.get("/api/auth/me"),
+          apiClient.get("/api/account/settings"),
+        ]);
+        if (meRes.status === "fulfilled") {
+          setUser(meRes.value.data.user);
+        }
+        if (settingsRes.status === "fulfilled" && settingsRes.value.data) {
+          setUpdateAllExpiries(Boolean(settingsRes.value.data.update_all_expiries));
+          setSettingsLoaded(true);
+        }
       } catch (err) {
         console.error("Failed to fetch account info:", err);
         setError("Failed to load account information. Please try again.");
@@ -34,8 +47,27 @@ export function AccountPage() {
       }
     }
 
-    fetchUser();
+    fetchAccountData();
   }, []);
+
+  const handleToggleExpiries = async () => {
+    const nextVal = !updateAllExpiries;
+    setUpdateAllExpiries(nextVal);
+    setSavingSettings(true);
+    try {
+      const res = await apiClient.post("/api/account/settings", {
+        update_all_expiries: nextVal,
+      });
+      if (res.data && typeof res.data.update_all_expiries === "boolean") {
+        setUpdateAllExpiries(res.data.update_all_expiries);
+      }
+    } catch (err) {
+      console.error("Failed to update account setting:", err);
+      setUpdateAllExpiries(!nextVal);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
 
   return (
     <div className="flex h-screen w-full bg-background">
@@ -222,6 +254,81 @@ export function AccountPage() {
                 <button className="shrink-0 px-4 py-2 rounded-xl text-sm font-semibold text-white bg-primary hover:bg-primary/90 transition-colors">
                   Upgrade
                 </button>
+              </div>
+            </div>
+
+            {/* Data Ingestion & API Settings Section */}
+            <div className="rounded-2xl border border-border bg-card shadow-sm overflow-hidden">
+              <div className="px-6 py-4 border-b border-border/50 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider">
+                    Data Ingestion & Expiry Settings
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Control option-chain ingestion range to optimize Angel One REST API rate-limit usage
+                  </p>
+                </div>
+                <span className={cn(
+                  "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border transition-colors",
+                  updateAllExpiries
+                    ? "bg-amber-500/10 text-amber-500 border-amber-500/20"
+                    : "bg-emerald-500/10 text-emerald-500 border-emerald-500/20"
+                )}>
+                  <span className={cn(
+                    "w-2 h-2 rounded-full",
+                    updateAllExpiries ? "bg-amber-500 animate-pulse" : "bg-emerald-500"
+                  )} />
+                  {updateAllExpiries ? "Full Ingestion (Last 2 Months)" : "Nearest Expiry Only (Rate Saver)"}
+                </span>
+              </div>
+
+              <div className="divide-y divide-border/50">
+                <div className="px-6 py-5 flex items-center justify-between gap-4 hover:bg-muted/30 transition-colors duration-150">
+                  <div className="flex items-start gap-3.5 max-w-xl">
+                    <div className="w-10 h-10 rounded-xl bg-primary/10 flex items-center justify-center shrink-0 mt-0.5 border border-primary/20">
+                      <svg className="w-5 h-5 text-primary" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                      </svg>
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <p className="text-sm font-semibold text-foreground">
+                          Update All Expiries (Last 2 Months)
+                        </p>
+                        {savingSettings && (
+                          <span className="text-xs text-primary font-medium animate-pulse">Saving...</span>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                        {updateAllExpiries
+                          ? "ON: Engine actively fetches and persists option-chain OI data for all expiries covering the last 2 months across NIFTY 50, BANK NIFTY, SENSEX, FIN NIFTY, and MIDCPNIFTY."
+                          : "OFF (Recommended): Ingestion fetches ONLY the nearest upcoming valid expiry per index. Significantly reduces Angel One REST calls and prevents AB1021 rate-limit errors."}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Switch / Toggle */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={updateAllExpiries}
+                    disabled={savingSettings}
+                    onClick={handleToggleExpiries}
+                    className={cn(
+                      "relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 disabled:opacity-50",
+                      updateAllExpiries ? "bg-primary" : "bg-muted-foreground/30"
+                    )}
+                  >
+                    <span className="sr-only">Update All Expiries (Last 2 Months)</span>
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out",
+                        updateAllExpiries ? "translate-x-7" : "translate-x-0"
+                      )}
+                    />
+                  </button>
+                </div>
               </div>
             </div>
 

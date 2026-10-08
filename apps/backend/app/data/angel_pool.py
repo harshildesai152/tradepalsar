@@ -219,7 +219,8 @@ class AngelAccountPool:
     recovery, and cross-account failover.
     """
 
-    def __init__(self, accounts: list[dict[str, str]], cooldown_seconds: int = 60) -> None:
+    def __init__(self, accounts: list[dict[str, str]], cooldown_seconds: int = 60, name: str = "Angel") -> None:
+        self.name = name
         self._accounts = [_Account(a) for a in accounts]
         self._cooldown = float(cooldown_seconds)
         # Index of the sticky-active account; only moves on throttle/failure.
@@ -227,7 +228,8 @@ class AngelAccountPool:
         self._switch_lock = asyncio.Lock()
         if self._accounts:
             logger.info(
-                "Angel account pool: %d account(s) [%s]",
+                "[%s] Angel account pool: %d account(s) [%s]",
+                self.name,
                 len(self._accounts), ", ".join(a.name for a in self._accounts),
             )
 
@@ -262,7 +264,8 @@ class AngelAccountPool:
                     if acct.is_available(now):
                         if idx != self._active:
                             logger.info(
-                                "Angel failover: account '%s' -> '%s'",
+                                "[%s] Angel failover: account '%s' -> '%s'",
+                                self.name,
                                 self._accounts[self._active].name, acct.name,
                             )
                             self._active = idx
@@ -270,8 +273,8 @@ class AngelAccountPool:
                 sleep_for = min(a.cooling_until for a in self._accounts) - now
             # Every account is cooling down. Wait outside the lock.
             logger.warning(
-                "All %d Angel account(s) rate-limited; waiting %.1fs",
-                len(self._accounts), max(sleep_for, 0.1),
+                "[%s] All %d Angel account(s) rate-limited; waiting %.1fs",
+                self.name, len(self._accounts), max(sleep_for, 0.1),
             )
             await asyncio.sleep(max(sleep_for, 0.1))
 
@@ -282,16 +285,16 @@ class AngelAccountPool:
             if self._accounts[self._active] is acct and len(self._accounts) > 1:
                 self._active = (self._active + 1) % len(self._accounts)
                 logger.warning(
-                    "Angel account '%s' throttled; parked %.0fs, switching to '%s'",
-                    acct.name, self._cooldown, self._accounts[self._active].name,
+                    "[%s] Angel account '%s' throttled; parked %.0fs, switching to '%s'",
+                    self.name, acct.name, self._cooldown, self._accounts[self._active].name,
                 )
             else:
                 logger.warning(
-                    "Angel account '%s' throttled; parked %.0fs",
-                    acct.name, self._cooldown,
+                    "[%s] Angel account '%s' throttled; parked %.0fs",
+                    self.name, acct.name, self._cooldown,
                 )
 
-    async def execute(self, op: str, fn: Callable[[Any], Any]) -> Any:
+    async def execute(self, op: str, fn: Callable[[Any], Any], retry_on_rate_limit: bool = True) -> Any:
         """Run one Angel REST call through the funnel and return its result.
 
         `fn` receives a logged-in SmartConnect client and must perform exactly
@@ -319,6 +322,14 @@ class AngelAccountPool:
                 last_err = e
                 if is_rate_limited(e):
                     await self._park_and_advance(acct)
+                    if not retry_on_rate_limit:
+                        if self.name == "Angel-OI":
+                            logger.info("FIRST API fetch [Angel-OI] API RATE-LIMITED — %s", acct.name)
+                        else:
+                            logger.info("SECOND API fetch [Angel-General] API RATE-LIMITED — %s", acct.name)
+                        raise RuntimeError(
+                            f"{op} rate-limited (AB1021 or equivalent): retry disabled by caller"
+                        ) from e
                     continue
                 if is_invalid_token(e):
                     # Expired session surfaced as an exception: re-login once
@@ -336,6 +347,12 @@ class AngelAccountPool:
             if is_rate_limited(result):
                 last_err = RuntimeError(f"{op} rate-limited: {result}")
                 await self._park_and_advance(acct)
+                if not retry_on_rate_limit:
+                    if self.name == "Angel-OI":
+                        logger.info("FIRST API fetch [Angel-OI] API RATE-LIMITED — %s", acct.name)
+                    else:
+                        logger.info("SECOND API fetch [Angel-General] API RATE-LIMITED — %s", acct.name)
+                    raise last_err
                 continue
 
             if is_invalid_token(result):
@@ -347,6 +364,11 @@ class AngelAccountPool:
                 last_err = RuntimeError(f"{op} invalid token: {result}")
                 continue
 
+            # Success / rate-limit status — logging only, no logic change
+            if self.name == "Angel-OI":
+                logger.info("FIRST API fetch [Angel-OI] API FETCH SUCCESS — %s", acct.name)
+            else:
+                logger.info("SECOND API fetch [Angel-General] API FETCH SUCCESS — %s", acct.name)
             return result
 
         # Retries exhausted. Back off a little between rounds so a caller that
@@ -383,5 +405,5 @@ class AngelAccountPool:
             try:
                 await asyncio.to_thread(client.terminateSession, acct.client_id)
             except Exception:  # noqa: BLE001 -- shutdown path, never fatal
-                logger.debug("Angel logout failed (account=%s)", acct.name, exc_info=True)
+                logger.debug("[%s] Angel logout failed (account=%s)", self.name, acct.name, exc_info=True)
             acct._client = None

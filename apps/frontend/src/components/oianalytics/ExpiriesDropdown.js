@@ -62,18 +62,15 @@ const parseAngelExpiry = (angelExpiry) => {
 };
 
 // Normalize backend index names to match frontend naming convention
+const ALLOWED_OI_INDICES = new Set(["NIFTY 50", "BANK NIFTY", "FINNIFTY", "SENSEX"]);
+
 const normalizeIndexName = (backendName) => {
   if (!backendName) return backendName;
   const s = String(backendName).toUpperCase().replace(/[-_]/g, " ").trim();
   if (/^NIFTY\s*50$|^NIFTY$|^NSE:?NIFTY/.test(s)) return "NIFTY 50";
   if (/^BANK\s*NIFTY$|^NIFTY\s*BANK$|^BANKNIFTY/.test(s)) return "BANK NIFTY";
   if (/^FIN\s*NIFTY$|^FINNIFTY$|^NIFTY\s*FIN/.test(s)) return "FINNIFTY";
-  if (/^MIDCP\s*NIFTY$|^MIDCPNIFTY$/.test(s)) return "MIDCPNIFTY";
-  if (/^NIFTY\s*NEXT\s*50$|^NIFTYNXT50$/.test(s)) return "NIFTY NEXT 50";
   if (/^SENSEX$|^BSE\s*SENSEX$|^BSE:?SENSEX/.test(s)) return "SENSEX";
-  if (/^BANKEX$/.test(s)) return "BANKEX";
-  if (/^SENSEX\s*50$|^SENSEX50$/.test(s)) return "SENSEX 50";
-  if (/^S&P\s*BSE\s*INFORMATION\s*TECHNOLOGY$/.test(s)) return "S&P BSE INFORMATION TECHNOLOGY";
   return s;
 };
 
@@ -89,23 +86,25 @@ export function ExpiriesDropdown({ selectedExpiries, setSelectedExpiries, classN
       setLoading(true);
       const data = await apiGet("/api/oi/index/expiries");
       if (data?.expiries && Object.keys(data.expiries).length > 0) {
-        const list = Object.entries(data.expiries).flatMap(([backendIndexName, angelExpiries]) => {
-          // Normalize backend index name to match frontend naming convention
-          const indexName = normalizeIndexName(backendIndexName);
-          // angelExpiries is now an array: ["25AUG2026", "29SEP2026"]
-          const expiriesArray = Array.isArray(angelExpiries) ? angelExpiries : [angelExpiries];
-          return expiriesArray.map(angelExpiry => {
-            const parsed = parseAngelExpiry(angelExpiry);
-            return {
-              id: parsed.id,
-              displayLabel: parsed.label,
-              buttonLabel: parsed.label,
-              isWeekly: true,
-              indexName,
-              angelExpiry
-            };
+        const list = Object.entries(data.expiries)
+          .filter(([backendIndexName]) => ALLOWED_OI_INDICES.has(normalizeIndexName(backendIndexName)))
+          .flatMap(([backendIndexName, angelExpiries]) => {
+            // Normalize backend index name to match frontend naming convention
+            const indexName = normalizeIndexName(backendIndexName);
+            // angelExpiries is now an array: ["25AUG2026", "29SEP2026"]
+            const expiriesArray = Array.isArray(angelExpiries) ? angelExpiries : [angelExpiries];
+            return expiriesArray.map(angelExpiry => {
+              const parsed = parseAngelExpiry(angelExpiry);
+              return {
+                id: parsed.id,
+                displayLabel: parsed.label,
+                buttonLabel: parsed.label,
+                isWeekly: true,
+                indexName,
+                angelExpiry
+              };
+            });
           });
-        });
         setAllExpiries(list);
         // Report the per-index expiry map (frontend index name -> { id: angelExpiry })
         // so MarketDashboard can build per-index history requests.

@@ -56,3 +56,6 @@ roster.json
 roster.json.before-auto-fix
 roster.json.backup
 roster.json.*
+
+# Brud Code workspace history
+.brud/

@@ -544,7 +544,7 @@ export function OiDistribution({
 
           {/* Static right bound — market close, never follows the selected window */}
           <span className="text-xs font-bold text-slate-800 dark:text-slate-200 min-w-[65px] shrink-0 text-right">
-            03:30 PM
+            03:40 PM
           </span>
         </div>
 

@@ -313,11 +313,11 @@ async def login(body: LoginRequest, request: Request, response: Response):
         user = (await s.execute(
             select(models.User).where(models.User.email == email)
         )).scalar_one_or_none()
-    if user is None or not verify_password(body.password, user.password_hash):
-        raise HTTPException(401, "Invalid email or password.")
-    if not user.is_active:
-        raise HTTPException(403, "Account is disabled.")
-    return _tokens_response(response, user)
+        if user is None or not verify_password(body.password, user.password_hash):
+            raise HTTPException(401, "Invalid email or password.")
+        if not user.is_active:
+            raise HTTPException(403, "Account is disabled.")
+        return _tokens_response(response, user)
 
 
 @router.post("/forget")

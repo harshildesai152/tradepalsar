@@ -229,3 +229,112 @@ def test_live_ttl_is_far_shorter_than_completed_ttl():
     other cannot change. Converging them means one of the two rules broke."""
     cfg = __import__("app.core.config", fromlist=["get_settings"]).get_settings()
     assert cfg.oi_bucket_live_ttl * 100 < cfg.oi_bucket_ttl
+
+
+def test_fill_missing_buckets():
+    from app.services.oi_history import HistoryRequest, fill_missing_buckets
+    from app.core.timeframes import to_ist
+
+    now_ist = to_ist(datetime(2026, 9, 24, 10, 30))
+    req = HistoryRequest(
+        index="NIFTY 50",
+        trade_date=date(2026, 9, 24),
+        from_time=time(9, 15),
+        to_time=time(9, 24),
+        include_strikes=True,
+        expiries=["29SEP2026"],
+        interval=3,
+    )
+    # DB only has 09:21
+    raw_result = {
+        "index": "NIFTY 50",
+        "trade_date": "2026-09-24",
+        "expiry": "29SEP2026",
+        "expiries": ["29SEP2026"],
+        "count": 1,
+        "summary": [
+            {
+                "bucket": "2026-09-24T09:21:00+05:30",
+                "expiry": "29SEP2026",
+                "spot": 23200.0,
+                "atm_strike": 23200.0,
+                "total_call_oi": 1000.0,
+                "total_put_oi": 800.0,
+                "pcr_oi": 0.8,
+            }
+        ],
+        "strikes": [],
+    }
+    res = fill_missing_buckets(raw_result, req, now_ist)
+    # Disabled behavior: never synthesize, forward-fill, or generate missing bucket records
+    assert res["count"] == 1
+    assert len(res["summary"]) == 1
+    assert res["summary"][0]["bucket"] == "2026-09-24T09:21:00+05:30"
+
+
+def test_fill_missing_buckets_respects_result_trade_date_fallback():
+    """When req.trade_date is None and result has a fallback trade_date (e.g. past day),
+    fill_missing_buckets returns result directly without polluting the summary."""
+    from app.services.oi_history import HistoryRequest, fill_missing_buckets
+    from app.core.timeframes import to_ist
+
+    now_ist = to_ist(datetime(2026, 10, 3, 10, 30))
+    req = HistoryRequest(
+        index="NIFTY 50",
+        trade_date=None,  # No explicit date requested
+        from_time=time(9, 15),
+        to_time=time(15, 30),
+        include_strikes=True,
+        expiries=["06OCT2026"],
+        interval=3,
+    )
+    raw_result = {
+        "index": "NIFTY 50",
+        "trade_date": "2026-10-02",
+        "expiry": "06OCT2026",
+        "expiries": ["06OCT2026"],
+        "count": 1,
+        "summary": [
+            {
+                "bucket": "2026-10-02T12:33:00+05:30",
+                "expiry": "06OCT2026",
+                "spot": 22421.95,
+                "atm_strike": 22400.0,
+                "total_call_oi": 1000.0,
+                "total_put_oi": 800.0,
+                "pcr_oi": 0.8,
+            }
+        ],
+        "strikes": [],
+    }
+    res = fill_missing_buckets(raw_result, req, now_ist)
+    for s in res["summary"]:
+        assert s["bucket"].startswith("2026-10-02"), f"Expected Oct 2 bucket, got {s['bucket']}"
+
+
+
+def test_3min_interval_ends_at_1540_not_1539():
+    """Verify that for 3-minute interval, the session ends at 15:40 (direct store 15:40 after 15:36)."""
+    from app.core.timeframes import floor_to_bucket, to_ist
+
+    dt_39 = to_ist(datetime(2026, 10, 6, 15, 39))
+    dt_40 = to_ist(datetime(2026, 10, 6, 15, 40))
+    dt_36 = to_ist(datetime(2026, 10, 6, 15, 36))
+
+    assert floor_to_bucket(dt_36, 3).strftime("%H:%M") == "15:36"
+    assert floor_to_bucket(dt_39, 3).strftime("%H:%M") == "15:40"
+    assert floor_to_bucket(dt_40, 3).strftime("%H:%M") == "15:40"
+
+    # Full day expected buckets
+    now = to_ist(datetime(2026, 10, 6, 16, 0))
+    buckets = expected_buckets(date(2026, 10, 6), time(9, 15), time(15, 40), 3, now)
+    labels = [b.strftime("%H:%M") for b in buckets]
+
+    assert labels[0] == "09:15"
+    assert "15:36" in labels
+    assert "15:39" not in labels
+    assert labels[-1] == "15:40"
+    assert len(labels) == 129
+
+
+

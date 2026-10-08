@@ -39,8 +39,12 @@ from app.core.timeframes import IST, floor_to_bucket, to_ist
 logger = logging.getLogger(__name__)
 
 
+from datetime import time as _time
+
 def _is_complete(bucket: datetime, now: datetime, interval: int) -> bool:
     """True once the market has moved past `bucket`, making it immutable."""
+    if bucket.time().hour == 15 and bucket.time().minute == 40:
+        return now.time() >= _time(15, 40)
     return bucket + timedelta(minutes=interval) <= now
 
 
@@ -75,7 +79,10 @@ def expected_buckets(
 
     out = []
     while cursor <= end:
-        out.append(cursor)
+        b_dt = cursor
+        if interval == 3 and b_dt.time().hour == 15 and b_dt.time().minute == 39:
+            b_dt = b_dt.replace(minute=40)
+        out.append(b_dt)
         cursor += timedelta(minutes=interval)
     return out
 

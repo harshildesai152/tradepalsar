@@ -57,9 +57,9 @@ def test_every_allowed_interval_divides_the_storage_bucket():
 
 
 def test_buckets_per_day_matches_the_session():
-    """126 = 09:15..15:30 inclusive, stepping 3 minutes."""
+    """129 = 09:15..15:40 inclusive, stepping 3 minutes."""
     from datetime import datetime, timedelta
-    t, end, n = datetime(2026, 1, 1, 9, 15), datetime(2026, 1, 1, 15, 30), 0
+    t, end, n = datetime(2026, 1, 1, 9, 15), datetime(2026, 1, 1, 15, 40), 0
     while t <= end:
         n += 1
         t += timedelta(minutes=OI_BUCKET_MINUTES)

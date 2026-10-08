@@ -11,7 +11,7 @@ that re-runs in the same day overwrites rather than duplicating.
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -236,7 +236,9 @@ async def save_index_oi_5m(bucket: datetime, analytics_by_index: dict[str, dict]
         if not a:
             continue
         clean_index = index.split(":")[0]
-        expiry = str(a.get("expiry", "") or "")
+        expiry = str(a.get("expiry", "") or "").strip()
+        if not expiry:
+            continue
         key = (clean_index, expiry)
         if key in seen_summaries:
             continue
@@ -325,22 +327,45 @@ async def save_index_oi_5m(bucket: datetime, analytics_by_index: dict[str, dict]
     return len(strike_rows)
 
 
-async def latest_index_oi_date(index_name: str) -> date | None:
-    """Most recent trade_date that has stored OI for this index, or None.
+async def latest_index_oi_date(index_name: str, min_buckets: int = 30) -> date | None:
+    """Most recent trade_date that has VALID stored OI data for this index, or None.
 
     Used to fall back to the last traded day when the market is closed / hasn't
-    opened yet and no explicit date was requested.
+    opened yet and no explicit date was requested. Filters for dates with sufficient
+    non-zero OI summary buckets (default >= 30) so off-market server starts (e.g. 17 static
+    buckets on a market holiday) are skipped in favor of the latest real trading session.
     """
     sm = get_sessionmaker()
     async with sm() as session:
-        return (
-            await session.execute(
-                select(models.IndexOISummary5m.trade_date)
-                .where(models.IndexOISummary5m.index_name == index_name)
-                .order_by(models.IndexOISummary5m.trade_date.desc())
-                .limit(1)
+        # First try dates with >= min_buckets non-zero OI rows
+        stmt = (
+            select(models.IndexOISummary5m.trade_date)
+            .where(
+                models.IndexOISummary5m.index_name == index_name,
+                models.IndexOISummary5m.total_call_oi > 0,
             )
-        ).scalar_one_or_none()
+            .group_by(models.IndexOISummary5m.trade_date)
+            .having(func.count(models.IndexOISummary5m.id) >= min_buckets)
+            .order_by(models.IndexOISummary5m.trade_date.desc())
+            .limit(1)
+        )
+        res = (await session.execute(stmt)).scalar_one_or_none()
+        if res is not None:
+            return res
+
+        # Fallback to any date with non-zero OI ordered by count desc, date desc
+        fallback_stmt = (
+            select(models.IndexOISummary5m.trade_date)
+            .where(
+                models.IndexOISummary5m.index_name == index_name,
+                models.IndexOISummary5m.total_call_oi > 0,
+            )
+            .group_by(models.IndexOISummary5m.trade_date)
+            .order_by(func.count(models.IndexOISummary5m.id).desc(), models.IndexOISummary5m.trade_date.desc())
+            .limit(1)
+        )
+        return (await session.execute(fallback_stmt)).scalar_one_or_none()
+
 
 
 async def count_index_oi_buckets(
@@ -439,7 +464,7 @@ async def count_index_oi_buckets(
         "bucket_step_minutes": OI_BUCKET_MINUTES,
         "expected_buckets_per_day": OI_BUCKETS_PER_DAY,
         "market_open": "09:15",
-        "market_close": "15:30",
+        "market_close": "15:40",
         "totals": {
             "index_count": index_count,
             "expiry_count": expiry_count,
@@ -464,7 +489,10 @@ async def count_index_oi_buckets_grid(
     slots = []
     for i in range(OI_BUCKETS_PER_DAY):
         t = base + timedelta(minutes=OI_BUCKET_MINUTES * i)
-        slots.append(t.strftime("%H:%M"))
+        tm = t.strftime("%H:%M")
+        if tm == "15:39":
+            tm = "15:40"
+        slots.append(tm)
     # For each expiry with data, emit grid rows (count from DB; missing = 0)
     # We query DB counts by (expiry, hour:minute) directly for accuracy.
     sm = get_sessionmaker()
@@ -495,6 +523,8 @@ async def count_index_oi_buckets_grid(
     for r in rows:
         bucket_dt = r.bucket
         hhmm = bucket_dt.strftime("%H:%M") if hasattr(bucket_dt, "strftime") else str(bucket_dt)[:5]
+        if hhmm == "15:39":
+            hhmm = "15:40"
         key = (str(r.expiry or ""), hhmm)
         db_counts[key] = int(r.c or 0)
     # For each expiry that either has DB rows OR is the only one requested, emit full grid
@@ -736,8 +766,11 @@ async def load_index_oi_history(
         strikes = [r for r in strikes if r.bucket.astimezone(IST) <= hi]
 
     def _sum(r):
+        b_dt = r.bucket.astimezone(IST)
+        if b_dt.time().hour == 15 and b_dt.time().minute == 39:
+            b_dt = b_dt.replace(minute=40)
         return {
-            "bucket": r.bucket.astimezone(IST).isoformat(),
+            "bucket": b_dt.isoformat(),
             "expiry": r.expiry,
             "spot": r.spot,
             "atm_strike": r.atm_strike,
@@ -751,8 +784,11 @@ async def load_index_oi_history(
         }
 
     def _strk(r):
+        b_dt = r.bucket.astimezone(IST)
+        if b_dt.time().hour == 15 and b_dt.time().minute == 39:
+            b_dt = b_dt.replace(minute=40)
         return {
-            "bucket": r.bucket.astimezone(IST).isoformat(),
+            "bucket": b_dt.isoformat(),
             "expiry": r.expiry,
             "strike": r.strike,
             "call_oi": r.call_oi,
@@ -1631,3 +1667,32 @@ async def load_latest_session_candles() -> tuple[date | None, list[Candle]]:
             .all()
         )
     return latest, _candles_from_rows(rows)
+
+
+# --- system settings persistence ---------------------------------------------
+
+async def get_system_setting(key: str, default: str = "") -> str:
+    """Read a system setting string by key from the database."""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        row = (
+            await session.execute(
+                select(models.SystemSetting).where(models.SystemSetting.key == key)
+            )
+        ).scalar_one_or_none()
+        return row.value if row else default
+
+
+async def set_system_setting(key: str, value: str) -> None:
+    """Upsert a system setting by key in the database."""
+    sm = get_sessionmaker()
+    now = datetime.now(timezone.utc)
+    async with sm() as session:
+        stmt, idx = _upsert_stmt(models.SystemSetting, ["key"])
+        stmt = stmt.values(key=key, value=value, updated_at=now).on_conflict_do_update(
+            index_elements=idx,
+            set_={"value": value, "updated_at": now},
+        )
+        await session.execute(stmt)
+        await session.commit()
+

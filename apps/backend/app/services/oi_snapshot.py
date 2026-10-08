@@ -142,7 +142,7 @@ def _parse_as_of(value):
         return None
 
 
-async def resolve_snapshot(orch, index: str) -> Snapshot | None:
+async def resolve_snapshot(orch, index: str, expiry: str | None = None) -> Snapshot | None:
     """Best available chain for `index`, or None when nothing exists anywhere.
 
     Order: in-memory -> Redis -> Postgres. The Redis step exists because the
@@ -152,16 +152,17 @@ async def resolve_snapshot(orch, index: str) -> Snapshot | None:
     from the start but never actually reachable.
     """
     live = orch.state.oi_analytics.get(index) if orch else None
-    if live:
+    if live and (not expiry or str(live.get("expiry")) == str(expiry)):
         return _build(index, live, SOURCE_LIVE, getattr(orch.state, "oi_updated_at", None))
 
     from app.core.config import get_settings
     from app.db.cache import get_snapshot, set_snapshot
 
+    cache_key_index = f"{index}:{expiry}" if expiry else index
     try:
-        cached = await get_snapshot(index)
+        cached = await get_snapshot(cache_key_index)
     except Exception:
-        logger.exception("snapshot cache read failed for %s", index)
+        logger.exception("snapshot cache read failed for %s", cache_key_index)
         cached = None
 
     if cached:
@@ -173,7 +174,7 @@ async def resolve_snapshot(orch, index: str) -> Snapshot | None:
     from app.db.repository import latest_index_oi_snapshot
 
     try:
-        stored = await latest_index_oi_snapshot(index)
+        stored = await latest_index_oi_snapshot(index, expiry=expiry)
     except Exception:
         logger.exception("stored OI snapshot lookup failed for %s", index)
         stored = None

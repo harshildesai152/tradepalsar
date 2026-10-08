@@ -59,9 +59,36 @@ class Settings(BaseSettings):
                 })
         return accounts
 
+    @property
+    def angel_oi_account(self) -> list[dict[str, str]]:
+        if all([self.angel_api_key, self.angel_client_id,
+                self.angel_password, self.angel_totp_secret]):
+            return [{
+                "name": "primary-oi",
+                "api_key": self.angel_api_key,
+                "client_id": self.angel_client_id,
+                "password": self.angel_password,
+                "totp_secret": self.angel_totp_secret,
+            }]
+        return []
+
+    @property
+    def angel_general_account(self) -> list[dict[str, str]]:
+        if all([self.angel_api_key_2, self.angel_client_id_2,
+                self.angel_password_2, self.angel_totp_secret_2]):
+            return [{
+                "name": "secondary-general",
+                "api_key": self.angel_api_key_2,
+                "client_id": self.angel_client_id_2,
+                "password": self.angel_password_2,
+                "totp_secret": self.angel_totp_secret_2,
+            }]
+        # Zero cross-failover: never fall back to OI pool.
+        return []
+
     # Market timings (IST). Stored as "HH:MM" strings, parsed in core.timeframes.
     market_open: str = "09:15"
-    market_close: str = "15:30"
+    market_close: str = "15:40"
 
     # Engine
     replay_mode: bool = False

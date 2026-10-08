@@ -9,6 +9,29 @@ export function StrikeComparison({ D, S, setS, showTip, hideTip, theme }) {
   const chartPRef = useRef(null);
   const chartMRef = useRef(null);
 
+  /* Ensure legs contain valid strikes for current dataset D */
+  useEffect(() => {
+    if (!D || !D.K || D.K.length === 0) return;
+    const validLegs = (S.legs || []).filter((l) => D.K.includes(l.k));
+    if (validLegs.length === 0) {
+      const safeT = Math.max(0, Math.min(S.t ?? 0, (D.NB || 1) - 1));
+      const cwK = D.K[D.callWall?.[safeT] ?? 0] ?? D.K[0];
+      const pwK = D.K[D.putWall?.[safeT] ?? 0] ?? D.K[0];
+      setS((prev) => ({
+        ...prev,
+        legs: [
+          { k: cwK, c: true, p: false },
+          { k: pwK, c: false, p: true },
+        ],
+      }));
+    } else if (validLegs.length !== S.legs.length) {
+      setS((prev) => ({
+        ...prev,
+        legs: validLegs,
+      }));
+    }
+  }, [D, S.legs, S.t, setS]);
+
   if (!D) return null;
 
   const t = S.t,

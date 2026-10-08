@@ -52,6 +52,9 @@ def _floor_iso(bucket_iso: str, interval: int) -> str:
     the rest of the product would make cross-reading the charts wrong.
     """
     dt = datetime.fromisoformat(bucket_iso)
+    if interval == 3 and dt.time().hour == 15 and dt.time().minute == 39:
+        dt = dt.replace(minute=40)
+        return dt.isoformat()
     open_anchor = dt.replace(
         hour=MARKET_OPEN.hour, minute=MARKET_OPEN.minute, second=0, microsecond=0
     )

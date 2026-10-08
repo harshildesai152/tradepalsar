@@ -17,8 +17,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.api.params import OIHistoryQuery, oi_history_query, parse_iso_date
+from app.api.routes.auth import get_current_user
 from app.api.schemas.oi import OIHistoryResponse, OISnapshotResponse
 from app.data.angel_one import OPT_UNDERLYING
+from app.db import models
 from app.services import oi_expiries, oi_history, oi_snapshot
 
 router = APIRouter(prefix="/api/oi/index", tags=["OI · Index"])
@@ -86,7 +88,12 @@ async def bucket_coverage(
     response_model_exclude_none=True,
     summary="Current option chain for one index",
 )
-async def index_snapshot(index: str, request: Request) -> dict:
+async def index_snapshot(
+    index: str,
+    request: Request,
+    expiry: str | None = Query(None, description="Optional expiry date filter"),
+    user: models.User = Depends(get_current_user),
+) -> dict:
     """The chain as of now, with every aggregate derived from the strikes.
 
     Falls back to the newest stored bucket when nothing is live (restart,
@@ -94,7 +101,7 @@ async def index_snapshot(index: str, request: Request) -> dict:
     `source`. Never fetches from Angel -- the collector owns that budget.
     """
     key = _normalise_index(index)
-    snapshot = await oi_snapshot.resolve_snapshot(_orchestrator(request), key)
+    snapshot = await oi_snapshot.resolve_snapshot(_orchestrator(request), key, expiry=expiry)
     if snapshot is None:
         raise HTTPException(
             404,
@@ -114,6 +121,7 @@ async def index_history(
     index: str,
     request: Request,
     query: OIHistoryQuery = Depends(oi_history_query),
+    user: models.User = Depends(get_current_user),
 ) -> dict:
     """The persisted series, folded to `interval` minutes on read.
 

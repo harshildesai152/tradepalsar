@@ -2,7 +2,7 @@
 // on weekdays. Used to drive auto-refresh cadence and market-status badges.
 
 export const MARKET_OPEN_MIN = 9 * 60 + 15; // 09:15 IST
-export const MARKET_CLOSE_MIN = 15 * 60 + 30; // 15:30 IST
+export const MARKET_CLOSE_MIN = 15 * 60 + 40; // 15:40 IST
 
 // Auto-refresh cadence: traders want sub-10s prices while the market is live;
 // polling hard outside hours would just burn requests against a static feed.
@@ -73,15 +73,15 @@ export function get3MinMarketTo(date = new Date()) {
 
     const get = (type) => parts.find((p) => p.type === type)?.value;
     const weekday = get("weekday");
-    if (weekday === "Sat" || weekday === "Sun") return "15:30";
+    if (weekday === "Sat" || weekday === "Sun") return "15:40";
 
     const hour = Number(get("hour")) % 24;
     const minute = Number(get("minute"));
     const second = Number(get("second"));
     const totalMin = hour * 60 + minute + (second >= 30 ? 1 : 0);
 
-    if (totalMin < 555) return "09:15"; // Before 09:15 IST
-    if (totalMin >= 930) return "15:30"; // At or after 15:30 IST
+    // Outside market hours (before 09:15 IST or after 15:40 IST), show full market session 15:40
+    if (totalMin < 555 || totalMin >= 940) return "15:40";
 
     // Between 09:15 (555) and 15:30 (930)
     const floored = Math.floor((totalMin - 555) / 3) * 3 + 555;
@@ -89,7 +89,7 @@ export function get3MinMarketTo(date = new Date()) {
     const mm = floored % 60;
     return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
   } catch {
-    return "15:30";
+    return "15:40";
   }
 }
 

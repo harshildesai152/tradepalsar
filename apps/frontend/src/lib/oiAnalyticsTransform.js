@@ -179,7 +179,18 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
 
   const { s, e } = resolveWindowIndices(labels, startIndex, endIndex, intradayTimes);
   const startRow = summaryByTime[labels[s]];
-  const endRow = summaryByTime[labels[e]];
+
+  let effectiveSummaryE = e;
+  while (
+    effectiveSummaryE >= 0 &&
+    summaryByTime[labels[effectiveSummaryE]] &&
+    (summaryByTime[labels[effectiveSummaryE]].total_call_oi === 0 && summaryByTime[labels[effectiveSummaryE]].total_put_oi === 0)
+  ) {
+    effectiveSummaryE--;
+  }
+  if (effectiveSummaryE < 0) effectiveSummaryE = e;
+
+  const endRow = summaryByTime[labels[effectiveSummaryE]] || summaryByTime[labels[e]];
   if (!endRow) return null;
 
   const sameBucket = s === e;
@@ -212,8 +223,25 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
   let putBuildUp = 0;
   let putUnwinding = 0;
 
-  const startRows = strikesByTime[labels[s]] || [];
-  const endRows = strikesByTime[labels[e]] || [];
+  let effectiveE = e;
+  while (effectiveE >= 0 && (!strikesByTime[labels[effectiveE]] || strikesByTime[labels[effectiveE]].length === 0)) {
+    effectiveE--;
+  }
+  if (effectiveE < 0) {
+    effectiveE = e;
+    while (effectiveE < labels.length && (!strikesByTime[labels[effectiveE]] || strikesByTime[labels[effectiveE]].length === 0)) {
+      effectiveE++;
+    }
+  }
+
+  let effectiveS = s;
+  if (effectiveS > effectiveE) effectiveS = effectiveE;
+  while (effectiveS < effectiveE && (!strikesByTime[labels[effectiveS]] || strikesByTime[labels[effectiveS]].length === 0)) {
+    effectiveS++;
+  }
+
+  const startRows = effectiveS >= 0 && effectiveS < labels.length ? (strikesByTime[labels[effectiveS]] || []) : [];
+  const endRows = effectiveE >= 0 && effectiveE < labels.length ? (strikesByTime[labels[effectiveE]] || []) : [];
 
   if (endRows.length > 0) {
     if (sameBucket) {
@@ -384,9 +412,26 @@ export function strikeDistribution(normalized, startIndex, endIndex, viewBy, cen
   if (labels.length === 0) return [];
 
   const { s, e } = resolveWindowIndices(labels, startIndex, endIndex, intradayTimes);
-  const startRows = strikesByTime[labels[s]] || [];
-  const endRows = strikesByTime[labels[e]] || [];
-  if (endRows.length === 0) return [];
+  let effectiveE = e;
+  while (effectiveE >= 0 && (!strikesByTime[labels[effectiveE]] || strikesByTime[labels[effectiveE]].length === 0)) {
+    effectiveE--;
+  }
+  if (effectiveE < 0) {
+    effectiveE = e;
+    while (effectiveE < labels.length && (!strikesByTime[labels[effectiveE]] || strikesByTime[labels[effectiveE]].length === 0)) {
+      effectiveE++;
+    }
+  }
+  if (effectiveE < 0 || effectiveE >= labels.length) return [];
+
+  const endRows = strikesByTime[labels[effectiveE]] || [];
+
+  let effectiveS = s;
+  if (effectiveS > effectiveE) effectiveS = effectiveE;
+  while (effectiveS < effectiveE && (!strikesByTime[labels[effectiveS]] || strikesByTime[labels[effectiveS]].length === 0)) {
+    effectiveS++;
+  }
+  const startRows = strikesByTime[labels[effectiveS]] || [];
 
   // Group by strike, summing across expiries
   const startMap = new Map();
@@ -493,9 +538,26 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
   if (!labels || labels.length === 0) return null;
 
   const { s, e } = resolveWindowIndices(labels, startIndex, endIndex, intradayTimes);
-  const startRows = strikesByTime[labels[s]] || [];
-  const endRows = strikesByTime[labels[e]] || [];
-  if (endRows.length === 0) return null;
+  let effectiveE = e;
+  while (effectiveE >= 0 && (!strikesByTime[labels[effectiveE]] || strikesByTime[labels[effectiveE]].length === 0)) {
+    effectiveE--;
+  }
+  if (effectiveE < 0) {
+    effectiveE = e;
+    while (effectiveE < labels.length && (!strikesByTime[labels[effectiveE]] || strikesByTime[labels[effectiveE]].length === 0)) {
+      effectiveE++;
+    }
+  }
+  if (effectiveE < 0 || effectiveE >= labels.length) return null;
+
+  const endRows = strikesByTime[labels[effectiveE]] || [];
+
+  let effectiveS = s;
+  if (effectiveS > effectiveE) effectiveS = effectiveE;
+  while (effectiveS < effectiveE && (!strikesByTime[labels[effectiveS]] || strikesByTime[labels[effectiveS]].length === 0)) {
+    effectiveS++;
+  }
+  const startRows = strikesByTime[labels[effectiveS]] || [];
 
   const startMap = new Map();
   startRows.forEach((r) => {
@@ -522,9 +584,9 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
     const atm = summaryByTime[labels[e]]?.atm_strike ?? strikes[Math.floor(strikes.length / 2)];
     if (atm != null) {
       const inst = getInstrumentConfig(instrumentKey);
-      const preset = inst.rangeConfig[strikeCountStr] || inst.rangeConfig["5"];
+      const halfCount = parseInt(strikeCountStr, 10) || 5;
       const roundedAtm = Math.round(atm / inst.strikeStep) * inst.strikeStep;
-      const maxDiff = preset.half * preset.labelStepPoints;
+      const maxDiff = halfCount * inst.strikeStep;
       const minStrike = roundedAtm - maxDiff;
       const maxStrike = roundedAtm + maxDiff;
 

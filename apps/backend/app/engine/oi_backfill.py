@@ -175,8 +175,23 @@ def enqueue_missing(app, index: str, missing: list[str]) -> int:
     fetched too recently). Jobs are registered on ``app.state.tasks`` so they are
     cancelled cleanly on shutdown like every other background task.
     """
+    from app.core.app_settings import is_update_all_expiries_enabled
+
     scheduled = 0
+    update_all = is_update_all_expiries_enabled()
+
     for expiry in missing:
+        # When update_all_expiries is OFF, skip background fetches for non-nearest expiries
+        if not update_all:
+            valid_set = get_valid_expiries(index)
+            if valid_set:
+                from app.services.oi_expiries import _expiry_sort_key
+                today = _date.today()
+                future = sorted([e for e in valid_set if _expiry_sort_key(e).date() >= today], key=_expiry_sort_key)
+                if future and expiry != future[0]:
+                    logger.info("OI backfill: skipping non-nearest expiry %s for %s (update_all_expiries=OFF)", expiry, index)
+                    continue
+
         key = (index, expiry)
         now = monotonic()
         if key in _inflight:
@@ -194,6 +209,7 @@ def enqueue_missing(app, index: str, missing: list[str]) -> int:
             scheduled, index, missing,
         )
     return scheduled
+
 
 
 async def _fetch_one(app, key: tuple[str, str]) -> None:

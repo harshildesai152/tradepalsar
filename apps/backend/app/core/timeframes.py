@@ -37,7 +37,7 @@ TIMEFRAME_MINUTES: dict[Timeframe, int] = {
 
 # Market session.
 MARKET_OPEN = time(9, 15)
-MARKET_CLOSE = time(15, 30)
+MARKET_CLOSE = time(15, 40)
 
 # Each "first" timeframe candle starts at market open (09:15) and closes after N minutes.
 # These are the snapshot moments the docs describe.
@@ -80,9 +80,9 @@ OI_BUCKET_MINUTES = 3
 # Read-side intervals the history API will aggregate to.
 OI_ALLOWED_INTERVALS: tuple[int, ...] = (3, 5, 15, 30, 60)
 
-# Buckets in one session: 09:15 -> 15:30 inclusive of the opening bucket.
-# 375 minutes / 3 = 125 intervals -> 126 bucket starts.
-OI_BUCKETS_PER_DAY = 126
+# Buckets in one session: 09:15 -> 15:40 inclusive of the opening bucket.
+# 385 minutes / 3 = 128 intervals -> 129 bucket starts (09:15 through 15:40).
+OI_BUCKETS_PER_DAY = 129
 
 
 def floor_to_bucket(dt, minutes: int = OI_BUCKET_MINUTES):
@@ -93,12 +93,16 @@ def floor_to_bucket(dt, minutes: int = OI_BUCKET_MINUTES):
 
     The single source of truth for OI bucket alignment: writers use it to stamp
     rows, the history route uses it to anchor its cache key and gap synthesis,
-    and the aggregator uses it to fold 5-min rows into coarser intervals.
+    and the aggregator uses it to fold 3-min rows into coarser intervals.
+    For 3-min interval, 15:36 is followed by 15:40 at market close.
     """
     if minutes <= 0:
         raise ValueError(f"bucket minutes must be positive, got {minutes}")
-    return dt.replace(minute=(dt.minute // minutes) * minutes,
+    res = dt.replace(minute=(dt.minute // minutes) * minutes,
                       second=0, microsecond=0)
+    if minutes == 3 and res.time().hour == 15 and res.time().minute == 39:
+        res = res.replace(minute=40)
+    return res
 
 
 def to_ist(dt):
@@ -113,3 +117,16 @@ def to_ist(dt):
     if dt.tzinfo is not None:
         return dt.astimezone(IST)
     return IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
+
+
+def is_market_open(dt=None) -> bool:
+    """True during NSE market hours (Mon-Fri 09:15 to 15:40 IST)."""
+    from datetime import datetime
+    if dt is None:
+        dt = datetime.now(IST)
+    else:
+        dt = to_ist(dt)
+    if dt.weekday() >= 5:
+        return False
+    return MARKET_OPEN <= dt.time() <= MARKET_CLOSE
+
