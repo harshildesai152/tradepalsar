@@ -55,7 +55,7 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
               }}
               onMouseMove={(e) => {
                 showTip(
-                  `<b>${timeOf(b)}</b> ${
+                  `<b>${timeOf(b, D.timestamps)}</b> ${
                     r.k === 'flat' ? 'Flat' : REG[r.k].n
                   }<div class="r"><span>ΔOI</span><span class="m">${fmt(
                     r.d,

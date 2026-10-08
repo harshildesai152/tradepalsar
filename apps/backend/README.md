@@ -29,7 +29,7 @@ python data/generate_replay.py
 
 # Run in replay mode.
 set REPLAY_MODE=true            # PowerShell: $env:REPLAY_MODE="true"
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --reload-dir app
 ```
 
 Then drive the pipeline manually (replay has no wall clock):

@@ -334,6 +334,16 @@ class AppLog(Base):
     detail: Mapped[str] = mapped_column(Text, default="")
 
 
+class SystemSetting(Base):
+    """Key-value persistence for system-wide app settings/toggles."""
+    __tablename__ = "system_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+
 # --- Auth --------------------------------------------------------------------
 
 class User(Base):

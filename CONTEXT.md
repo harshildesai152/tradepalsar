@@ -27,7 +27,7 @@ render.yaml     Render blueprint — documents every prod env var
 Run locally (two terminals, from repo root):
 
 ```bash
-cd apps/backend  && uvicorn app.main:app --reload --port 8000
+cd apps/backend  && uvicorn app.main:app --reload --reload-dir app --port 8000
 cd apps/frontend && npm run dev          # proxies /api and /ws → 127.0.0.1:8000 :ngrok http 3000  
 ```
 

@@ -12,7 +12,7 @@ const generate3MinIntervals = () => {
   const times = [];
   let h = 9;
   let m = 15;
-  while (h < 15 || (h === 15 && m <= 30)) {
+  while (h < 15 || (h === 15 && m <= 36)) {
     times.push(`${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`);
     m += 3;
     if (m >= 60) {
@@ -20,6 +20,8 @@ const generate3MinIntervals = () => {
       h += 1;
     }
   }
+  // Final selectable bucket at 15:40 (after 15:36, skip 15:39 per spec)
+  times.push("15:40");
   return times;
 };
 

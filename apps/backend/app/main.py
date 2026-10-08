@@ -17,6 +17,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.api.routes.account import router as account_router
 from app.api.routes.auth import get_current_user
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
@@ -31,11 +32,12 @@ from app.api.routes.watchlist import router as watchlist_router
 from app.api.ws import manager
 from app.api.chart_ws import chart_manager
 from app.core.config import get_settings
-from app.core.timeframes import OI_BUCKET_MINUTES, floor_to_bucket
+from app.core.timeframes import OI_BUCKET_MINUTES, floor_to_bucket, is_market_open
 from app.data.angel_one import OPT_UNDERLYING
 from app.data.angel_pool import is_rate_limited
 from app.engine.orchestrator import Orchestrator
 from app.scheduler.schedule import build_scheduler
+from app.services.oi_expiries import resolve_target_expiries
 
 logging.basicConfig(level=get_settings().log_level)
 logger = logging.getLogger(__name__)
@@ -369,23 +371,24 @@ async def _consume_feed(app: FastAPI) -> None:
         cycle = 0
         while True:
             try:
-                pct = await source.snapshot_pct_changes()
-                if hasattr(source, "fetch_indices"):
-                    # Live: index_pct_changes() is dead ({} -- _index_pct is never
-                    # populated). The real index %s come from fetch_indices, so
-                    # update indices FIRST (that sets orch.index_pct), then pass
-                    # that LIVE index_pct into update_market_data. Passing the dead
-                    # {} here (the old order) briefly wiped orch.index_pct, and a
-                    # concurrent sector-scope/MPI read then defaulted to BULLISH.
-                    if cycle % 2 == 0:
-                        indices = await source.fetch_indices()
-                        if indices:
-                            orch.update_indices(indices)
-                    orch.update_market_data(orch.index_pct, pct)
-                else:
-                    # Replay: index_pct_changes() carries the recorded index %s.
-                    idx = await source.index_pct_changes()
-                    orch.update_market_data(idx, pct)
+                if is_market_open():
+                    pct = await source.snapshot_pct_changes()
+                    if hasattr(source, "fetch_indices"):
+                        # Live: index_pct_changes() is dead ({} -- _index_pct is never
+                        # populated). The real index %s come from fetch_indices, so
+                        # update indices FIRST (that sets orch.index_pct), then pass
+                        # that LIVE index_pct into update_market_data. Passing the dead
+                        # {} here (the old order) briefly wiped orch.index_pct, and a
+                        # concurrent sector-scope/MPI read then defaulted to BULLISH.
+                        if cycle % 2 == 0:
+                            indices = await source.fetch_indices()
+                            if indices:
+                                orch.update_indices(indices)
+                        orch.update_market_data(orch.index_pct, pct)
+                    else:
+                        # Replay: index_pct_changes() carries the recorded index %s.
+                        idx = await source.index_pct_changes()
+                        orch.update_market_data(idx, pct)
             except Exception as e:
                 if is_rate_limited(e):
                     logger.warning("market-data refresh rate-limited; backing off")
@@ -617,28 +620,29 @@ async def _consume_feed(app: FastAPI) -> None:
             last_oi_bucket = None  # last 5-min bucket persisted
             while True:
                 try:
-                    oi_raw = await source.fetch_oi()
-                    app.state.oi_status["runs"] += 1
-                    app.state.oi_status["last_count"] = len(oi_raw)
-                    if oi_raw:
-                        orch.update_oi(oi_raw)
-                        app.state.oi_status["last_error"] = None
-                        # Persist a 5-minute OI snapshot: the refresh runs every
-                        # 60s but we only write when the 5-min bucket rolls over,
-                        # so a day is ~16k rows (not ~78k). Market hours only.
-                        if settings.persistence_enabled and settings.persist_candles:
-                            now = _dtoi.now(_ISToi)
-                            in_session = now.weekday() < 5 and _MOoi <= now.time() <= _MCoi
-                            bucket = floor_to_bucket(now)
-                            if in_session and bucket != last_oi_bucket:
-                                try:
-                                    n = await repository.save_oi_5m(bucket, oi_raw)
-                                    last_oi_bucket = bucket
-                                    logger.info(
-                                        "Persisted %d OI rows @ %s", n, bucket.strftime("%H:%M")
-                                    )
-                                except Exception:
-                                    logger.exception("OI 5m persist failed")
+                    if is_market_open():
+                        oi_raw = await source.fetch_oi()
+                        app.state.oi_status["runs"] += 1
+                        app.state.oi_status["last_count"] = len(oi_raw)
+                        if oi_raw:
+                            orch.update_oi(oi_raw)
+                            app.state.oi_status["last_error"] = None
+                            # Persist a 5-minute OI snapshot: the refresh runs every
+                            # 60s but we only write when the 5-min bucket rolls over,
+                            # so a day is ~16k rows (not ~78k). Market hours only.
+                            if settings.persistence_enabled and settings.persist_candles:
+                                now = _dtoi.now(_ISToi)
+                                in_session = now.weekday() < 5 and _MOoi <= now.time() <= _MCoi
+                                bucket = floor_to_bucket(now)
+                                if in_session and bucket != last_oi_bucket:
+                                    try:
+                                        n = await repository.save_oi_5m(bucket, oi_raw)
+                                        last_oi_bucket = bucket
+                                        logger.info(
+                                            "Persisted %d OI rows @ %s", n, bucket.strftime("%H:%M")
+                                        )
+                                    except Exception:
+                                        logger.exception("OI 5m persist failed")
                 except Exception as e:
                     app.state.oi_status["last_error"] = repr(e)
                     if is_rate_limited(e):
@@ -665,103 +669,120 @@ async def _consume_feed(app: FastAPI) -> None:
         _expiry_cache_date: dict[str, date] = {}
 
         async def refresh_oi_analytics():
-            from datetime import datetime as _dtoa, date as _date
+            from datetime import datetime as _dtoa, date as _date, time as _timeoa
             from app.core.timeframes import IST as _IStoa
             from app.core.timeframes import MARKET_CLOSE as _MCoa
             from app.core.timeframes import MARKET_OPEN as _MOoa
             from app.db import repository as _repo_oa
 
-            await asyncio.sleep(5)  # Fast startup so 09:15 initial bucket is captured immediately
+            # Pre-open startup: if booted before 09:15, wait until 09:15:00 IST sharp
+            now_init = _dtoa.now(_IStoa)
+            if now_init.weekday() < 5 and now_init.time() < _MOoa:
+                target_open = now_init.replace(hour=9, minute=15, second=0, microsecond=0)
+                delay = (target_open - now_init).total_seconds()
+                if delay > 0:
+                    logger.info("Pre-open startup: waiting %.1fs until market open (09:15:00 IST)...", delay)
+                    await asyncio.sleep(delay)
+            else:
+                await asyncio.sleep(5)  # Fast startup during session
+
             last_idx_oi_bucket = None  # last 3-min bucket persisted
+            last_stored_1540_oa_date = None
+            _FETCH_END_TIME_OA = _timeoa(15, 41)
+
             while True:
-                # --- FETCH (skip when budget is low to protect critical loops) ---
-                budget_ok = not (
-                    hasattr(source, "rest_budget_low")
-                    and await source.rest_budget_low()
+                now = _dtoa.now(_IStoa)
+                today = now.date()
+                in_fetch_window = (
+                    now.weekday() < 5 and _MOoa <= now.time() <= _FETCH_END_TIME_OA
                 )
-                for index in OPT_INDICES:
-                    try:
-                        # 1. Prefer WS RAM cache (SmartWebSocketV2 SNAP_QUOTE mode 3)
-                        ram_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
-                        if ram_chain and ram_chain.get("strikes"):
-                            orch.update_oi_analytics(index, ram_chain)
-                            continue
-
-                        # 2. Fallback to REST fetch if RAM cache is cold
-                        if budget_ok:
-                            today = _date.today()
-                            spot = orch.indices.get(index, {}).get("ltp", 0.0)
-
-                            if _expiry_cache.get(index) and _expiry_cache_date.get(index) == today:
-                                all_expiries = _expiry_cache[index]
-                            else:
-                                all_expiries = await source.get_available_expiries(index)
-                                _expiry_cache[index] = all_expiries
-                                _expiry_cache_date[index] = today
-
-                            selected_expiries = all_expiries[:6] if all_expiries else []
-
-                            if selected_expiries and hasattr(source, "fetch_option_chain_multi"):
-                                chain = await source.fetch_option_chain_multi(
-                                    index, selected_expiries, strikes_around=None, spot=spot
-                                )
-                                if chain.get("strikes_by_expiry"):
-                                    orch.update_oi_analytics(index, chain)
-                            else:
-                                chain = await source.fetch_option_chain(index, strikes_around=None, spot=spot)
-                                if chain.get("strikes"):
-                                    orch.update_oi_analytics(index, chain)
-                    except Exception as e:
-                        if is_rate_limited(e):
-                            logger.warning("OI analytics rate-limited for %s; backing off", index)
-                        else:
-                            logger.exception("OI analytics refresh failed for %s", index)
-
-                # --- PERSIST (always, even when budget was low) ---
-                # Persist the FULL per-strike chain for every index on 3-min
-                # bucket rollover (loop runs every ~60s; we only write when the
-                # bucket changes). Market hours only. Reads whatever is already
-                # in-memory so data fetched in previous cycles still gets written
-                # to DB even when the current cycle's fetch was skipped.
-                if settings.persistence_enabled and settings.persist_candles:
-                    now = _dtoa.now(_IStoa)
-                    in_session = now.weekday() < 5 and _MOoa <= now.time() <= _MCoa
-                    bucket = floor_to_bucket(now)
-                    if in_session and bucket != last_idx_oi_bucket:
+                if in_fetch_window:
+                    # --- FETCH ---
+                    budget_ok = not (
+                        hasattr(source, "rest_budget_low")
+                        and await source.rest_budget_low()
+                    )
+                    fetched_analytics_this_bucket: dict[str, dict] = {}
+                    for index in OPT_INDICES:
                         try:
-                            snapshot = dict(orch.state.oi_analytics)
-                            n = await _repo_oa.save_index_oi_5m(bucket, snapshot)
-                            last_idx_oi_bucket = bucket
-                            # Write-through: the chain is in memory right now,
-                            # so caching it costs one Redis round-trip and saves
-                            # the next reader a Postgres query for a bucket we
-                            # were just holding. Without it every rollover
-                            # guarantees a cold miss.
-                            await _warm_oi_bucket_cache(bucket, snapshot)
-                            logger.info(
-                                "Persisted %d index-OI strike rows @ %s",
-                                n,
-                                bucket.strftime("%H:%M"),
-                            )
-                        except Exception:
-                            logger.exception("index-OI 3m persist failed")
-                await asyncio.sleep(60 + random.uniform(0, 5))
+                            # 1. Prefer WS RAM cache (SmartWebSocketV2 SNAP_QUOTE mode 3)
+                            ram_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
+                            if ram_chain and ram_chain.get("strikes"):
+                                orch.update_oi_analytics(index, ram_chain)
+                                fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, ram_chain)
+                                continue
+
+                            # 2. Fallback to REST fetch if RAM cache is cold
+                            if budget_ok:
+                                spot = orch.indices.get(index, {}).get("ltp", 0.0)
+
+                                if _expiry_cache.get(index) and _expiry_cache_date.get(index) == today:
+                                    all_expiries = _expiry_cache[index]
+                                else:
+                                    all_expiries = await source.get_available_expiries(index)
+                                    _expiry_cache[index] = all_expiries
+                                    _expiry_cache_date[index] = today
+
+                                target_expiries = await resolve_target_expiries(source, index, all_expiries)
+
+                                if target_expiries and hasattr(source, "fetch_option_chain_multi"):
+                                    chain = await source.fetch_option_chain_multi(
+                                        index, target_expiries, strikes_around=None, spot=spot
+                                    )
+                                    if chain.get("strikes_by_expiry"):
+                                        orch.update_oi_analytics(index, chain)
+                                        fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
+                                else:
+                                    chain = await source.fetch_option_chain(index, strikes_around=None, spot=spot)
+                                    if chain.get("strikes"):
+                                        orch.update_oi_analytics(index, chain)
+                                        fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
+                        except Exception as e:
+                            if is_rate_limited(e):
+                                logger.warning("OI analytics rate-limited for %s; backing off", index)
+                            else:
+                                logger.exception("OI analytics refresh failed for %s", index)
+
+                    # --- PERSIST ---
+                    if settings.persistence_enabled and settings.persist_candles:
+                        bucket = floor_to_bucket(now)
+                        is_1540 = bucket.time().hour == 15 and bucket.time().minute == 40
+
+                        should_persist = False
+                        if is_1540:
+                            if last_stored_1540_oa_date != today and now.time() <= _FETCH_END_TIME_OA:
+                                should_persist = True
+                        else:
+                            if now.time() <= _MCoa and bucket != last_idx_oi_bucket:
+                                should_persist = True
+
+                        if should_persist:
+                            try:
+                                snapshot = {}
+                                for index in OPT_INDICES:
+                                    if index in fetched_analytics_this_bucket:
+                                        data = fetched_analytics_this_bucket[index]
+                                        if data and data.get("expiry"):
+                                            snapshot[index] = data
+
+                                if snapshot:
+                                    n = await _repo_oa.save_index_oi_5m(bucket, snapshot)
+                                    if n > 0:
+                                        last_idx_oi_bucket = bucket
+                                        if is_1540:
+                                            last_stored_1540_oa_date = today
+                                        await _warm_oi_bucket_cache(bucket, snapshot)
+                                        logger.info(
+                                            "Persisted %d index-OI strike rows @ %s",
+                                            n,
+                                            bucket.strftime("%H:%M"),
+                                        )
+                            except Exception:
+                                logger.exception("index-OI 3m persist failed")
+                await asyncio.sleep(30)
 
         app.state.tasks.append(asyncio.create_task(refresh_oi_analytics()))
 
-    # Full-expiry OI history collector (#5): persist ALL tradable expiries (not
-    # just the nearest ~6 that refresh_oi_analytics fetches), so a /history
-    # request for ANY expiry the dropdown offers is served straight from the DB
-    # instead of triggering the slow synchronous Angel live-fetch fallback.
-    # Low-priority + budget-guarded: it skips the cycle -- and pauses between
-    # indices -- when the shared REST budget is nearly spent, so it never starves
-    # the critical index board / WS-stall fallback / OI loops. Runs on a slower
-    # cadence than the 3-min bucket, so far-out expiries are captured at ~this
-    # cadence rather than every 3 min -- an acceptable trade for expiries that
-    # barely move (the nearest expiries users actually watch stay at 3-min via
-    # the fast loop). Persistence reuses save_index_oi_5m (same bucket upsert),
-    # so its rows overwrite nothing harmful and overlap with the fast loop's
-    # writes is a no-op.
     if (
         settings.oi_collector_enabled
         and settings.persistence_enabled
@@ -779,100 +800,120 @@ async def _consume_feed(app: FastAPI) -> None:
         _col_opt_indices = [i for i in _PRIORITY_ORDER if i in _ALL_OPT_KEYS] + [
             i for i in _ALL_OPT_KEYS if i not in _PRIORITY_ORDER
         ]
-        # Daily cache for available expiries per index (same pattern as the fast
-        # loop) so get_available_expiries isn't re-hit every cycle.
         _col_expiry_cache: dict[str, list[str]] = {}
         _col_expiry_cache_date: dict[str, _date_col] = {}
 
         async def collect_full_oi_history():
-            await asyncio.sleep(45 + random.uniform(0, 15))  # let the fast loops settle
-            from datetime import datetime as _dtcol
+            await asyncio.sleep(15)  # Fast startup alignment
+            from datetime import datetime as _dtcol, time as _timecol
 
             last_bucket = None
+            last_stored_1540_date = None
+            _FETCH_END_TIME = _timecol(15, 41)
+
             while True:
                 try:
                     now = _dtcol.now(_ISTcol)
-                    in_session = (
-                        now.weekday() < 5 and _MOcol <= now.time() <= _MCcol
+                    today = now.date()
+                    in_fetch_window = (
+                        now.weekday() < 5 and _MOcol <= now.time() <= _FETCH_END_TIME
                     )
-                    bucket = floor_to_bucket(now)
-                    if not (in_session and bucket != last_bucket):
-                        await asyncio.sleep(settings.oi_collector_interval_seconds)
+                    if not in_fetch_window:
+                        await asyncio.sleep(10)
                         continue
-                    # Cycle-level budget guard with HIGH priority: option history collection
-                    # takes precedence over background sweeps.
-                    budget_ok = not (
+
+                    bucket = floor_to_bucket(now)
+                    is_1540_bucket = bucket.time().hour == 15 and bucket.time().minute == 40
+
+                    if is_1540_bucket:
+                        if last_stored_1540_date == today:
+                            # 15:40 bucket already successfully stored for today; stop fetching/updating
+                            await asyncio.sleep(10)
+                            continue
+                        if now.time() > _FETCH_END_TIME:
+                            # 15:40->15:41 window passed without real data; stop attempting
+                            await asyncio.sleep(10)
+                            continue
+                    else:
+                        if now.time() > _MCcol or bucket == last_bucket:
+                            await asyncio.sleep(10)
+                            continue
+
+                    fetched_analytics_this_bucket: dict[str, dict] = {}
+                    budget_ok = is_1540_bucket or not (
                         hasattr(source, "rest_budget_low")
                         and await source.rest_budget_low(priority="HIGH")
                     )
-                    collected_any = False
                     if budget_ok:
-                        today = _date_col.today()
                         nonlocal _col_opt_indices
                         _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
                         for index in _col_opt_indices:
-                            # Per-index budget guard with HIGH priority.
-                            if hasattr(source, "rest_budget_low") and await source.rest_budget_low(priority="HIGH"):
+                            if not is_1540_bucket and hasattr(source, "rest_budget_low") and await source.rest_budget_low(priority="HIGH"):
                                 logger.info("OI history collector: budget low; pausing before %s", index)
                                 break
-                            # In-window retry loop (up to 3 attempts within current 3-min window)
-                            for attempt in range(3):
-                                try:
-                                    if (
-                                        _col_expiry_cache.get(index)
-                                        and _col_expiry_cache_date.get(index) == today
-                                    ):
-                                        all_expiries = _col_expiry_cache[index]
-                                    else:
-                                        all_expiries = await source.get_available_expiries(index)
-                                        _col_expiry_cache[index] = all_expiries
-                                        _col_expiry_cache_date[index] = today
-                                    if not all_expiries:
-                                        break
-                                    spot = orch.indices.get(index, {}).get("ltp", 0.0)
-                                    chain = await source.fetch_option_chain_multi(
-                                        index, all_expiries, strikes_around=None, spot=spot
+                            try:
+                                if (
+                                    _col_expiry_cache.get(index)
+                                    and _col_expiry_cache_date.get(index) == today
+                                ):
+                                    all_expiries = _col_expiry_cache[index]
+                                else:
+                                    all_expiries = await source.get_available_expiries(index)
+                                    _col_expiry_cache[index] = all_expiries
+                                    _col_expiry_cache_date[index] = today
+                                target_expiries = await resolve_target_expiries(source, index, all_expiries)
+                                if not target_expiries:
+                                    continue
+                                spot = orch.indices.get(index, {}).get("ltp", 0.0)
+                                chain = await source.fetch_option_chain_multi(
+                                    index, target_expiries, strikes_around=None, spot=spot
+                                )
+                                if chain.get("strikes_by_expiry"):
+                                    orch.update_oi_analytics(index, chain)
+                                    fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
+                            except Exception as e:
+                                if is_rate_limited(e):
+                                    logger.warning(
+                                        "OI history collector rate-limited for %s; backing off", index
                                     )
-                                    if chain.get("strikes_by_expiry"):
-                                        orch.update_oi_analytics(index, chain)
-                                        collected_any = True
-                                        break
-                                except Exception as e:
-                                    # Verify clock is still inside the same 3-minute bucket window before retrying
-                                    cur_now = _dtcol.now(_ISTcol)
-                                    cur_bucket = floor_to_bucket(cur_now)
-                                    if cur_bucket == bucket and attempt < 2:
-                                        await asyncio.sleep(2.0 * (attempt + 1))
-                                        continue
-                                    if is_rate_limited(e):
-                                        logger.warning(
-                                            "OI history collector rate-limited for %s; backing off", index
-                                        )
-                                    else:
-                                        logger.exception("OI history collector failed for %s", index)
-                                    break
+                                else:
+                                    logger.exception("OI history collector failed for %s", index)
                     else:
-                        logger.info("OI history collector: REST budget low; skipping fetch (persisting in-memory data)")
-                    # Persist whatever is in-memory (fetched this cycle OR carried
-                    # over from previous cycles) on bucket rollover. Decoupled from
-                    # `collected_any` so a budget-skipped cycle still writes data.
-                    if dict(orch.state.oi_analytics):
-                        try:
-                            snapshot_col = dict(orch.state.oi_analytics)
-                            n = await _repo_col.save_index_oi_5m(bucket, snapshot_col)
+                        logger.info("OI history collector: REST budget low; skipping fetch")
+
+                    snapshot_col = {}
+                    for index in _col_opt_indices:
+                        if index in fetched_analytics_this_bucket:
+                            data = fetched_analytics_this_bucket[index]
+                            if data and data.get("expiry"):
+                                snapshot_col[index] = data
+
+                    if snapshot_col:
+                        n = await _repo_col.save_index_oi_5m(bucket, snapshot_col)
+                        if n > 0:
                             last_bucket = bucket
+                            if is_1540_bucket:
+                                last_stored_1540_date = today
+                                logger.info(
+                                    "OI history collector: successfully stored REAL 15:40 final index-OI bucket (%d strike rows) @ %s",
+                                    n,
+                                    bucket.strftime("%H:%M"),
+                                )
+                            else:
+                                logger.info(
+                                    "OI history collector: persisted %d index-OI strike rows @ %s",
+                                    n,
+                                    bucket.strftime("%H:%M"),
+                                )
                             await _warm_oi_bucket_cache(bucket, snapshot_col)
-                            logger.info(
-                                "OI history collector: persisted %d index-OI strike rows @ %s "
-                                "(all expiries)",
-                                n,
-                                bucket.strftime("%H:%M"),
+                    else:
+                        if is_1540_bucket:
+                            logger.warning(
+                                "OI history collector: 15:40 bucket fetch returned no valid data; will retry within 15:40-15:41 window"
                             )
-                        except Exception:
-                            logger.exception("OI history collector persist failed")
                 except Exception:
                     logger.exception("OI history collector cycle failed")
-                await asyncio.sleep(settings.oi_collector_interval_seconds)
+                await asyncio.sleep(10)
 
         app.state.tasks.append(asyncio.create_task(collect_full_oi_history()))
 
@@ -1007,11 +1048,13 @@ async def lifespan(app: FastAPI):
     # DB is reachable again the DB-backed paths work without re-running this;
     # only a brand-new empty DB that was unreachable at boot would need a
     # restart to create tables.
+    from app.core.app_settings import load_settings_from_db
     from app.db.session import init_models
 
     for _attempt in range(3):
         try:
             await init_models()
+            await load_settings_from_db()
             break
         except Exception:
             logger.exception("init_models failed (attempt %d/3)", _attempt + 1)
@@ -1093,6 +1136,8 @@ async def lifespan(app: FastAPI):
         scheduler.shutdown(wait=False)
         for t in app.state.tasks:
             t.cancel()
+        if app.state.tasks:
+            await asyncio.gather(*app.state.tasks, return_exceptions=True)
         await app.state.data_source.close()
         # Close the optional Redis client (no-op when never opened) so uvicorn
         # doesn't complain about a lingering loop handle on shutdown.
@@ -1144,6 +1189,7 @@ app.add_middleware(
 
 from fastapi import Depends  # noqa: E402
 
+app.include_router(account_router, prefix="/api", dependencies=[Depends(get_current_user)])
 app.include_router(auth_router, prefix="/api")
 # All dashboard DATA endpoints require a valid access token -- attaching the
 # dependency at include time gates every route in the router at once (no

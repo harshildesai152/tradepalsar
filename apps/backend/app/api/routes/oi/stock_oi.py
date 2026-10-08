@@ -41,7 +41,7 @@ _STOCK_OI_FIXED = [
     ("12:15", "12:15 PM"),
     ("13:15", "1:15 PM"),
     ("14:15", "2:15 PM"),
-    ("15:30", "3:30 PM (Final)"),
+    ("15:40", "3:40 PM (Final)"),
 ]
 # OI-change difference blocks: (label, earlier-key, later-key). Keys are the
 # HH:MM fixed labels plus the two event keys "breakout" and "cz_breakout".
@@ -235,7 +235,7 @@ async def stock_oi(symbol: str, request: Request, date: str | None = None):
 async def stock_oi_minute(symbol: str, request: Request, date: str | None = None):
     """Minute-by-minute Call/Put OI for one F&O stock throughout the trading day.
 
-    Returns every 1-minute OI snapshot from 9:15 to 15:30, plus the baseline
+    Returns every 1-minute OI snapshot from 9:15 to 15:40, plus the baseline
     (previous day close). Frontend uses this to power a timeline slider.
 
     `date` optional IST `YYYY-MM-DD`; omit for today (falls back to latest

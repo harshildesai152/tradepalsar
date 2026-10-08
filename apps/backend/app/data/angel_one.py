@@ -43,13 +43,21 @@ class AngelOneDataSource:
         self.settings = get_settings()
         self.sector_map_file = Path(sector_map_file)
         self._smart = None          # SmartConnect client (for the WS feed/login)
-        # Every REST call goes through this pool: it owns rate-gating, retry,
-        # session recovery, and multi-account failover. Nothing in this class
-        # may hold or poke a REST SmartConnect client directly -- see
-        # app/data/angel_pool.py for why that rule exists.
-        self._pool = AngelAccountPool(
-            self.settings.angel_accounts,
+        # Dual independent pools with strict zero cross-failover:
+        #   _oi_pool     – dedicated Primary credentials, used ONLY by
+        #                  the 3-minute OI analytics pipeline.
+        #   _general_pool – dedicated Secondary credentials, used by ALL
+        #                  other Angel REST workloads (backfill, quotes,
+        #                  day high/low, etc.).  Never touches OI creds.
+        self._oi_pool = AngelAccountPool(
+            self.settings.angel_oi_account,
             cooldown_seconds=self.settings.angel_account_cooldown_seconds,
+            name="Angel-OI",
+        )
+        self._general_pool = AngelAccountPool(
+            self.settings.angel_general_account,
+            cooldown_seconds=self.settings.angel_account_cooldown_seconds,
+            name="Angel-General",
         )
         self._ws = None             # SmartWebSocketV2 client
         self._feed_token: str | None = None
@@ -108,7 +116,9 @@ class AngelOneDataSource:
         the PRIMARY account -- the feed is one connection, so there is nothing
         to fail over.
 
-        Every REST call, by contrast, must go through self._pool.
+        Every REST call goes through one of the two dedicated pools:
+        _general_pool for non-OI workloads, _oi_pool for the 3-minute
+        OI analytics pipeline. Zero cross-failover between them.
         """
         import pyotp
         from SmartApi import SmartConnect  # type: ignore
@@ -129,30 +139,28 @@ class AngelOneDataSource:
         logger.info("Angel One session established for %s", s.angel_client_id)
 
     async def _market_data(self, *, mode: str, exchange_tokens: dict) -> dict:
-        """getMarketData, routed through the account pool.
+        """getMarketData routed through _general_pool (non-OI pool).
 
-        Rate-gating, throttle detection (exception / AB1021 dict / message),
-        exponential backoff, cross-account failover and re-login on an expired
-        session are all handled by AngelAccountPool.execute -- see
-        app/data/angel_pool.py. This method only shapes the request.
-
-        Raises when every attempt across every account fails, so the caller logs
-        one rate-limit warning and skips its cycle rather than reading the
-        throttle reply as an empty result set.
+        OI-specific fetch_option_chain* calls bypass this method
+        and go directly through _oi_pool. See fetch_option_chain
+        and fetch_option_chain_multi.
         """
-        return await self._pool.execute(
+        return await self._general_pool.execute(
             "getMarketData",
             lambda c: c.getMarketData(mode=mode, exchangeTokens=exchange_tokens),
         )
 
     async def rest_budget_low(self, threshold: float = 40.0, priority: str = "LOW") -> bool:
-        """True when no Angel account has per-minute budget left.
+        """True when neither Angel account pool has per-minute budget left.
 
-        Heavy, non-critical per-minute sweeps call this and skip a cycle when
-        it's True, leaving headroom so critical calls (option history, index
-        board, WS-stall fallback) keep theirs.
+        Heavy, non-critical per-minute sweeps call this and skip a cycle
+        when True, leaving headroom for critical calls (option history,
+        index board, WS-stall fallback). Checks both pools: low only if
+        _general_pool AND _oi_pool are drained.
         """
-        return await self._pool.budget_low(threshold, priority)
+        general = await self._general_pool.budget_low(threshold, priority)
+        oi = await self._oi_pool.budget_low(threshold, priority)
+        return general and oi
 
     # --- instruments ----------------------------------------------------------
 
@@ -340,10 +348,8 @@ class AngelOneDataSource:
                 "symboltoken": inst.fut_token if futures else inst.token,
                 "interval": "ONE_MINUTE", "fromdate": frm, "todate": to,
             }
-            # The pool applies spacing/budget, classifies throttles and expired
-            # sessions in every shape Angel uses, retries with backoff, and fails
-            # over to the next account -- so this only shapes and parses.
-            r = await self._pool.execute(
+            # Routes to _general_pool (candle backfill is not an OI workload).
+            r = await self._general_pool.execute(
                 "getCandleData", lambda c: c.getCandleData(params)
             )
             # A non-throttle failure still comes back as a well-formed dict
@@ -535,9 +541,17 @@ class AngelOneDataSource:
 
         fetched: dict[str, dict] = {}
 
+        # OI-specific call: routes to _oi_pool with dedicated OI credentials.
+        # retry_on_rate_limit=False: AB1021 marks the bucket failed; no retry
+        # fetch at 10:26 to fill a 10:25 bucket. Next OI request only at next
+        # 3-minute collection cycle.
         for i in range(0, len(tokens), 50):
-            md = await self._market_data(
-                mode="FULL", exchange_tokens={exchange: tokens[i:i + 50]})
+            md = await self._oi_pool.execute(
+                "getMarketData:OI",
+                lambda c, ex=exchange, toks=tokens[i:i + 50]:
+                    c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
+                retry_on_rate_limit=False,
+            )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 fetched[str(d.get("symbolToken"))] = d
 
@@ -616,6 +630,9 @@ class AngelOneDataSource:
             except ValueError:
                 return datetime.max
 
+        expiry_rows: dict[str, list[dict]] = {}
+        all_tokens_set: set[str] = set()
+
         for expiry in expiries:
             # Find all options for this expiry
             opts = [
@@ -636,7 +653,7 @@ class AngelOneDataSource:
                 if opt_type is None:
                     continue
                 rows.append({
-                    "token": o["token"], "strike": float(o["strike"]) / 100.0,
+                    "token": str(o["token"]), "strike": float(o["strike"]) / 100.0,
                     "type": opt_type,
                 })
 
@@ -650,30 +667,41 @@ class AngelOneDataSource:
             else:
                 keep = set(all_strikes)
 
-            rows = [r for r in rows if r["strike"] in keep]
-            tokens = [r["token"] for r in rows]
-            tok_meta = {r["token"]: r for r in rows}
+            filtered_rows = [r for r in rows if r["strike"] in keep]
+            expiry_rows[expiry] = filtered_rows
+            for r in filtered_rows:
+                all_tokens_set.add(r["token"])
 
-            # Fetch market data for these tokens
-            fetched: dict[str, dict] = {}
-            for i in range(0, len(tokens), 50):
-                md = await self._market_data(
-                    mode="FULL", exchange_tokens={exchange: tokens[i:i + 50]})
-                for d in ((md.get("data") or {}).get("fetched") or []):
-                    fetched[str(d.get("symbolToken"))] = d
+        # Fetch market data for ALL tokens across all expiries in unified batches of 50
+        all_tokens = list(all_tokens_set)
+        fetched: dict[str, dict] = {}
+        # fetch_option_chain_multi is an OI workload: dedicated _oi_pool.
+        # retry_on_rate_limit=False: AB1021 marks the bucket failed; no
+        # retry fetch. Next OI request only at the next 3-minute cycle.
+        for i in range(0, len(all_tokens), 50):
+            md = await self._oi_pool.execute(
+                "getMarketData:OI",
+                lambda c, ex=exchange, toks=all_tokens[i:i + 50]:
+                    c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
+                retry_on_rate_limit=False,
+            )
+            for d in ((md.get("data") or {}).get("fetched") or []):
+                fetched[str(d.get("symbolToken"))] = d
 
-            # Assemble per-strike rows merging CE + PE
+        # Assemble per-strike rows merging CE + PE for each expiry
+        for expiry, rows in expiry_rows.items():
             by_strike: dict[float, dict] = {}
-            for tok, meta in tok_meta.items():
+            for r in rows:
+                tok = r["token"]
                 d = fetched.get(tok)
                 if not d:
                     continue
-                k = meta["strike"]
+                k = r["strike"]
                 row = by_strike.setdefault(k, {"strike": k})
                 oi = float(d.get("opnInterest", 0) or 0)
                 ltp = float(d.get("ltp", 0) or 0)
                 vol = float(d.get("tradeVolume", 0) or 0)
-                if meta["type"] == "CE":
+                if r["type"] == "CE":
                     row["call_oi"] = oi
                     row["call_ltp"] = ltp
                     row["call_volume"] = vol
@@ -785,9 +813,16 @@ class AngelOneDataSource:
             for s in self._stk_opt_chains
         }
 
+        # fetch_stock_option_oi is an OI workload: dedicated _oi_pool.
+        # retry_on_rate_limit=False: AB1021 marks the bucket failed; no
+        # retry fetch. Next OI request only at the next 3-minute cycle.
         for i in range(0, len(tokens), 50):
-            md = await self._market_data(
-                mode="FULL", exchange_tokens={"NFO": tokens[i:i + 50]})
+            md = await self._oi_pool.execute(
+                "getMarketData:OI",
+                lambda c, toks=tokens[i:i + 50]:
+                    c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
+                retry_on_rate_limit=False,
+            )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 meta = tok_meta.get(str(d.get("symbolToken")))
                 if not meta:
@@ -988,7 +1023,7 @@ class AngelOneDataSource:
                 continue
 
             # Bucket by the exchange clock. Drop anything the exchange stamped
-            # outside the trading session (09:15-15:30, weekdays) -- this is what
+            # outside the trading session (09:15-15:40, weekdays) -- this is what
             # eliminated the 02:00-06:00 IST junk candles from pre/post-market
             # quote packets. Fall back to the server clock only if the tick
             # lacks a timestamp (rare), still gated by the same window.
@@ -1278,8 +1313,9 @@ class AngelOneDataSource:
                 await asyncio.to_thread(ws.close_connection)
             except Exception:  # pragma: no cover
                 pass
-        # Release every REST session the pool logged in (best-effort).
-        await self._pool.aclose()
+        # Close both independent pools (no cross-consumption between them).
+        await self._general_pool.aclose()
+        await self._oi_pool.aclose()
 
 
 # --- options chain --------------------------------------------------------

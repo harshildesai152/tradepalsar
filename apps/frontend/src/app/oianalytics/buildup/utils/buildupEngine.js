@@ -1,7 +1,8 @@
 /* ---------- helpers ---------- */
 export const pad = (n) => String(n).padStart(2, '0');
 
-export const timeOf = (b) => {
+export const timeOf = (b, timestamps) => {
+  if (timestamps && timestamps[b]) return timestamps[b];
   const m = 9 * 60 + 15 + 3 * b;
   return pad(Math.floor(m / 60)) + ':' + pad(m % 60);
 };
@@ -29,13 +30,49 @@ export const cssv = (n) => {
   return getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 };
 
+/**
+ * Helper to compute IST market hours status and window bounds (`from` & `to`).
+ * Defaults `from` = "09:15".
+ * During market hours (Mon-Fri 09:15-15:40 IST), `to` = current IST HH:MM.
+ * Outside market hours (after 15:40 IST or weekends), `to` = "15:40".
+ */
+export function getMarketWindowTimes() {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  const istOffset = 5.5 * 3600000; // IST is UTC+5:30
+  const istDate = new Date(utc + istOffset);
+
+  const day = istDate.getDay(); // 0 = Sun, 6 = Sat
+  const hours = istDate.getHours();
+  const minutes = istDate.getMinutes();
+  const currentMins = hours * 60 + minutes;
+
+  const openMins = 9 * 60 + 15;   // 09:15 IST
+  const closeMins = 15 * 60 + 40; // 15:40 IST
+
+  const isWeekday = day >= 1 && day <= 5;
+  const isMarketOpen = isWeekday && currentMins >= openMins && currentMins <= closeMins;
+
+  const fromTime = "09:15";
+  let toTime = "15:40";
+
+  if (isMarketOpen) {
+    const hh = String(hours).padStart(2, "0");
+    const mm = String(minutes).padStart(2, "0");
+    toTime = `${hh}:${mm}`;
+  } else {
+    toTime = "15:40";
+  }
+
+  return { fromTime, toTime, isMarketOpen };
+}
+
 /* ---------- Data structures & constants ---------- */
 export const INDICES = {
   'NIFTY 50': { spot: 23428.3, step: 50, oi: 1, seed: 11 },
   'BANK NIFTY': { spot: 52340.6, step: 100, oi: 0.55, seed: 23 },
-  'SENSEX': { spot: 76412.4, step: 100, oi: 0.7, seed: 37 },
   'FIN NIFTY': { spot: 24610.2, step: 50, oi: 0.35, seed: 41 },
-  'MIDCPNIFTY': { spot: 12480.9, step: 25, oi: 0.3, seed: 53 },
+  'SENSEX': { spot: 76412.4, step: 100, oi: 0.7, seed: 37 },
 };
 
 export const EXPIRIES = ['22 SEP 2026', '29 SEP 2026', '06 OCT 2026'];
@@ -227,12 +264,14 @@ export function build(cfg, seed) {
     const k = d >= 0 ? (ds > 0 ? 'lb' : 'sb') : ds > 0 ? 'sc' : 'lu';
     regime.push({ k, d, ds });
   }
+  const timestamps = Array.from({ length: NB }, (_, b) => timeOf(b));
   return {
     K,
     n,
     NB,
     step: st,
     S0,
+    timestamps,
     spot,
     fut,
     dC,
@@ -252,40 +291,73 @@ export function build(cfg, seed) {
 }
 
 /* ---------- Index/Atm helpers ---------- */
-export const atmIdx = (D, b) => Math.round((D.spot[b] - D.K[0]) / D.step);
-export const sumWin = (D, side, i, a, b) => {
-  const c = side === 'c' ? D.cC : D.cP;
-  return c[b][i] - (a > 0 ? c[a - 1][i] : 0);
+export const atmIdx = (D, b) => {
+  if (!D || !D.K || !D.K.length) return 0;
+  const safeB = Math.max(0, Math.min(b || 0, (D.NB || 1) - 1));
+  const spotVal = D.spot?.[safeB] || D.spot?.find((x) => x > 0) || D.S0 || 0;
+  if (!spotVal) return 0;
+
+  let bestIdx = 0;
+  let minDiff = Infinity;
+  for (let i = 0; i < D.K.length; i++) {
+    const diff = Math.abs(D.K[i] - spotVal);
+    if (diff < minDiff) {
+      minDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
 };
+
+export const sumWin = (D, side, i, a, b) => {
+  if (!D) return 0;
+  const c = side === 'c' ? D.cC : D.cP;
+  if (!c || !c.length) return 0;
+  const safeB = Math.max(0, Math.min(b || 0, D.NB - 1));
+  const safeA = Math.max(0, Math.min(a || 0, D.NB - 1));
+  const safeI = i !== undefined && i !== null ? Math.max(0, Math.min(i, D.n - 1)) : 0;
+  const valB = c[safeB]?.[safeI] ?? 0;
+  const valA = a > 0 && c[safeA - 1] ? c[safeA - 1][safeI] ?? 0 : 0;
+  return valB - valA;
+};
+
 export const totWin = (D, side, a, b) => {
+  if (!D || !D.n) return 0;
   let s = 0;
   for (let i = 0; i < D.n; i++) s += sumWin(D, side, i, a, b);
   return s;
 };
 
 export function wallState(side, i, D, t) {
-  const a = Math.max(1, t - 4),
-    oi = (side === 'c' ? D.oiC : D.oiP)[t][i];
-  const d = sumWin(D, side, i, a, t);
+  if (!D || !D.oiC) return 'hold';
+  const safeT = Math.max(0, Math.min(t || 0, D.NB - 1));
+  const safeI = i !== undefined && i !== null ? Math.max(0, Math.min(i, D.n - 1)) : 0;
+  const a = Math.max(1, safeT - 4);
+  const oiArr = side === 'c' ? D.oiC : D.oiP;
+  const oi = oiArr?.[safeT]?.[safeI] ?? 0;
+  const d = sumWin(D, side, safeI, a, safeT);
   return d > oi * 0.004 ? 'build' : d < -oi * 0.004 ? 'unwind' : 'hold';
 }
 
 /* ---------- Analysis helper ---------- */
 export function analyse(D, t) {
-  const sp = D.spot[t],
-    cw = D.callWall[t],
-    pw = D.putWall[t],
-    a5 = Math.max(1, t - 4),
-    a10 = Math.max(1, t - 9);
-  const cB = sumWin(D, 'c', cw, a5, t),
-    pB = sumWin(D, 'p', pw, a5, t);
-  const inside = sp > D.K[pw] && sp < D.K[cw];
-  const pcr = D.pcr[t],
-    mp = D.maxPain[t],
-    mpd = ((mp - sp) / sp) * 100;
-  const cN = totWin(D, 'c', a10, t),
-    pN = totWin(D, 'p', a10, t),
-    rg = D.regime[t];
+  if (!D || !D.spot || D.spot.length === 0) return null;
+  const safeT = Math.max(0, Math.min(t || 0, D.NB - 1));
+  const sp = D.spot[safeT] ?? D.S0 ?? 0;
+  const cw = D.callWall?.[safeT] ?? 0;
+  const pw = D.putWall?.[safeT] ?? 0;
+  const a5 = Math.max(1, safeT - 4);
+  const a10 = Math.max(1, safeT - 9);
+
+  const cB = sumWin(D, 'c', cw, a5, safeT);
+  const pB = sumWin(D, 'p', pw, a5, safeT);
+  const inside = sp > (D.K[pw] ?? sp) && sp < (D.K[cw] ?? sp);
+  const pcr = D.pcr?.[safeT] ?? 1;
+  const mp = D.maxPain?.[safeT] ?? sp;
+  const mpd = sp ? ((mp - sp) / sp) * 100 : 0;
+  const cN = totWin(D, 'c', a10, safeT);
+  const pN = totWin(D, 'p', a10, safeT);
+  const rg = D.regime?.[safeT] || { k: 'flat', d: 0, ds: 0 };
   let score = 0;
   const ev = [];
   ev.push(
@@ -432,3 +504,190 @@ export function mapApiToBuildupData(apiPayload) {
     regime: apiPayload.regime || [],
   };
 }
+
+/**
+ * Transforms real FastAPI `/api/oi/index/{index}/history` response
+ * and optional live snapshot into the `D` dataset shape expected by the UI.
+ */
+export function transformHistoryToBuildupData(historyData, snapshotData) {
+  if (!historyData || !historyData.summary || historyData.summary.length === 0) {
+    return null;
+  }
+
+  const summary = historyData.summary;
+  const rawStrikes = historyData.strikes || [];
+  const NB = summary.length;
+
+  // Extract bucket timestamps formatted HH:MM
+  const timestamps = summary.map((s) => {
+    if (!s.bucket) return "09:15";
+    const dt = new Date(s.bucket);
+    if (isNaN(dt.getTime())) {
+      return String(s.bucket).slice(11, 16) || "09:15";
+    }
+    const hh = String(dt.getHours()).padStart(2, "0");
+    const mm = String(dt.getMinutes()).padStart(2, "0");
+    return `${hh}:${mm}`;
+  });
+
+  // Collect unique strikes sorted ascending
+  const strikeSet = new Set();
+  rawStrikes.forEach((r) => {
+    if (r.strike !== undefined && r.strike !== null) {
+      strikeSet.add(Number(r.strike));
+    }
+  });
+
+  if (strikeSet.size === 0 && snapshotData?.strikes) {
+    snapshotData.strikes.forEach((r) => {
+      if (r.strike !== undefined && r.strike !== null) {
+        strikeSet.add(Number(r.strike));
+      }
+    });
+  }
+
+  let K = Array.from(strikeSet).sort((a, b) => a - b);
+  if (K.length === 0) {
+    const spot0 = summary[0]?.spot || 23000;
+    const baseAtm = Math.round(spot0 / 50) * 50;
+    K = Array.from({ length: 21 }, (_, i) => baseAtm + (i - 10) * 50);
+  }
+
+  const n = K.length;
+  const step = n > 1 ? K[1] - K[0] : 50;
+  const strikeMap = new Map();
+  K.forEach((k, i) => strikeMap.set(k, i));
+
+  const bucketMap = new Map();
+  summary.forEach((s, b) => {
+    if (s.bucket) bucketMap.set(s.bucket, b);
+  });
+
+  const defaultSpot = Number(snapshotData?.spot) || Number(snapshotData?.atm_strike) || 0;
+
+  let lastKnownSpot = defaultSpot;
+  summary.forEach((s) => {
+    const sp = Number(s.spot) || Number(s.atm_strike) || 0;
+    if (sp > 0) lastKnownSpot = sp;
+  });
+
+  const rawSpot = summary.map((s) => Number(s.spot) || Number(s.atm_strike) || 0);
+
+  let currentSpot = lastKnownSpot;
+  const spot = rawSpot.map((sp) => {
+    if (sp > 0) {
+      currentSpot = sp;
+      return sp;
+    }
+    return currentSpot;
+  });
+
+  let firstValidSpot = spot.find((sp) => sp > 0) || defaultSpot;
+  for (let b = 0; b < spot.length; b++) {
+    if (spot[b] <= 0) {
+      spot[b] = firstValidSpot;
+    } else {
+      firstValidSpot = spot[b];
+    }
+  }
+
+  const S0 = spot[0] || defaultSpot || 23200;
+  const fut = summary.map((s) => Number(s.fut || s.spot) || 0);
+  const totC = summary.map((s) => Number(s.total_call_oi) || 0);
+  const totP = summary.map((s) => Number(s.total_put_oi) || 0);
+  const pcr = summary.map((s, b) =>
+    s.pcr_oi !== undefined && s.pcr_oi !== null
+      ? Number(s.pcr_oi)
+      : totC[b] > 0
+      ? totP[b] / totC[b]
+      : 1
+  );
+  const maxPain = summary.map((s) => Number(s.max_pain || s.atm_strike) || S0);
+
+  const zeroMatrix = () => Array.from({ length: NB }, () => new Array(n).fill(0));
+  const oiC = zeroMatrix();
+  const oiP = zeroMatrix();
+  const dC = zeroMatrix();
+  const dP = zeroMatrix();
+
+  rawStrikes.forEach((r) => {
+    const b = bucketMap.get(r.bucket);
+    const i = strikeMap.get(Number(r.strike));
+    if (b !== undefined && i !== undefined) {
+      oiC[b][i] = Number(r.call_oi) || 0;
+      oiP[b][i] = Number(r.put_oi) || 0;
+      dC[b][i] = Number(r.call_oi_change) || 0;
+      dP[b][i] = Number(r.put_oi_change) || 0;
+    }
+  });
+
+  const cC = zeroMatrix();
+  const cP = zeroMatrix();
+  for (let b = 0; b < NB; b++) {
+    for (let i = 0; i < n; i++) {
+      cC[b][i] = oiC[b][i] - oiC[0][i];
+      cP[b][i] = oiP[b][i] - oiP[0][i];
+    }
+  }
+
+  const callWall = [];
+  const putWall = [];
+  for (let b = 0; b < NB; b++) {
+    const sp = spot[b];
+    let cw = -1,
+      pw = -1;
+    for (let i = 0; i < n; i++) {
+      if (K[i] >= sp && (cw < 0 || oiC[b][i] > oiC[b][cw])) cw = i;
+      if (K[i] <= sp && (pw < 0 || oiP[b][i] > oiP[b][pw])) pw = i;
+    }
+    if (cw < 0) cw = 0;
+    if (pw < 0) pw = 0;
+    callWall.push(cw);
+    putWall.push(pw);
+  }
+
+  const sumArr = (arr) => arr.reduce((x, y) => x + y, 0);
+  const regime = [];
+  for (let b = 0; b < NB; b++) {
+    if (b < 3) {
+      regime.push(null);
+      continue;
+    }
+    let d = 0;
+    for (let j = b - 2; j <= b; j++) {
+      d += sumArr(dC[j]) + sumArr(dP[j]);
+    }
+    const ds = spot[b] - spot[b - 3];
+    if (Math.abs(ds) < S0 * 0.00003) {
+      regime.push({ k: "flat", d, ds });
+      continue;
+    }
+    const k = d >= 0 ? (ds > 0 ? "lb" : "sb") : ds > 0 ? "sc" : "lu";
+    regime.push({ k, d, ds });
+  }
+
+  return {
+    K,
+    n,
+    NB,
+    step,
+    S0,
+    timestamps,
+    spot,
+    fut,
+    dC,
+    dP,
+    oiC,
+    oiP,
+    cC,
+    cP,
+    totC,
+    totP,
+    pcr,
+    maxPain,
+    callWall,
+    putWall,
+    regime,
+  };
+}
+
