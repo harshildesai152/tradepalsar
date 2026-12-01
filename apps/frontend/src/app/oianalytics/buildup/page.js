@@ -8,11 +8,7 @@ import { useTheme } from "@/lib/ThemeContext";
 import { apiGet } from "@/lib/api";
 
 import {
-  INDICES,
-  EXPIRIES,
-  build,
   analyse,
-  atmIdx,
   transformHistoryToBuildupData,
   getMarketWindowTimes,
 } from "./utils/buildupEngine";
@@ -35,7 +31,7 @@ export default function OIBuildupIntraday() {
   const ALLOWED_INDICES = ["NIFTY 50", "BANK NIFTY", "FIN NIFTY", "SENSEX"];
   const [expiriesMap, setExpiriesMap] = useState({});
   const [indicesList, setIndicesList] = useState(ALLOWED_INDICES);
-  const [expiriesList, setExpiriesList] = useState(EXPIRIES);
+  const [expiriesList, setExpiriesList] = useState([]);
   const [apiDataset, setApiDataset] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -43,7 +39,7 @@ export default function OIBuildupIntraday() {
   /* ---------- Core State ---------- */
   const [S, setS] = useState({
     idx: "NIFTY 50",
-    exp: EXPIRIES[0],
+    exp: "", // set from /api/oi/index/expiries
     t: 68,
     play: null,
     side: "call",
@@ -72,18 +68,25 @@ export default function OIBuildupIntraday() {
 
           // Select default index and expiry if current is not in list
           const currentIdx = filteredKeys.includes(S.idx) ? S.idx : filteredKeys[0];
-          const availableExps = map[currentIdx] || EXPIRIES;
+          const availableExps = map[currentIdx] || [];
           setExpiriesList(availableExps);
-          const currentExp = availableExps.includes(S.exp) ? S.exp : availableExps[0];
+          const currentExp = availableExps.includes(S.exp) ? S.exp : availableExps[0] || "";
 
           setS((prev) => ({
             ...prev,
             idx: currentIdx,
             exp: currentExp,
           }));
+          if (!currentExp) setIsLoading(false);
+        } else {
+          setIsLoading(false);
         }
       } catch (err) {
-        console.warn("Failed to load /api/oi/index/expiries, falling back to defaults:", err);
+        console.warn("Failed to load /api/oi/index/expiries:", err);
+        if (isMounted) {
+          setError("Failed to load expiries from server.");
+          setIsLoading(false);
+        }
       }
     }
     loadExpiries();
@@ -105,6 +108,7 @@ export default function OIBuildupIntraday() {
 
   /* ---------- 2. Fetch Live History & Snapshot ---------- */
   const fetchData = useCallback(async (showLoading = true) => {
+    if (!S.exp) return; // wait for real expiries
     if (showLoading) setIsLoading(true);
     setError(null);
     try {
@@ -172,14 +176,7 @@ export default function OIBuildupIntraday() {
     };
   }, [fetchData]);
 
-  /* Fallback synthetic dataset if API dataset is empty/loading */
-  const fallbackD = useMemo(() => {
-    const cfg = INDICES[S.idx] || INDICES["NIFTY 50"];
-    const expIdx = EXPIRIES.indexOf(S.exp);
-    return build(cfg, cfg.seed + (expIdx >= 0 ? expIdx : 0) * 7);
-  }, [S.idx, S.exp]);
-
-  const D = apiDataset || fallbackD;
+  const D = apiDataset; // real API data only; null => "no data" state
 
   /* ---------- Analysis Memo ---------- */
   const A = useMemo(() => {
@@ -224,27 +221,6 @@ export default function OIBuildupIntraday() {
     });
   }, []);
 
-  const toggleReplay = useCallback(() => {
-    setS((prev) => {
-      if (prev.play) {
-        clearInterval(prev.play);
-        return { ...prev, play: null };
-      }
-      let currentT = prev.t;
-      if (currentT >= D.NB - 1) currentT = 0;
-      const timer = setInterval(() => {
-        setS((p) => {
-          if (p.t >= D.NB - 1) {
-            clearInterval(p.play);
-            return { ...p, play: null };
-          }
-          return { ...p, t: p.t + 1 };
-        });
-      }, 400);
-      return { ...prev, t: currentT, play: timer };
-    });
-  }, [D]);
-
   /* ---------- Handlers for Dock Controls ---------- */
   const handleSelectIndex = useCallback((idx) => {
     stopReplay();
@@ -255,16 +231,6 @@ export default function OIBuildupIntraday() {
     stopReplay();
     setS((prev) => ({ ...prev, exp, legs: [] }));
   }, [stopReplay]);
-
-  const handleSliderChange = useCallback((tVal) => {
-    stopReplay();
-    setS((prev) => ({ ...prev, t: tVal }));
-  }, [stopReplay]);
-
-  const handleJumpLive = useCallback(() => {
-    stopReplay();
-    if (D) setS((prev) => ({ ...prev, t: D.NB - 1 }));
-  }, [D, stopReplay]);
 
   const handleToggleLeg = useCallback(
     (k) => {
@@ -360,14 +326,10 @@ export default function OIBuildupIntraday() {
         {/* Top Control Scrub Dock */}
         <ScrubDock
           S={S}
-          D={D}
           indicesList={indicesList}
           expiriesList={expiriesList}
           onSelectIndex={handleSelectIndex}
           onSelectExpiry={handleSelectExpiry}
-          onTogglePlay={toggleReplay}
-          onSliderChange={handleSliderChange}
-          onJumpLive={handleJumpLive}
         />
 
         {/* Loading Indicator / Error Alert Banner */}
@@ -390,7 +352,14 @@ export default function OIBuildupIntraday() {
           </div>
         )}
 
+        {!isLoading && !D && !error && (
+          <div className="mx-4 my-6 rounded-md border border-border px-4 py-6 text-center text-sm text-muted-foreground">
+            No OI data available for {S.idx}{S.exp ? ` (${S.exp})` : ""} yet.
+          </div>
+        )}
+
         {/* Main Dashboard Wrap */}
+        {D && (
         <div className="wrap">
           <HeroAndKpis A={A} D={D} S={S} />
           <WallCards A={A} D={D} S={S} />
@@ -426,6 +395,7 @@ export default function OIBuildupIntraday() {
             L (lakh) and Cr (crore).
           </p>
         </div>
+        )}
       </main>
 
       {/* Tooltip Element */}
