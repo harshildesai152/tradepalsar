@@ -116,12 +116,13 @@ export default function OIBuildupIntraday() {
       const encodedIdx = encodeURIComponent(S.idx);
       const encodedExp = encodeURIComponent(S.exp);
 
-      const [historyRes, snapshotRes] = await Promise.all([
-        apiGet(
-          `/api/oi/index/${encodedIdx}/history?expiry=${encodedExp}&from=${fromTime}&to=${toTime}&interval=3&strikes=true&include_strikes=true`
-        ),
-        apiGet(`/api/oi/index/${encodedIdx}?expiry=${encodedExp}`).catch(() => null),
-      ]);
+      const historyRes = await apiGet(
+        `/api/oi/index/${encodedIdx}/history?expiry=${encodedExp}&from=${fromTime}&to=${toTime}&interval=3&strikes=true&include_strikes=true`
+      );
+      // Snapshot only matters when history has data; skipping it avoids a 404 for empty expiries.
+      const snapshotRes = historyRes?.summary?.length
+        ? await apiGet(`/api/oi/index/${encodedIdx}?expiry=${encodedExp}`).catch(() => null)
+        : null;
 
       const dataset = transformHistoryToBuildupData(historyRes, snapshotRes);
       if (dataset) {
@@ -177,6 +178,8 @@ export default function OIBuildupIntraday() {
   }, [fetchData]);
 
   const D = apiDataset; // real API data only; null => "no data" state
+  // Clamp t so a stale index from a previous (longer) dataset never reads past the end.
+  const SView = D && S.t > D.NB - 1 ? { ...S, t: D.NB - 1 } : S;
 
   /* ---------- Analysis Memo ---------- */
   const A = useMemo(() => {
@@ -325,7 +328,7 @@ export default function OIBuildupIntraday() {
 
         {/* Top Control Scrub Dock */}
         <ScrubDock
-          S={S}
+          S={SView}
           indicesList={indicesList}
           expiriesList={expiriesList}
           onSelectIndex={handleSelectIndex}
@@ -361,11 +364,11 @@ export default function OIBuildupIntraday() {
         {/* Main Dashboard Wrap */}
         {D && (
         <div className="wrap">
-          <HeroAndKpis A={A} D={D} S={S} />
-          <WallCards A={A} D={D} S={S} />
+          <HeroAndKpis A={A} D={D} S={SView} />
+          <WallCards A={A} D={D} S={SView} />
           <HeatmapSection
             D={D}
-            S={S}
+            S={SView}
             setS={setS}
             showTip={showTip}
             hideTip={hideTip}
@@ -373,16 +376,16 @@ export default function OIBuildupIntraday() {
           />
           <StrikeComparison
             D={D}
-            S={S}
+            S={SView}
             setS={setS}
             showTip={showTip}
             hideTip={hideTip}
             theme={theme}
           />
-          <TrendsGrid D={D} S={S} showTip={showTip} hideTip={hideTip} theme={theme} />
+          <TrendsGrid D={D} S={SView} showTip={showTip} hideTip={hideTip} theme={theme} />
           <RegimeSection
             D={D}
-            S={S}
+            S={SView}
             setS={setS}
             showTip={showTip}
             hideTip={hideTip}
