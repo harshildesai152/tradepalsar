@@ -516,10 +516,12 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
 
   const summary = historyData.summary;
   const rawStrikes = historyData.strikes || [];
-  const NB = summary.length;
+  const sparseNB = summary.length;
 
-  // Extract bucket timestamps formatted HH:MM
-  const timestamps = summary.map((s) => {
+  // Extract bucket timestamps formatted HH:MM (one per stored, possibly sparse,
+  // bucket). The stored feed can have holes (collector rate limits / restarts),
+  // so these are NOT assumed to be evenly spaced.
+  const sparseTimestamps = summary.map((s) => {
     if (!s.bucket) return "09:15";
     const dt = new Date(s.bucket);
     if (isNaN(dt.getTime())) {
@@ -604,25 +606,109 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
   );
   const maxPain = summary.map((s) => Number(s.max_pain || s.atm_strike) || S0);
 
-  const zeroMatrix = () => Array.from({ length: NB }, () => new Array(n).fill(0));
-  const oiC = zeroMatrix();
-  const oiP = zeroMatrix();
-  const dC = zeroMatrix();
-  const dP = zeroMatrix();
+  const zeroMatrix = () => Array.from({ length: sparseNB }, () => new Array(n).fill(0));
+  const oiCsparse = zeroMatrix();
+  const oiPsparse = zeroMatrix();
+  const dCsparse = zeroMatrix();
+  const dPsparse = zeroMatrix();
 
   rawStrikes.forEach((r) => {
     const b = bucketMap.get(r.bucket);
     const i = strikeMap.get(Number(r.strike));
     if (b !== undefined && i !== undefined) {
-      oiC[b][i] = Number(r.call_oi) || 0;
-      oiP[b][i] = Number(r.put_oi) || 0;
-      dC[b][i] = Number(r.call_oi_change) || 0;
-      dP[b][i] = Number(r.put_oi_change) || 0;
+      oiCsparse[b][i] = Number(r.call_oi) || 0;
+      oiPsparse[b][i] = Number(r.put_oi) || 0;
+      dCsparse[b][i] = Number(r.call_oi_change) || 0;
+      dPsparse[b][i] = Number(r.put_oi_change) || 0;
     }
   });
 
-  const cC = zeroMatrix();
-  const cP = zeroMatrix();
+  /* -------------------------------------------------------------------------
+   * Re-index the stored (potentially sparse) buckets onto a DENSE, evenly
+   * spaced intraday grid starting at 09:15. The heatmap draws one time column
+   * per grid slot, so holes in the feed would otherwise collapse the axis
+   * (e.g. 15M showing a single 10:42 column). Missing slots are carried
+   * forward at the last known OI with a zero delta, which keeps the time axis
+   * continuous without inventing OI changes.
+   * ---------------------------------------------------------------------- */
+  const intervalMin = Number(historyData.interval) || 3;
+  const OPEN_MIN = 9 * 60 + 15;
+  const toMin = (t) => {
+    const [h, m] = String(t).split(":").map(Number);
+    return (h || 0) * 60 + (m || 0);
+  };
+  const lastMin = sparseTimestamps.reduce(
+    (mx, t) => Math.max(mx, toMin(t)),
+    OPEN_MIN
+  );
+  const slotCount =
+    Math.max(0, Math.floor((lastMin - OPEN_MIN) / intervalMin)) + 1;
+
+  const timestamps = [];
+  const slotToSparse = new Array(slotCount).fill(-1);
+  for (let slot = 0; slot < slotCount; slot++) {
+    const mins = OPEN_MIN + slot * intervalMin;
+    const hh = String(Math.floor(mins / 60)).padStart(2, "0");
+    const mm = String(mins % 60).padStart(2, "0");
+    timestamps.push(`${hh}:${mm}`);
+  }
+  sparseTimestamps.forEach((t, i) => {
+    const slot = Math.round((toMin(t) - OPEN_MIN) / intervalMin);
+    if (slot >= 0 && slot < slotCount && slotToSparse[slot] === -1) {
+      slotToSparse[slot] = i;
+    }
+  });
+
+  const denseMatrix = (src, carryForward) => {
+    const out = [];
+    let prev = new Array(n).fill(0);
+    let started = false;
+    for (let slot = 0; slot < slotCount; slot++) {
+      const si = slotToSparse[slot];
+      if (si >= 0) {
+        prev = src[si].slice();
+        started = true;
+        out.push(src[si].slice());
+      } else if (carryForward && started) {
+        out.push(prev.slice());
+      } else {
+        out.push(new Array(n).fill(0));
+      }
+    }
+    return out;
+  };
+
+  const denseSeries = (src, fallback) => {
+    const out = [];
+    let prev = fallback;
+    let started = false;
+    for (let slot = 0; slot < slotCount; slot++) {
+      const si = slotToSparse[slot];
+      if (si >= 0) {
+        prev = src[si];
+        started = true;
+        out.push(prev);
+      } else {
+        out.push(started ? prev : fallback);
+      }
+    }
+    return out;
+  };
+
+  const oiC = denseMatrix(oiCsparse, true);
+  const oiP = denseMatrix(oiPsparse, true);
+  const dC = denseMatrix(dCsparse, false);
+  const dP = denseMatrix(dPsparse, false);
+  const spotDense = denseSeries(spot, defaultSpot || S0);
+  const futDense = denseSeries(fut, 0);
+  const totCDense = denseSeries(totC, 0);
+  const totPDense = denseSeries(totP, 0);
+  const pcrDense = denseSeries(pcr, 1);
+  const maxPainDense = denseSeries(maxPain, S0);
+  const NB = slotCount;
+
+  const cC = Array.from({ length: NB }, () => new Array(n).fill(0));
+  const cP = Array.from({ length: NB }, () => new Array(n).fill(0));
   for (let b = 0; b < NB; b++) {
     for (let i = 0; i < n; i++) {
       cC[b][i] = oiC[b][i] - oiC[0][i];
@@ -633,7 +719,7 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
   const callWall = [];
   const putWall = [];
   for (let b = 0; b < NB; b++) {
-    const sp = spot[b];
+    const sp = spotDense[b];
     let cw = -1,
       pw = -1;
     for (let i = 0; i < n; i++) {
@@ -657,7 +743,7 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
     for (let j = b - 2; j <= b; j++) {
       d += sumArr(dC[j]) + sumArr(dP[j]);
     }
-    const ds = spot[b] - spot[b - 3];
+    const ds = spotDense[b] - spotDense[b - 3];
     if (Math.abs(ds) < S0 * 0.00003) {
       regime.push({ k: "flat", d, ds });
       continue;
@@ -673,18 +759,18 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
     step,
     S0,
     timestamps,
-    spot,
-    fut,
+    spot: spotDense,
+    fut: futDense,
     dC,
     dP,
     oiC,
     oiP,
     cC,
     cP,
-    totC,
-    totP,
-    pcr,
-    maxPain,
+    totC: totCDense,
+    totP: totPDense,
+    pcr: pcrDense,
+    maxPain: maxPainDense,
     callWall,
     putWall,
     regime,

@@ -98,6 +98,11 @@ class AngelOneDataSource:
         self._spike_rejects: dict[str, int] = {}
         # Set True to stop the supervised WS reconnect loop (clean shutdown).
         self._ws_stop = False
+        # Per-option-token last WS snap-quote update time (IST). Used to detect
+        # stale WS option data and fall back to REST for those tokens.
+        self._opt_ws_last_update: dict[str, datetime] = {}
+        # Per-stock-symbol last WS option-tick time (IST). Stock options only.
+        self._stock_opt_ws_fresh: dict[str, datetime] = {}
 
         # Live option chain streaming & RAM cache (SmartWebSocketV2 SNAP_QUOTE)
         self._opt_token_map: dict[str, dict] = {}  # token -> {index, expiry, strike, type, exchange}
@@ -770,11 +775,25 @@ class AngelOneDataSource:
                 opt_type = "CE" if sym.endswith("CE") else "PE" if sym.endswith("PE") else None
                 if opt_type is None:
                     continue
+                try:
+                    lot = int(o.get("lotsize") or 1)
+                except (TypeError, ValueError):
+                    lot = 1
                 rows.append({
                     "token": o["token"], "strike": float(o["strike"]) / 100.0,
-                    "type": opt_type,
+                    "type": opt_type, "lot": lot,
                 })
             self._stk_opt_chains[name] = {"expiry": nearest, "rows": rows}
+            # Register stock-option tokens for WS SNAP_QUOTE subscription so their
+            # OI streams in for free (no REST rate limit) instead of only via REST.
+            for r in rows:
+                self._opt_token_map[r["token"]] = {
+                    "index": name,
+                    "expiry": nearest,
+                    "strike": r["strike"],
+                    "type": r["type"],
+                    "exchange": "NFO",
+                }
         logger.info("Loaded OPTSTK chains for %d stocks.", len(self._stk_opt_chains))
 
     async def fetch_stock_option_oi(
@@ -788,12 +807,16 @@ class AngelOneDataSource:
         near-ATM OPTSTK tokens across ALL stocks and batches getMarketData FULL
         50/call GLOBALLY (not per stock), so a full sweep is ~80 calls, not ~180.
 
-        Returns symbol -> {call_oi, put_oi, spot}.
+        Returns symbol -> {call_oi, put_oi, call_val, put_val, expiry, spot}.
+        `call_val` / `put_val` are INR: sum(oi * lot_size * ltp) per side.
         """
         await self._ensure_stock_option_index()
 
-        # Collect near-ATM tokens across every stock into one flat list.
-        tok_meta: dict[str, dict] = {}   # token -> {symbol, type}
+        # Collect near-ATM tokens across every stock into one flat list (needed
+        # both for the strike window and as the REST fallback token list), plus
+        # the keep-strikes set per symbol used to filter WS snap-quote data.
+        tok_meta: dict[str, dict] = {}   # token -> {symbol, type, lot}
+        keep_by_symbol: dict[str, set[float]] = {}
         for symbol, chain in self._stk_opt_chains.items():
             spot = spots.get(symbol, 0.0)
             if not spot or not chain["rows"]:
@@ -803,36 +826,81 @@ class AngelOneDataSource:
             i = all_strikes.index(atm)
             lo, hi = max(0, i - strikes_around), i + strikes_around + 1
             keep = set(all_strikes[lo:hi])
+            keep_by_symbol[symbol] = keep
             for r in chain["rows"]:
                 if r["strike"] in keep:
-                    tok_meta[r["token"]] = {"symbol": symbol, "type": r["type"]}
+                    tok_meta[r["token"]] = {
+                        "symbol": symbol, "type": r["type"], "lot": int(r.get("lot") or 1),
+                    }
 
-        tokens = list(tok_meta.keys())
+        def _expiry_date(chain: dict):
+            try:
+                from datetime import datetime
+                return datetime.strptime(str(chain.get("expiry", "")).upper(), "%d%b%Y").date()
+            except (ValueError, TypeError):
+                return None
+
         result: dict[str, dict] = {
-            s: {"call_oi": 0.0, "put_oi": 0.0, "spot": spots.get(s, 0.0)}
-            for s in self._stk_opt_chains
+            s: {
+                "call_oi": 0.0, "put_oi": 0.0,
+                "call_val": 0.0, "put_val": 0.0,
+                "expiry": _expiry_date(chain),
+                "spot": spots.get(s, 0.0),
+            }
+            for s, chain in self._stk_opt_chains.items()
         }
 
-        # fetch_stock_option_oi is an OI workload: dedicated _oi_pool.
-        # retry_on_rate_limit=False: AB1021 marks the bucket failed; no
-        # retry fetch. Next OI request only at the next 3-minute cycle.
-        for i in range(0, len(tokens), 50):
-            md = await self._oi_pool.execute(
-                "getMarketData:OI",
-                lambda c, toks=tokens[i:i + 50]:
-                    c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
-                retry_on_rate_limit=False,
-            )
-            for d in ((md.get("data") or {}).get("fetched") or []):
-                meta = tok_meta.get(str(d.get("symbolToken")))
-                if not meta:
+        # ---- Pass 1: WS snap-quote cache (free, no REST rate limit) ---------
+        rest_symbols: list[str] = []
+        for symbol, chain in self._stk_opt_chains.items():
+            spot = spots.get(symbol, 0.0)
+            if not spot or not chain["rows"]:
+                continue
+            live = self.get_live_stock_option_chain(symbol)
+            if live is None:
+                # WS data missing/stale -> fall back to REST for this symbol.
+                rest_symbols.append(symbol)
+                continue
+            row = result[symbol]
+            row["expiry"] = _expiry_date(chain) or row["expiry"]
+            keep = keep_by_symbol.get(symbol, set())
+            for s in live["strikes"]:
+                if s["strike"] not in keep:
                     continue
-                oi = float(d.get("opnInterest", 0) or 0)
-                row = result[meta["symbol"]]
-                if meta["type"] == "CE":
-                    row["call_oi"] += oi
-                else:
-                    row["put_oi"] += oi
+                lot = int(s.get("lot") or 1)
+                call_oi = float(s.get("call_oi", 0) or 0)
+                put_oi = float(s.get("put_oi", 0) or 0)
+                call_ltp = float(s.get("call_ltp", 0) or 0)
+                put_ltp = float(s.get("put_ltp", 0) or 0)
+                row["call_oi"] += call_oi
+                row["put_oi"] += put_oi
+                row["call_val"] += call_oi * lot * call_ltp
+                row["put_val"] += put_oi * lot * put_ltp
+
+        # ---- Pass 2: REST fallback only for symbols WS couldn't cover -------
+        rest_tokens = [t for t, m in tok_meta.items() if m["symbol"] in rest_symbols]
+        if rest_tokens:
+            for i in range(0, len(rest_tokens), 50):
+                md = await self._oi_pool.execute(
+                    "getMarketData:OI",
+                    lambda c, toks=rest_tokens[i:i + 50]:
+                        c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
+                    retry_on_rate_limit=False,
+                )
+                for d in ((md.get("data") or {}).get("fetched") or []):
+                    meta = tok_meta.get(str(d.get("symbolToken")))
+                    if not meta or meta["symbol"] not in rest_symbols:
+                        continue
+                    oi = float(d.get("opnInterest", 0) or 0)
+                    ltp = float(d.get("ltp", 0) or 0)
+                    val = oi * meta["lot"] * ltp
+                    row = result[meta["symbol"]]
+                    if meta["type"] == "CE":
+                        row["call_oi"] += oi
+                        row["call_val"] += val
+                    else:
+                        row["put_oi"] += oi
+                        row["put_val"] += val
 
         # Drop stocks we never got a spot for (no tokens queried).
         return {s: r for s, r in result.items()
@@ -976,6 +1044,7 @@ class AngelOneDataSource:
         In SNAP_QUOTE mode (mode 3), live open_interest, last_traded_price, and volume_trade_for_the_day
         are captured into the in-memory RAM cache for option analytics.
         """
+        now_ist = datetime.now(IST)
         for tick in ticks:
             token = str(tick.get("token", ""))
 
@@ -1011,8 +1080,11 @@ class AngelOneDataSource:
                             entry["put_ltp"] = ltp
                         if oi > 0:
                             entry["put_oi"] = oi
-                        if vol > 0:
-                            entry["put_volume"] = vol
+                if vol > 0:
+                    entry["put_volume"] = vol
+                # Freshness: this token just got a WS snap-quote tick.
+                self._opt_ws_last_update[token] = now_ist
+                self._stock_opt_ws_fresh[opt_info["index"]] = now_ist
                 continue
 
             symbol = self._fut_token_symbol.get(token) or self._token_symbol.get(token)
@@ -1119,6 +1191,47 @@ class AngelOneDataSource:
                 "strikes": strikes,
             }
 
+    # Stock-option OI read from the WS snap-quote RAM cache (free, no REST cost).
+    # Returns None when the symbol has no WS option data or it's stale (> STALE_SECONDS),
+    # so the caller falls back to REST for that symbol.
+    STALE_SECONDS = 120
+
+    def get_live_stock_option_chain(self, symbol: str) -> dict | None:
+        """Aggregate per-strike Call/Put OI from the WS snap-quote cache for one stock.
+
+        Returns {symbol, expiry, strikes:[{strike, call_oi, put_oi, call_ltp, put_ltp, lot}]}
+        or None when there is no WS data for this symbol or it is stale.
+        """
+        now = datetime.now(IST)
+        fresh = self._stock_opt_ws_fresh.get(symbol)
+        if fresh is None or (now - fresh).total_seconds() > self.STALE_SECONDS:
+            return None
+        with self._opt_cache_lock:
+            if not self._live_opt_chain_cache:
+                return None
+            chain = self._stk_opt_chains.get(symbol)
+            expiry = chain.get("expiry") if chain else ""
+            lot_by_strike: dict[float, int] = {}
+            if chain:
+                for r in chain["rows"]:
+                    lot_by_strike.setdefault(r["strike"], int(r.get("lot") or 1))
+            strikes = []
+            for (idx, exp, strike), data in self._live_opt_chain_cache.items():
+                if idx != symbol:
+                    continue
+                lot = lot_by_strike.get(strike, 1)
+                strikes.append({
+                    "strike": float(data.get("strike", strike) or strike),
+                    "call_oi": float(data.get("call_oi", 0) or 0),
+                    "put_oi": float(data.get("put_oi", 0) or 0),
+                    "call_ltp": float(data.get("call_ltp", 0) or 0),
+                    "put_ltp": float(data.get("put_ltp", 0) or 0),
+                    "lot": lot,
+                })
+            if not strikes:
+                return None
+            return {"symbol": symbol, "expiry": expiry, "strikes": strikes}
+
     def _flush_minute(self, symbol: str, agg: dict) -> None:
         # Per-minute volume = cumulative at last tick - cumulative at first tick
         # of the minute. Clamp to >= 0 (guards against a mid-minute restart where
@@ -1170,6 +1283,8 @@ class AngelOneDataSource:
             await self.load_instruments()
         if not hasattr(self, "_opt_chains") or self._opt_chains is None:
             await self._ensure_option_index()
+        if not self._stk_opt_chains:
+            await self._ensure_stock_option_index()
 
         # SmartWebSocketV2.connect() BLOCKS forever (runs the WS loop), so it
         # must run in its own daemon thread -- NOT awaited. The runner supervises

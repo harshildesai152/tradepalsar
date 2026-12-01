@@ -121,7 +121,7 @@ export function Header({
   }, []);
 
   return (
-    <header className="bg-card border-b border-border p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 sticky top-0 z-20 shadow-sm">
+    <header className="bg-white dark:bg-card border-b border-border p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 sticky top-0 z-20 shadow-sm">
       
       {/* Title Area */}
       <div className="flex items-center gap-3">

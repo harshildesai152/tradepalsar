@@ -29,6 +29,8 @@ from app.api.routes.mpi import router as mpi_router
 from app.api.routes.news import router as news_router
 from app.api.routes.signals import router as signals_router
 from app.api.routes.watchlist import router as watchlist_router
+from app.api.routes.sectorial_oi import router as sectorial_oi_router
+from app.api.routes.stock_oi_analytics import router as stock_oi_analytics_router
 from app.api.ws import manager
 from app.api.chart_ws import chart_manager
 from app.core.config import get_settings
@@ -865,9 +867,22 @@ async def _consume_feed(app: FastAPI) -> None:
                                 if not target_expiries:
                                     continue
                                 spot = orch.indices.get(index, {}).get("ltp", 0.0)
-                                chain = await source.fetch_option_chain_multi(
-                                    index, target_expiries, strikes_around=None, spot=spot
-                                )
+                                # Prefer the WS snap-quote cache (free, no REST cost)
+                                # for the nearest expiry; fall back to REST only when
+                                # the WS has no live option data for this index.
+                                chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
+                                if not chain or not chain.get("strikes"):
+                                    chain = await source.fetch_option_chain_multi(
+                                        index, target_expiries, strikes_around=None, spot=spot
+                                    )
+                                else:
+                                    # WS payload -> strikes_by_expiry format expected downstream
+                                    chain = {
+                                        "index": index,
+                                        "expiries": [chain.get("expiry", "")],
+                                        "spot": chain.get("spot", 0.0),
+                                        "strikes_by_expiry": {chain.get("expiry", ""): chain.get("strikes", [])},
+                                    }
                                 if chain.get("strikes_by_expiry"):
                                     orch.update_oi_analytics(index, chain)
                                     fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
@@ -986,6 +1001,16 @@ async def _consume_feed(app: FastAPI) -> None:
                 await asyncio.sleep(max(2.0, 60.0 - (_t.monotonic() - started)))
 
         app.state.tasks.append(asyncio.create_task(refresh_stock_option_oi()))
+
+        # Sectorial OI (15 sector aggregates): independent 5-min per-contract
+        # snapshots for /api/sectorial-oi. Reuses the stock-OI OPTSTK chain cache.
+        from app.services.sectorial_oi_service import sectorial_service as _sectorial_svc
+
+        app.state.tasks.append(asyncio.create_task(
+            _sectorial_svc.run_collector(
+                source, lambda: getattr(orch, "_latest_oi_raw", {})
+            )
+        ))
 
     # Candle persistence is BUFFERED and flushed in batches -- one DB connection
     # per flush, not one per candle. A task-per-candle exhausted the Neon pool
@@ -1200,6 +1225,8 @@ app.include_router(dashboard_router, prefix="/api", dependencies=[Depends(get_cu
 app.include_router(oi_router, dependencies=[Depends(get_current_user)])
 app.include_router(mpi_router, prefix="/api", dependencies=[Depends(get_current_user)])
 app.include_router(dmpe_router, dependencies=[Depends(get_current_user)])
+app.include_router(sectorial_oi_router, dependencies=[Depends(get_current_user)])
+app.include_router(stock_oi_analytics_router, dependencies=[Depends(get_current_user)])
 app.include_router(journal_router, prefix="/api")
 app.include_router(signals_router)  # auth handled per-route inside signals.py
 app.include_router(watchlist_router)  # auth handled per-route inside watchlist.py

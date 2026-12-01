@@ -243,6 +243,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
           </div>
           <div className="seg" id="sBucket" role="group" aria-label="Bucket size">
             {[
+              [1, '3M'],
               [5, '15M'],
               [10, '30M'],
               [15, '45M'],

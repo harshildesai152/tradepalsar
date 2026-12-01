@@ -110,6 +110,13 @@ async def init_models() -> None:
                 "ALTER TABLE watchlist ADD COLUMN IF NOT EXISTS "
                 "watchlist_id INTEGER REFERENCES watchlists(id) ON DELETE CASCADE",
                 "ALTER TABLE watchlist ADD COLUMN IF NOT EXISTS sort_order INTEGER DEFAULT 0",
+                # INR value + expiry for stock option OI (stock + sectorial pages)
+                "ALTER TABLE stock_option_oi ADD COLUMN IF NOT EXISTS call_val DOUBLE PRECISION DEFAULT 0",
+                "ALTER TABLE stock_option_oi ADD COLUMN IF NOT EXISTS put_val DOUBLE PRECISION DEFAULT 0",
+                "ALTER TABLE stock_option_oi ADD COLUMN IF NOT EXISTS expiry DATE",
+                "ALTER TABLE stock_option_oi_baseline ADD COLUMN IF NOT EXISTS call_val DOUBLE PRECISION DEFAULT 0",
+                "ALTER TABLE stock_option_oi_baseline ADD COLUMN IF NOT EXISTS put_val DOUBLE PRECISION DEFAULT 0",
+                "ALTER TABLE stock_option_oi_baseline ADD COLUMN IF NOT EXISTS expiry DATE",
                 "ALTER TABLE watchlist DROP CONSTRAINT IF EXISTS uq_watchlist_user_symbol",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_watchlist_entry "
                 "ON watchlist(watchlist_id, symbol) WHERE watchlist_id IS NOT NULL",

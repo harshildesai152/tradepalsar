@@ -226,3 +226,26 @@
   -ms-overflow-style: none;  /* IE and Edge */
   scrollbar-width: none;  /* Firefox */
 }
+
+
+
+
+/* Dark mode overrides for OI Analytics (SectorialOI and StockOI components) */
+.dark .tp-so, .dark .s3 {
+  background-color: var(--background) !important;
+  color: var(--foreground) !important;
+}
+.dark .tp-card, .dark .s3-card, .dark .s3-sec, .dark .s3-tl, .dark .s3-pre, .dark .s3-pre button, .dark .s4-kpi, .dark .s4-chart, .dark .tp-strip, .dark .tp-cell, .dark .tp-rg, .dark .tp-kpis, .dark .tp-select, .dark .tp-seg button, .dark .tp-chk, .dark .tp-vtab, .dark .tp-tip, .dark .s3-panel, .dark .tp-panel, .dark .tp2-card, .dark .tp2-panel, .dark .tp2-strip, .dark .s3-in, .dark .s3-list, .dark .s3-pick, .dark .s4-tools button, .dark .tp-tl-q button {
+  background-color: var(--card) !important;
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+.dark .tp-cell.net {
+  background: var(--card) !important;
+  color: var(--foreground) !important;
+}
+.dark input, .dark select, .dark textarea {
+  background-color: var(--card) !important;
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}

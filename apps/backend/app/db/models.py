@@ -274,6 +274,10 @@ class StockOptionOI(Base):
     bucket: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # 1-min bucket start (IST)
     call_oi: Mapped[float] = mapped_column(Float, default=0.0)
     put_oi: Mapped[float] = mapped_column(Float, default=0.0)
+    # INR value of the same strikes: sum(oi * lot_size * ltp) per side.
+    call_val: Mapped[float] = mapped_column(Float, default=0.0)
+    put_val: Mapped[float] = mapped_column(Float, default=0.0)
+    expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("symbol", "bucket", name="uq_stockoi_symbol_bucket"),
@@ -294,6 +298,9 @@ class StockOptionOIBaseline(Base):
     trade_date: Mapped[date] = mapped_column(Date, index=True)
     call_oi: Mapped[float] = mapped_column(Float, default=0.0)
     put_oi: Mapped[float] = mapped_column(Float, default=0.0)
+    call_val: Mapped[float] = mapped_column(Float, default=0.0)
+    put_val: Mapped[float] = mapped_column(Float, default=0.0)
+    expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
@@ -544,4 +551,47 @@ class ChatMessage(Base):
     signal_data: Mapped[Any | None] = mapped_column(JSON, nullable=True)
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
-    __table_args__ = (Index("ix_chat_room_time", "room_id", "sent_at"),)
+    __table_args__ = (Index('ix_chat_room_time', 'room_id', 'sent_at'),)
+
+
+# --- Sectorial OI Analytics ---------------------------------------------------
+
+class SectorialOISnapshot(Base):
+    __tablename__ = "sectorial_oi_snapshots"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trade_date: Mapped[date] = mapped_column(Date, index=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    token: Mapped[str] = mapped_column(String(32), index=True)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    sector: Mapped[str] = mapped_column(String(32), index=True)
+    expiry: Mapped[date] = mapped_column(Date, index=True)
+    oi: Mapped[float] = mapped_column(Float, default=0.0)
+    lot_size: Mapped[int] = mapped_column(Integer, default=1)
+    ltp: Mapped[float] = mapped_column(Float, default=0.0)
+    side: Mapped[str] = mapped_column(String(8), default="CE")
+
+    __table_args__ = (
+        UniqueConstraint("trade_date", "ts", "token", name="uq_sectorial_oi_snapshot"),
+        Index("ix_sectorial_oi_date_sector", "trade_date", "sector"),
+    )
+
+
+class SectorialOIBaseline(Base):
+    __tablename__ = "sectorial_oi_baseline"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trade_date: Mapped[date] = mapped_column(Date, index=True)
+    token: Mapped[str] = mapped_column(String(32), index=True)
+    symbol: Mapped[str] = mapped_column(String(32), index=True)
+    expiry: Mapped[date] = mapped_column(Date, index=True)
+    side: Mapped[str] = mapped_column(String(8), default="CE")
+    oi: Mapped[float] = mapped_column(Float, default=0.0)
+    lot_size: Mapped[int] = mapped_column(Integer, default=1)
+    ltp: Mapped[float] = mapped_column(Float, default=0.0)
+
+    __table_args__ = (
+        UniqueConstraint("trade_date", "token", name="uq_sectorial_baseline"),
+        Index("ix_sectorial_baseline_date", "trade_date"),
+    )
+

@@ -1,9 +1,8 @@
 import { StockOiDashboard } from "@/components/pages/StockOiDashboard";
 
 export const metadata = {
-  title: "Stock OI — Intraday Call/Put Open Interest",
-  description:
-    "Total Call and Put open interest per F&O stock through the trading day, at fixed and event times, versus the previous day's close.",
+  title: "Stock OI & Sectorial OI — Trade Pulsar",
+  description: "Sectorial OI and Stock OI analytics.",
 };
 
 export default function StockOiPage() {

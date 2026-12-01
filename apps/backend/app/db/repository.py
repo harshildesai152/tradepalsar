@@ -1286,6 +1286,9 @@ async def save_stock_option_oi(bucket: datetime, data: dict[str, dict]) -> int:
             bucket=bucket,
             call_oi=float(r.get("call_oi", 0) or 0),
             put_oi=float(r.get("put_oi", 0) or 0),
+            call_val=float(r.get("call_val", 0) or 0),
+            put_val=float(r.get("put_val", 0) or 0),
+            expiry=r.get("expiry"),
         )
         for sym, r in data.items()
     ]
@@ -1296,32 +1299,119 @@ async def save_stock_option_oi(bucket: datetime, data: dict[str, dict]) -> int:
         stmt, idx = _upsert_stmt(models.StockOptionOI, ["symbol", "bucket"])
         stmt = stmt.values(rows).on_conflict_do_update(
             index_elements=idx,
-            set_=dict(call_oi=stmt.excluded.call_oi, put_oi=stmt.excluded.put_oi),
+            set_=dict(
+                call_oi=stmt.excluded.call_oi,
+                put_oi=stmt.excluded.put_oi,
+                call_val=stmt.excluded.call_val,
+                put_val=stmt.excluded.put_val,
+                expiry=stmt.excluded.expiry,
+            ),
         )
         await session.execute(stmt)
         await session.commit()
     return len(rows)
 
 
-async def load_stock_option_oi_day(symbol: str, trade_date: date) -> list[dict]:
-    """Every 1-minute Call/Put OI row for one stock on one day, ordered by time."""
+async def load_stock_option_oi_day(
+    symbol: str, trade_date: date, expiries: list[date] | None = None
+) -> list[dict]:
+    """Every 1-minute Call/Put OI row for one stock on one day, ordered by time.
+
+    When `expiries` is given, only rows for those expiries are kept (falling back
+    to all rows if the filter matches nothing, so a stale expiry list never
+    blanks the page).
+    """
     sm = get_sessionmaker()
     async with sm() as session:
-        rows = (
-            await session.execute(
-                select(
-                    models.StockOptionOI.bucket,
-                    models.StockOptionOI.call_oi,
-                    models.StockOptionOI.put_oi,
-                )
-                .where(
-                    models.StockOptionOI.symbol == symbol,
-                    models.StockOptionOI.trade_date == trade_date,
-                )
-                .order_by(models.StockOptionOI.bucket)
+        def _q(use_expiry: bool):
+            stmt = select(
+                models.StockOptionOI.bucket,
+                models.StockOptionOI.call_oi,
+                models.StockOptionOI.put_oi,
+                models.StockOptionOI.call_val,
+                models.StockOptionOI.put_val,
+                models.StockOptionOI.expiry,
+            ).where(
+                models.StockOptionOI.symbol == symbol,
+                models.StockOptionOI.trade_date == trade_date,
             )
-        ).all()
-    return [{"bucket": b, "call_oi": c, "put_oi": p} for b, c, p in rows]
+            if use_expiry and expiries:
+                stmt = stmt.where(models.StockOptionOI.expiry.in_(expiries))
+            return stmt.order_by(models.StockOptionOI.bucket)
+
+        rows = (await session.execute(_q(True))).all()
+        if not rows and expiries:
+            rows = (await session.execute(_q(False))).all()
+    return [
+        {
+            "bucket": b,
+            "call_oi": c,
+            "put_oi": p,
+            "call_val": cv,
+            "put_val": pv,
+            "expiry": e,
+        }
+        for b, c, p, cv, pv, e in rows
+    ]
+
+
+async def load_stock_option_oi_all(trade_date: date, expiries: list[date] | None = None) -> list[dict]:
+    """Every stock's 1-minute option-OI rows for a day (all symbols), time-ordered.
+
+    Used by the sectorial endpoints to aggregate per-stock INR values by sector.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        def _q(use_expiry: bool):
+            stmt = select(
+                models.StockOptionOI.symbol,
+                models.StockOptionOI.bucket,
+                models.StockOptionOI.call_oi,
+                models.StockOptionOI.put_oi,
+                models.StockOptionOI.call_val,
+                models.StockOptionOI.put_val,
+                models.StockOptionOI.expiry,
+            ).where(models.StockOptionOI.trade_date == trade_date)
+            if use_expiry and expiries:
+                stmt = stmt.where(models.StockOptionOI.expiry.in_(expiries))
+            return stmt.order_by(models.StockOptionOI.bucket)
+
+        rows = (await session.execute(_q(True))).all()
+        if not rows and expiries:
+            rows = (await session.execute(_q(False))).all()
+    return [
+        {
+            "symbol": s, "bucket": b,
+            "call_oi": c, "put_oi": p,
+            "call_val": cv, "put_val": pv, "expiry": e,
+        }
+        for s, b, c, p, cv, pv, e in rows
+    ]
+
+
+async def load_stock_option_oi_baselines(expiries: list[date] | None = None) -> dict[str, dict]:
+    """Latest pre-today baseline per symbol, keyed by symbol."""
+    sm = get_sessionmaker()
+    today = _today_ist()
+    async with sm() as session:
+        def _q(use_expiry: bool):
+            stmt = select(models.StockOptionOIBaseline).where(
+                models.StockOptionOIBaseline.trade_date < today
+            ).order_by(models.StockOptionOIBaseline.trade_date.desc())
+            if use_expiry and expiries:
+                stmt = stmt.where(models.StockOptionOIBaseline.expiry.in_(expiries))
+            return stmt
+
+        rows = (await session.execute(_q(True))).scalars().all()
+        if not rows and expiries:
+            rows = (await session.execute(_q(False))).scalars().all()
+    out: dict[str, dict] = {}
+    for r in rows:  # newest first -> first wins
+        out.setdefault(r.symbol, {
+            "call_oi": r.call_oi, "put_oi": r.put_oi,
+            "call_val": r.call_val, "put_val": r.put_val, "expiry": r.expiry,
+        })
+    return out
 
 
 async def latest_stock_option_oi_date(symbol: str) -> date | None:
@@ -1404,16 +1494,26 @@ async def save_stock_option_oi_baseline(data: dict[str, dict]) -> int:
         for symbol, r in data.items():
             call_oi = float(r.get("call_oi", 0) or 0)
             put_oi = float(r.get("put_oi", 0) or 0)
+            call_val = float(r.get("call_val", 0) or 0)
+            put_val = float(r.get("put_val", 0) or 0)
+            expiry = r.get("expiry")
             stmt, idx = _upsert_stmt(models.StockOptionOIBaseline, ["symbol", "trade_date"])
             stmt = stmt.values(
                 symbol=symbol,
                 trade_date=today,
                 call_oi=call_oi,
                 put_oi=put_oi,
+                call_val=call_val,
+                put_val=put_val,
+                expiry=expiry,
                 captured_at=now,
             ).on_conflict_do_update(
                 index_elements=idx,
-                set_={"call_oi": call_oi, "put_oi": put_oi, "captured_at": now},
+                set_={
+                    "call_oi": call_oi, "put_oi": put_oi,
+                    "call_val": call_val, "put_val": put_val,
+                    "expiry": expiry, "captured_at": now,
+                },
             )
             await session.execute(stmt)
         await session.commit()
@@ -1436,7 +1536,15 @@ async def load_stock_option_oi_baseline(symbol: str) -> dict | None:
                 .limit(1)
             )
         ).scalar_one_or_none()
-    return {"call_oi": row.call_oi, "put_oi": row.put_oi} if row else None
+    if not row:
+        return None
+    return {
+        "call_oi": row.call_oi,
+        "put_oi": row.put_oi,
+        "call_val": row.call_val,
+        "put_val": row.put_val,
+        "expiry": row.expiry,
+    }
 
 
 async def load_stock_option_oi_close_today() -> dict[str, dict]:
@@ -1453,14 +1561,20 @@ async def load_stock_option_oi_close_today() -> dict[str, dict]:
                     models.StockOptionOI.symbol,
                     models.StockOptionOI.call_oi,
                     models.StockOptionOI.put_oi,
+                    models.StockOptionOI.call_val,
+                    models.StockOptionOI.put_val,
+                    models.StockOptionOI.expiry,
                 )
                 .where(models.StockOptionOI.trade_date == today)
                 .order_by(models.StockOptionOI.symbol, models.StockOptionOI.bucket)
             )
         ).all()
     out: dict[str, dict] = {}
-    for sym, call_oi, put_oi in rows:
-        out[sym] = {"call_oi": call_oi, "put_oi": put_oi}  # last write wins (asc order)
+    for sym, call_oi, put_oi, call_val, put_val, expiry in rows:
+        out[sym] = {
+            "call_oi": call_oi, "put_oi": put_oi,
+            "call_val": call_val, "put_val": put_val, "expiry": expiry,
+        }  # last write wins (asc order)
     return out
 
 
