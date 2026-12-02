@@ -417,8 +417,8 @@ export function OiDistribution({
       {/* Distribution Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <h3 className="text-xs font-bold tracking-wider uppercase text-foreground">
-            OI Distribution (Strike Wise)
+          <h3 className="text-sm font-bold font-display tracking-tight text-foreground">
+            OI Distribution <span className="text-muted-foreground font-medium">· Strike wise</span>
           </h3>
           <button className="text-muted-foreground hover:text-foreground shrink-0 cursor-help" title="Strike price open interest counts">
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
@@ -443,13 +443,13 @@ export function OiDistribution({
           )}
 
           {/* Absolute vs Change selector */}
-          <div className="flex bg-secondary p-0.5 rounded-lg border border-border">
+          <div className="flex bg-secondary/70 p-1 rounded-xl border border-border">
             {["Absolute OI", "Change in OI"].map((mode) => (
               <button
                 key={mode}
                 onClick={() => setViewByDistribution(mode)}
                 className={cn(
-                  "px-2 py-0.5 text-[10px] font-extrabold rounded-md cursor-pointer transition-all",
+                  "px-3 py-1 text-[10px] font-extrabold rounded-lg cursor-pointer transition-all",
                   viewByDistribution === mode
                     ? "bg-card text-primary shadow-sm"
                     : "text-muted-foreground hover:text-foreground"
@@ -463,7 +463,7 @@ export function OiDistribution({
       </div>
 
       {/* Custom Range Slider & Strike controls */}
-      <div className="flex flex-col gap-4 border-y border-border/40 py-4">
+      <div className="flex flex-col gap-4 rounded-xl border border-border bg-secondary/30 p-4">
         {/* Header line for Range */}
         <div className="flex items-center justify-between px-1">
           <span className="text-[10px] font-extrabold text-muted-foreground uppercase tracking-wider">
@@ -474,7 +474,7 @@ export function OiDistribution({
         {/* Custom Range Slider: static session bounds + floating selected-time badges */}
         <div className="flex items-center gap-3 px-1.5 select-none w-full">
           {/* Static left bound — market open, never follows the selected window */}
-          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 min-w-[65px] shrink-0">
+          <span className="text-xs font-bold font-mono text-muted-foreground min-w-[65px] shrink-0">
             09:15 AM
           </span>
 
@@ -485,11 +485,11 @@ export function OiDistribution({
               ref={trackRef}
               onMouseDown={handleTrackMouseDown}
               onTouchStart={handleTrackMouseDown}
-              className="relative h-1 w-full bg-slate-200 dark:bg-slate-800 rounded-full cursor-pointer"
+              className="relative h-1.5 w-full bg-border rounded-full cursor-pointer"
             >
               {/* Highlighted Selected Range */}
               <div
-                className="absolute h-full bg-blue-600 dark:bg-blue-500 rounded-full transition-all duration-75"
+                className="absolute h-full bg-gradient-to-r from-primary to-accent rounded-full transition-all duration-75"
                 style={{
                   left: `${(startIndex / (intradayTimes.length - 1)) * 100}%`,
                   width: `${((endIndex - startIndex) / (intradayTimes.length - 1)) * 100}%`
@@ -498,7 +498,7 @@ export function OiDistribution({
 
               {/* Left Handle Thumb (Circular Blue Dot) */}
               <div
-                className="absolute top-1/2 -translate-y-1/2 w-5 h-5 bg-blue-600 dark:bg-blue-500 rounded-full border-2 border-white dark:border-slate-900 shadow-md cursor-grab active:cursor-grabbing hover:scale-115 transition-all z-10"
+                className="absolute top-1/2 -translate-y-1/2 w-5 h-5 bg-primary rounded-full border-[3px] border-card shadow-md ring-1 ring-primary/30 cursor-grab active:cursor-grabbing hover:scale-110 transition-all z-10"
                 style={{
                   left: `calc(${(startIndex / (intradayTimes.length - 1)) * 100}% - 10px)`
                 }}
@@ -517,14 +517,14 @@ export function OiDistribution({
                   setDragging("start");
                 }}
               >
-                <span className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap pointer-events-none rounded-md border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white shadow-sm dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
+                <span className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap pointer-events-none rounded-md bg-foreground px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-background shadow-sm">
                   {formatTimeAMPM(intradayTimes[startIndex])}
                 </span>
               </div>
 
               {/* Right Handle Thumb (Circular Blue Dot) */}
               <div
-                className="absolute top-1/2 -translate-y-1/2 w-5 h-5 bg-blue-600 dark:bg-blue-500 rounded-full border-2 border-white dark:border-slate-900 shadow-md cursor-grab active:cursor-grabbing hover:scale-115 transition-all z-10"
+                className="absolute top-1/2 -translate-y-1/2 w-5 h-5 bg-primary rounded-full border-[3px] border-card shadow-md ring-1 ring-primary/30 cursor-grab active:cursor-grabbing hover:scale-110 transition-all z-10"
                 style={{
                   left: `calc(${(endIndex / (intradayTimes.length - 1)) * 100}% - 10px)`
                 }}
@@ -543,7 +543,7 @@ export function OiDistribution({
                   setDragging("end");
                 }}
               >
-                <span className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap pointer-events-none rounded-md border border-slate-700/80 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white shadow-sm dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100">
+                <span className="absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap pointer-events-none rounded-md bg-foreground px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-background shadow-sm">
                   {formatTimeAMPM(intradayTimes[endIndex])}
                 </span>
               </div>
@@ -551,7 +551,7 @@ export function OiDistribution({
           </div>
 
           {/* Static right bound — market close, never follows the selected window */}
-          <span className="text-xs font-bold text-slate-800 dark:text-slate-200 min-w-[65px] shrink-0 text-right">
+          <span className="text-xs font-bold font-mono text-muted-foreground min-w-[65px] shrink-0 text-right">
             03:40 PM
           </span>
         </div>
@@ -565,10 +565,10 @@ export function OiDistribution({
                 key={presetName}
                 onClick={() => handlePreset(presetName)}
                 className={cn(
-                  "px-3 py-1.5 text-[11px] font-semibold rounded-lg border transition-all cursor-pointer shadow-sm",
+                  "px-3 py-1.5 text-[11px] font-semibold rounded-lg border transition-all cursor-pointer",
                   (selectedPreset === presetName || isActive)
-                    ? "border-blue-600 bg-blue-50/10 text-blue-600 dark:text-blue-400 dark:border-blue-400 font-bold"
-                    : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-900"
+                    ? "border-primary bg-primary text-primary-foreground font-bold shadow-sm"
+                    : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground"
                 )}
               >
                 {presetName}
@@ -578,7 +578,7 @@ export function OiDistribution({
         </div>
 
         {/* Strike Count Selector */}
-        <div className="flex items-center justify-between border-t border-border/20 pt-4 px-1 mt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 px-1 mt-1">
           <span className="text-[10px] font-extrabold text-muted-foreground uppercase tracking-wider">
             Strike Price Range
           </span>
@@ -590,7 +590,7 @@ export function OiDistribution({
                 className={cn(
                   "px-2.5 py-1 text-[10px] font-bold rounded-lg cursor-pointer transition-all border shrink-0",
                   selectedStrikeCount === count
-                    ? "border-primary bg-primary/10 text-primary shadow-sm"
+                    ? "border-primary bg-primary text-primary-foreground shadow-sm"
                     : "border-border bg-card text-muted-foreground hover:border-primary/40 hover:text-foreground"
                 )}
               >
@@ -630,7 +630,7 @@ export function OiDistribution({
         <div className="space-y-4 relative w-full pt-4">
 
           {/* Main Chart Container with Recharts */}
-          <div className="relative border border-border/60 rounded-xl p-4 bg-card/40 mt-3 pt-6 pb-2">
+          <div className="relative border border-border rounded-2xl p-4 bg-gradient-to-b from-secondary/30 to-card mt-3 pt-6 pb-2">
             <div className="w-full h-[280px]">
               <ResponsiveContainer width="100%" height="100%">
                 <ComposedChart
@@ -699,7 +699,7 @@ export function OiDistribution({
           </div>
 
           {/* Legends centered at the bottom */}
-          <div className="flex items-center justify-center gap-6 text-[10px] font-extrabold text-muted-foreground uppercase pt-1 border-t border-border/40 select-none">
+          <div className="flex items-center justify-center gap-6 text-[10px] font-extrabold text-muted-foreground uppercase pt-1 select-none">
             <div className="flex items-center gap-1.5">
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-sm" />
               <span>Put OI</span>
@@ -718,7 +718,7 @@ export function OiDistribution({
 
       {/* Expiries Overview Panel: "OI Change (vs Prev. Day)" - uses multi-expiry aggregated data from oiData/windowStats */}
       {displayData && (
-        <div className="border border-border/60 rounded-xl p-5 bg-slate-50/30 dark:bg-card/40 mt-6 space-y-5 shadow-sm">
+        <div className="border border-border rounded-2xl p-5 bg-secondary/20 mt-6 space-y-5">
           {/* Styles for striped/grid patterns */}
           <style>{`
             .pattern-stripe-green-bg {
@@ -778,14 +778,14 @@ export function OiDistribution({
           {/* Header Row */}
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-foreground">
+              <span className="text-sm font-bold font-display tracking-tight text-foreground">
                 {selectedIndex} {(() => {
                   if (!displayData?.expiry) return "";
                   const match = displayData.expiry.match(/^(\d+)([A-Z]+)(\d+)$/i);
                   return match ? `${match[1]} ${match[2].toUpperCase()} ${match[3]}` : displayData.expiry;
                 })()}
               </span>
-              <span className="border border-blue-500/30 text-blue-500 dark:text-blue-400 text-[10px] px-2 py-0.5 rounded font-extrabold uppercase">
+              <span className="bg-primary/10 text-primary text-[10px] px-2 py-0.5 rounded-full font-extrabold uppercase">
                 Expiry
               </span>
             </div>
@@ -807,12 +807,12 @@ export function OiDistribution({
           {/* KPI Summary Row for Breakdown */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Put OI Change Card */}
-            <div className="border border-emerald-500/30 rounded-xl p-4 bg-emerald-500/5 dark:bg-emerald-950/10 space-y-3 shadow-xs">
+            <div className="border border-emerald-500/30 rounded-2xl p-4 bg-gradient-to-br from-emerald-500/10 to-card space-y-3 shadow-sm">
               <div className="flex items-center justify-between border-b border-emerald-500/20 pb-2">
                 <div className="flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-xs" />
                   <span className="text-xs font-black tracking-wider uppercase text-emerald-600 dark:text-emerald-400">
-                    🟢 PUT OI Change Breakdown
+                    PUT OI Change Breakdown
                   </span>
                 </div>
                 <span className="text-[10px] font-bold text-muted-foreground">
@@ -821,19 +821,19 @@ export function OiDistribution({
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="bg-card/60 p-2 rounded-lg border border-border/50">
+                <div className="bg-card p-2.5 rounded-xl border border-border">
                   <span className="text-[9px] font-bold text-muted-foreground uppercase block">
                     {displayData?.startTime ? `Start (${formatTimeAMPM(displayData.startTime)})` : "Prev Total"}
                   </span>
                   <span className="text-xs font-black font-mono text-foreground">{formatLakhsCr(displayData?.prev_total_put_oi, false)}</span>
                 </div>
-                <div className="bg-card/60 p-2 rounded-lg border border-border/50">
+                <div className="bg-card p-2.5 rounded-xl border border-border">
                   <span className="text-[9px] font-bold text-muted-foreground uppercase block">
                     {displayData?.endTime ? `End (${formatTimeAMPM(displayData.endTime)})` : "Current Total"}
                   </span>
                   <span className="text-xs font-black font-mono text-foreground">{formatLakhsCr(displayData?.total_put_oi, false)}</span>
                 </div>
-                <div className="bg-card/60 p-2 rounded-lg border border-emerald-500/40">
+                <div className="bg-card p-2.5 rounded-xl border border-emerald-500/40">
                   <span className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400 uppercase block">Net Put Change</span>
                   <span className="text-xs font-black font-mono text-emerald-600 dark:text-emerald-400">
                     {formatLakhsCr(displayData?.total_put_oi_change)}
@@ -873,12 +873,12 @@ export function OiDistribution({
             </div>
 
             {/* Call OI Change Card */}
-            <div className="border border-rose-500/30 rounded-xl p-4 bg-rose-500/5 dark:bg-rose-950/10 space-y-3 shadow-xs">
+            <div className="border border-rose-500/30 rounded-2xl p-4 bg-gradient-to-br from-rose-500/10 to-card space-y-3 shadow-sm">
               <div className="flex items-center justify-between border-b border-rose-500/20 pb-2">
                 <div className="flex items-center gap-2">
                   <span className="h-2.5 w-2.5 rounded-full bg-rose-500 shadow-xs" />
                   <span className="text-xs font-black tracking-wider uppercase text-rose-600 dark:text-rose-400">
-                    🔴 CALL OI Change Breakdown
+                    CALL OI Change Breakdown
                   </span>
                 </div>
                 <span className="text-[10px] font-bold text-muted-foreground">
@@ -887,19 +887,19 @@ export function OiDistribution({
               </div>
 
               <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="bg-card/60 p-2 rounded-lg border border-border/50">
+                <div className="bg-card p-2.5 rounded-xl border border-border">
                   <span className="text-[9px] font-bold text-muted-foreground uppercase block">
                     {displayData?.startTime ? `Start (${formatTimeAMPM(displayData.startTime)})` : "Prev Total"}
                   </span>
                   <span className="text-xs font-black font-mono text-foreground">{formatLakhsCr(displayData?.prev_total_call_oi, false)}</span>
                 </div>
-                <div className="bg-card/60 p-2 rounded-lg border border-border/50">
+                <div className="bg-card p-2.5 rounded-xl border border-border">
                   <span className="text-[9px] font-bold text-muted-foreground uppercase block">
                     {displayData?.endTime ? `End (${formatTimeAMPM(displayData.endTime)})` : "Current Total"}
                   </span>
                   <span className="text-xs font-black font-mono text-foreground">{formatLakhsCr(displayData?.total_call_oi, false)}</span>
                 </div>
-                <div className="bg-card/60 p-2 rounded-lg border border-rose-500/40">
+                <div className="bg-card p-2.5 rounded-xl border border-rose-500/40">
                   <span className="text-[9px] font-bold text-rose-600 dark:text-rose-400 uppercase block">Net Call Change</span>
                   <span className="text-xs font-black font-mono text-rose-600 dark:text-rose-400">
                     {formatLakhsCr(displayData?.total_call_oi_change)}
@@ -942,7 +942,7 @@ export function OiDistribution({
           {/* Side-by-side Charts */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
             {/* Put Build Up vs Unwinding Chart (Bi-directional Zero-Centered Recharts) */}
-            <div className="border border-border/55 rounded-xl p-4 bg-white/20 dark:bg-slate-950/20 flex flex-col">
+            <div className="border border-border rounded-2xl p-4 bg-card shadow-sm flex flex-col">
               <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-1.5">
                   <svg className="w-4 h-4 text-emerald-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
@@ -1052,7 +1052,7 @@ export function OiDistribution({
             </div>
 
             {/* Call Build Up vs Unwinding Chart (Bi-directional Zero-Centered Recharts) */}
-            <div className="border border-border/55 rounded-xl p-4 bg-white/20 dark:bg-slate-950/20 flex flex-col">
+            <div className="border border-border rounded-2xl p-4 bg-card shadow-sm flex flex-col">
               <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-1.5">
                   <svg className="w-4 h-4 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">

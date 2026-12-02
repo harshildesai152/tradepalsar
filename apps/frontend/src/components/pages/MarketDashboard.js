@@ -750,15 +750,20 @@ export function MarketDashboard() {
               />
 
               {/* ==================== OPEN INTEREST (OI) ANALYTICS PANEL ==================== */}
-              <div className="bg-card rounded-xl border border-border p-4 shadow-sm space-y-4">
+              <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
 
                 {/* Header and Filter Controls */}
-                <div className="flex flex-col md:flex-row md:items-center justify-between pb-2 border-b border-border/60 gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <h2 className="text-xs font-black tracking-wider uppercase text-foreground font-display">
-                      Open Interest (OI) Analytics
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 px-4 py-3.5 xl:px-5 border-b border-border bg-gradient-to-r from-primary/[0.06] via-transparent to-accent/[0.05]">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3 3v18h18" /><path d="M7 15l4-4 3 3 5-6" />
+                      </svg>
+                    </span>
+                    <h2 className="text-sm font-bold tracking-tight text-foreground font-display">
+                      Open Interest Analytics
                     </h2>
-                    <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-secondary/85 border border-border text-[9px] font-black uppercase font-mono select-none">
+                    <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-card border border-border text-[9px] font-black uppercase font-mono select-none">
                       <span className="relative flex h-1.5 w-1.5">
                         <span className={`animate-ping absolute inline-flex h-full w-full rounded-full ${connected && !stale ? "bg-emerald-500" : "bg-amber-500"} opacity-75`}></span>
                         <span className={`relative inline-flex rounded-full h-1.5 w-1.5 ${connected && !stale ? "bg-emerald-500" : "bg-amber-500"}`}></span>
@@ -777,7 +782,7 @@ export function MarketDashboard() {
                       const asOf = new Date(oiData.as_of);
                       const old = nowMs > 0 && nowMs - asOf.getTime() > 3 * 60 * 1000;
                       return (
-                        <span className={`text-[9px] font-black uppercase font-mono px-2 py-0.5 rounded-full border ${old ? "border-amber-500/50 text-amber-600 dark:text-amber-400" : "border-border text-muted-foreground"}`}>
+                        <span className={`text-[9px] font-black uppercase font-mono px-2.5 py-1 rounded-full border ${old ? "border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400" : "border-border bg-card text-muted-foreground"}`}>
                           {old ? "OI data not live · " : "OI data · "}{asOf.toLocaleTimeString("en-IN")}
                         </span>
                       );
@@ -785,7 +790,7 @@ export function MarketDashboard() {
                   </div>
 
                   {/* Filtering Fields */}
-                  <div className="flex flex-wrap items-center gap-3.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
                     {/* Reusable Dropdown select */}
                     <Dropdown
                       options={["NIFTY 50", "BANK NIFTY", "SENSEX", "FINNIFTY"]}
@@ -807,7 +812,7 @@ export function MarketDashboard() {
                     <button
                       onClick={handleRefresh}
                       type="button"
-                      className="group relative w-9 h-9 flex items-center justify-center rounded-lg border border-border/80 bg-card hover:bg-secondary text-muted-foreground hover:text-foreground cursor-pointer transition-all duration-300 shadow-sm hover:scale-105 active:scale-95 focus:outline-none"
+                      className="group relative w-9 h-9 flex items-center justify-center rounded-xl border border-border bg-card hover:bg-primary/10 hover:border-primary/40 text-muted-foreground hover:text-primary cursor-pointer transition-all duration-300 shadow-sm active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       title="Refresh Data"
                     >
                       <svg
@@ -827,6 +832,7 @@ export function MarketDashboard() {
                   </div>
                 </div>
 
+                <div className="p-4 xl:p-5 space-y-5">
                 {/* OI Distribution (Tornado Chart) */}
                 <OiDistribution
                   selectedIndex={selectedIndex}
@@ -886,9 +892,9 @@ export function MarketDashboard() {
                 />
 
                 {/* Bucket Count Grid — per-expiry stored buckets (09:15–15:30, 126 slots) */}
-                <div className="mt-2">
-                  <h3 className="text-[10px] font-black uppercase tracking-wider text-muted-foreground mb-2">
-                    Bucket Coverage (3-min slots, 126/day)
+                <div className="rounded-xl border border-border bg-secondary/30 px-4 py-3">
+                  <h3 className="text-[10px] font-black uppercase tracking-wider text-muted-foreground mb-2.5">
+                    Bucket Coverage <span className="normal-case font-semibold tracking-normal text-muted-foreground/70">· 3-min slots, 126/day</span>
                   </h3>
                   {bucketGridLoading ? (
                     <div className="flex gap-2 flex-wrap">
@@ -914,7 +920,7 @@ export function MarketDashboard() {
                           const pct = Math.round((info.total / 126) * 100);
                           const barColor = pct === 100 ? "bg-emerald-500" : pct > 50 ? "bg-amber-500" : "bg-rose-500";
                           return (
-                            <div key={exp} className="flex items-center gap-1.5 bg-secondary/50 rounded-lg px-2.5 py-1 border border-border/60">
+                            <div key={exp} className="flex items-center gap-2 bg-card rounded-lg px-3 py-1.5 border border-border shadow-xs">
                               <span className="text-[9px] font-black text-muted-foreground uppercase shrink-0">{exp}</span>
                               <div className="w-12 h-1.5 bg-muted rounded-full overflow-hidden">
                                 <div className={`h-full rounded-full ${barColor} transition-all duration-500`} style={{ width: `${pct}%` }} />
@@ -926,6 +932,7 @@ export function MarketDashboard() {
                       })()}
                     </div>
                   )}
+                </div>
                 </div>
 
               </div>

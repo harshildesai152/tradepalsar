@@ -100,7 +100,7 @@ function ChangeSpotPriceBadge({ viewBox, indexName, spotPrice }) {
 export function VerticalOiChangeChart({ selectedIndex, selectedTime, indicesData, distributionData, loading }) {
   if (loading) {
     return (
-      <div className="relative border border-border/60 rounded-xl p-4 bg-card/40 mt-3 h-[240px] flex items-center justify-center animate-pulse">
+      <div className="relative border border-border rounded-2xl p-4 bg-secondary/30 mt-3 h-[240px] flex items-center justify-center animate-pulse">
         <div className="flex items-end justify-between w-full h-full max-w-lg mx-auto gap-2 px-4">
           {Array.from({ length: 15 }).map((_, idx) => (
             <div key={idx} className="flex gap-1 items-end h-[80%] w-full">
@@ -156,7 +156,7 @@ export function VerticalOiChangeChart({ selectedIndex, selectedTime, indicesData
       )}
 
       {/* Main Chart Container with Recharts */}
-      <div className="relative border border-border/60 rounded-xl p-4 bg-card/40 mt-3 pt-6 pb-2">
+      <div className="relative border border-border rounded-2xl p-4 bg-gradient-to-b from-secondary/30 to-card mt-3 pt-6 pb-2">
         <div className="w-full h-[280px]">
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart
@@ -213,7 +213,7 @@ export function VerticalOiChangeChart({ selectedIndex, selectedTime, indicesData
       </div>
 
       {/* Legends matching reference mockup */}
-      <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[10px] font-extrabold text-muted-foreground uppercase pt-1 border-t border-border/40 select-none">
+      <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[10px] font-extrabold text-muted-foreground uppercase pt-1 select-none">
         <div className="flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-sm" />
           <span>Put OI</span>

@@ -22,7 +22,7 @@ const getIndexLogo = (key) => {
       );
     case "FINNIFTY":
       return (
-        <div className="w-6.5 h-6.5 rounded-lg bg-gradient-to-br from-purple-500 to-violet-600 flex items-center justify-center shadow-sm text-white shrink-0 select-none">
+        <div className="w-6.5 h-6.5 rounded-lg bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-sm text-white shrink-0 select-none">
           <svg className="w-3.5 h-3.5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           </svg>
@@ -64,7 +64,7 @@ export function IndicesRow({ indicesData, selectedIndex, onSelectIndex }) {
     return (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 animate-pulse">
         {["NIFTY 50", "BANK NIFTY", "SENSEX", "FINNIFTY"].map((name) => (
-          <div key={name} className="p-3 bg-card rounded-xl border border-border flex flex-col justify-between shadow-sm h-[106px] w-full">
+          <div key={name} className="p-3.5 bg-card rounded-2xl border border-border flex flex-col justify-between shadow-sm h-[118px] w-full">
             <div className="flex items-center justify-between w-full gap-2">
               <div className="flex items-center gap-2 overflow-hidden w-full">
                 <div className="w-6.5 h-6.5 rounded-lg bg-muted shrink-0"></div>
@@ -101,16 +101,16 @@ export function IndicesRow({ indicesData, selectedIndex, onSelectIndex }) {
             key={key} 
             onClick={() => onSelectIndex && onSelectIndex(key)}
             className={cn(
-              "p-3 bg-card rounded-xl border flex flex-col justify-between shadow-sm hover:shadow-md hover:border-muted-foreground/30 transition-all duration-300 group cursor-pointer text-left focus:outline-none w-full",
+              "relative overflow-hidden p-3.5 bg-card rounded-2xl border flex flex-col justify-between shadow-sm hover:shadow-md hover:-translate-y-0.5 transition-all duration-300 group cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-ring w-full",
               isActive 
-                ? "border-primary bg-primary/[0.03] ring-1 ring-primary/20" 
-                : "border-border hover:bg-secondary/40"
+                ? "border-primary/60 bg-gradient-to-br from-primary/[0.08] to-card ring-1 ring-primary/25 shadow-md"
+                : "border-border hover:border-primary/30"
             )}
           >
             <div className="flex items-center justify-between w-full gap-2">
               <div className="flex items-center gap-2 overflow-hidden">
                 {getIndexLogo(key)}
-                <span className="text-[10px] font-extrabold text-muted-foreground uppercase tracking-wide truncate">
+                <span className={cn("text-[10px] font-extrabold uppercase tracking-wider truncate", isActive ? "text-primary" : "text-muted-foreground")}>
                   {key}
                 </span>
               </div>
@@ -126,13 +126,13 @@ export function IndicesRow({ indicesData, selectedIndex, onSelectIndex }) {
             </div>
 
             <div className="my-1">
-              <div className="text-[17px] font-bold font-display tracking-tight text-foreground leading-snug">
+              <div className="text-lg font-bold font-display tracking-tight text-foreground leading-snug tabular-nums">
                 {safeFormat(item.price)}
               </div>
               <div className={cn(
-                "text-[10px] font-black font-mono mt-0.5 flex items-center gap-1",
+                "text-[10px] font-black font-mono mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md w-fit",
                 item.change == null ? "text-muted-foreground"
-                  : isPositive ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                  : isPositive ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10" : "text-rose-600 dark:text-rose-400 bg-rose-500/10"
               )}>
                 {item.change == null ? (
                   <span>—</span>
@@ -145,7 +145,7 @@ export function IndicesRow({ indicesData, selectedIndex, onSelectIndex }) {
               </div>
             </div>
 
-            <div className="flex items-center justify-between text-[9px] font-bold text-muted-foreground border-t border-border/40 pt-1.5 font-mono w-full">
+            <div className="flex items-center justify-between text-[9px] font-bold text-muted-foreground border-t border-border/60 pt-2 font-mono w-full">
               <div>High <span className="text-foreground font-semibold">{safeFormat(item.high)}</span></div>
               <div>Low <span className="text-foreground font-semibold">{safeFormat(item.low)}</span></div>
             </div>

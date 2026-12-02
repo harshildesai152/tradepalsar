@@ -90,10 +90,10 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
     <div className={cn("grid grid-cols-1 md:grid-cols-2 gap-5 w-full select-none", className)}>
       
       {/* Card 1: Call vs Put OI (Left Set) */}
-      <div className="border border-border/80 bg-card rounded-2xl p-5 shadow-sm flex flex-col justify-between relative min-h-[220px]">
+      <div className="border border-border bg-card rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between relative min-h-[220px]">
         {/* Card Header */}
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-slate-900 dark:text-white font-bold text-base sm:text-lg flex items-center gap-2">
+          <h3 className="text-sm font-bold font-display tracking-tight text-foreground flex items-center gap-2">
             Call vs Put OI
           </h3>
           <div className="text-muted-foreground/70 hover:text-foreground cursor-pointer transition-colors" title="Call vs Put Total Open Interest">
@@ -137,7 +137,7 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
 
             {/* Inner Hole */}
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none">
-              <span className="text-sm font-extrabold text-slate-900 dark:text-white font-mono leading-tight">
+              <span className="text-sm font-extrabold text-foreground font-mono leading-tight tabular-nums">
                 {formattedTotalOi}
               </span>
               <span className="text-[10px] font-medium text-muted-foreground mt-0.5">
@@ -147,7 +147,7 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
           </div>
 
           {/* Right: Data Box */}
-          <div className="flex-1 bg-slate-50/80 dark:bg-slate-900/40 border border-slate-200/80 dark:border-slate-800 rounded-xl p-3.5 flex flex-col justify-center gap-3.5">
+          <div className="flex-1 bg-secondary/40 border border-border rounded-xl p-3.5 flex flex-col justify-center gap-3.5">
             {/* Call OI Row */}
             <div className="flex flex-col gap-1">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
@@ -155,7 +155,7 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
                 <span>Call OI</span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100 font-mono">
+                <span className="text-sm font-extrabold text-foreground font-mono tabular-nums">
                   {callOi.toLocaleString("en-IN")}
                 </span>
                 <span className="text-xs font-bold text-red-500 font-mono">
@@ -171,7 +171,7 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
                 <span>Put OI</span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-extrabold text-slate-800 dark:text-slate-100 font-mono">
+                <span className="text-sm font-extrabold text-foreground font-mono tabular-nums">
                   {putOi.toLocaleString("en-IN")}
                 </span>
                 <span className="text-xs font-bold text-emerald-500 font-mono">
@@ -184,10 +184,10 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
       </div>
 
       {/* Card 2: Market Sentiment (Right Set) */}
-      <div className="border border-border/80 bg-card rounded-2xl p-5 shadow-sm flex flex-col justify-between relative min-h-[220px]">
+      <div className="border border-border bg-card rounded-2xl p-5 shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between relative min-h-[220px]">
         {/* Card Header */}
         <div className="flex items-center justify-between mb-1">
-          <h3 className="text-slate-900 dark:text-white font-bold text-base sm:text-lg flex items-center gap-2">
+          <h3 className="text-sm font-bold font-display tracking-tight text-foreground flex items-center gap-2">
             Market Sentiment
           </h3>
           <div className="text-muted-foreground/70 hover:text-foreground cursor-pointer transition-colors" title="Put Call Ratio Sentiment Gauge">
@@ -238,7 +238,7 @@ export function BullsBearsOiChart({ oiData, loading, className }) {
 
           {/* PCR value below the arc, clear of the needle */}
           <div className="flex flex-col items-center text-center mt-1">
-            <span className="text-xl sm:text-2xl font-black text-slate-900 dark:text-white font-mono leading-none">
+            <span className="text-2xl font-black text-foreground font-mono leading-none tabular-nums">
               {pcrStr}
             </span>
             <span className="text-[10px] font-semibold text-muted-foreground mt-0.5 whitespace-nowrap">
