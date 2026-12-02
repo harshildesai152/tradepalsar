@@ -1642,22 +1642,34 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   useEffect(() => {
     const todayStr = todayISO();
     if (date !== todayStr) return;
+    let last = getCurrentMarketRange(date);
     const interval = setInterval(() => {
-      setRange(getCurrentMarketRange(date));
+      const prev = last;
+      const next = getCurrentMarketRange(date);
+      last = next;
+      // Follow the clock only while the user is on the live range; never undo a range they picked.
+      setRange((r) => (r.from === prev.from && r.to === prev.to && (r.from !== next.from || r.to !== next.to) ? next : r));
     }, 60000);
     return () => clearInterval(interval);
   }, [date]);
+
+  // The slider moves `range` on every step; the APIs get it only once dragging has paused.
+  const [queryRange, setQueryRange] = useState(range);
+  useEffect(() => {
+    const t = setTimeout(() => setQueryRange(range), 400);
+    return () => clearTimeout(t);
+  }, [range]);
 
   useEffect(() => {
     let live = true;
     setLoading(true);
     setError(null);
-    fetchSectorOI({ ...range, date, expiries: expKey.split(",") }, apiUrl)
+    fetchSectorOI({ ...queryRange, date, expiries: expKey.split(",") }, apiUrl)
       .then((d) => live && setRaw(d))
       .catch((e) => live && setError(e.message))
       .finally(() => live && setLoading(false));
     return () => { live = false; };
-  }, [range, date, expKey, apiUrl]);
+  }, [queryRange, date, expKey, apiUrl]);
 
   const rows = useMemo(() => computeSectors(raw), [raw]);
   const columns = useMemo(() => buildColumns(rows, order, view), [rows, order, view]);
@@ -1779,7 +1791,7 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
             key={selected.sector}
             sector={selected.sector}
             entry={selected.entry}
-            range={range}
+            range={queryRange}
             date={date}
             expiries={activeExp}
             detailApiUrl={detailApiUrl}
