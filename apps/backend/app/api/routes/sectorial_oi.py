@@ -103,12 +103,16 @@ def _build_metrics(d: _date, t_from: _time, t_to: _time,
                    rows: list[dict], bases: dict[str, dict]) -> Optional[dict]:
     """Aggregate per-stock OI rows into per-sector prev/cur/buildup/unwinding.
 
-    Build-up / unwinding are measured from the previous close (opening gap
-    included) up to `to`, so cur - prev == buildup + unwinding per side.
+    Same range math as /api/stock-oi: build-up / unwinding count only OI added /
+    removed inside [from, to]. The range starts at the previous close when `from`
+    is the open (opening gap included), else at the last snapshot before `from`.
+    prev stays the previous close (base of every %) and cur = prev + net, so
+    cur - prev == buildup + unwinding per side.
     """
     if not rows:
         return None
     inr = _inr(rows, bases)
+    dt_from = datetime.combine(d, t_from).replace(tzinfo=IST)
     dt_to = datetime.combine(d, t_to).replace(tzinfo=IST)
 
     sectors = {s: _empty_metrics() for s in SECTORS}
@@ -136,11 +140,17 @@ def _build_metrics(d: _date, t_from: _time, t_to: _time,
 
         base_c = _base("call")
         base_p = _base("put")
+        before = [r for r in srows if r["bucket"] < dt_from]
+        start_c = _val(before[-1], "call", inr) if before else base_c
+        start_p = _val(before[-1], "put", inr) if before else base_p
 
-        prev_c, prev_p = base_c, base_p
-        last_c, last_p = base_c, base_p
+        prev_c, prev_p = start_c, start_p
+        last_c, last_p = start_c, start_p
         points = []
         for r in srows:
+            if r["bucket"] < dt_from:
+                points.append((r["bucket"], _val(r, "call", inr), _val(r, "put", inr)))
+                continue
             c = _val(r, "call", inr)
             p = _val(r, "put", inr)
             dc, dp = c - prev_c, p - prev_p
@@ -158,10 +168,10 @@ def _build_metrics(d: _date, t_from: _time, t_to: _time,
 
         sectors[sector]["callPrev"] += base_c
         sectors[sector]["putPrev"] += base_p
-        sectors[sector]["callCur"] += last_c
-        sectors[sector]["putCur"] += last_p
+        sectors[sector]["callCur"] += base_c + (last_c - start_c)
+        sectors[sector]["putCur"] += base_p + (last_p - start_p)
         symbols.setdefault(sector, {})[sym] = {
-            "base_c": base_c, "base_p": base_p, "points": points,
+            "base_c": start_c, "base_p": start_p, "points": points,
         }
 
     return {"inr": inr, "sectors": sectors, "symbols": symbols}
@@ -360,8 +370,9 @@ async def get_sectorial_oi_intraday(
 ):
     """Return 5-minute intraday net OI change series for a single sector.
 
-    Values are cumulative change from the previous-day close, so the last point
-    equals detail's putBuildup+putUnwinding (and call).
+    Values are cumulative change from the start of the range (previous-day close
+    when `from` is the open), so the last point equals detail's
+    putBuildup+putUnwinding (and call).
     """
     if sector not in SECTORS:
         raise HTTPException(400, detail={"message": f"Invalid sector '{sector}'. Must be one of {SECTORS}"})

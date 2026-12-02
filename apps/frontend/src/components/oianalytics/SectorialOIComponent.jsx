@@ -913,28 +913,28 @@ function Timeline({ range, onChange }) {
 }
 
 /* Expiries Included: tick which F&O expiries the OI is summed over. At least one stays ticked. */
-function ExpiryPicker({ date, active, onToggle }) {
+function ExpiryPicker({ date, list, active, onToggle }) {
   return (
     <div className="tp-exp" role="group" aria-label="Expiries included">
       <span className="tp-exp-l">Expiries Included</span>
       <div className="tp-exp-c">
-        {EXPIRIES.map((e) => {
-          const dd = daysTo(e.id, date);
+        {list.map((id) => {
+          const dd = daysTo(id, date);
           const expired = dd < 0;
-          const on = active.includes(e.id);
+          const on = active.includes(id);
           return (
             <button
-              key={e.id}
+              key={id}
               type="button"
               role="checkbox"
               aria-checked={on}
               disabled={expired}
               className={`tp-chk${on ? " on" : ""}`}
               title={on && active.length === 1 ? "At least one expiry stays selected" : undefined}
-              onClick={() => onToggle(e.id)}
+              onClick={() => onToggle(id)}
             >
               <i className="box"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.5l2.2 2.2 4.8-5.2" /></svg></i>
-              <b>{fmtExp(e.id)}</b>
+              <b>{fmtExp(id)}</b>
               <span>({expired ? "expired" : `${dd} day${dd === 1 ? "" : "s"}`})</span>
             </button>
           );
@@ -1592,6 +1592,7 @@ const getCurrentMarketRange = (selectedDate) => {
 export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_API_URL, intradayApiUrl = INTRADAY_API_URL } = {}) {
   const [date, setDate] = useState(latestTradingDate);
   const [range, setRange] = useState(() => getCurrentMarketRange(date));
+  const [expList, setExpList] = useState(ALL_EXP); // expiries offered; replaced by the live list
   const [expiries, setExpiries] = useState(ALL_EXP); // ids of the expiries included
   const [order, setOrder] = useState("ranked");
   const [view, setView] = useState("bull"); // "bull": LONG SECTOR | "bear": SHORT SECTOR | "mix": LONG + SHORT
@@ -1602,17 +1603,33 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   const detailRef = useRef(null);
 
   // Expiries that have not expired on the chosen date; the selection is limited to those, and never empty.
-  const liveExp = useMemo(() => EXPIRIES.filter((e) => daysTo(e.id, date) >= 0).map((e) => e.id), [date]);
+  // Hardcoded expiries go stale after they expire; load the live list from the stored stock-option OI.
+  useEffect(() => {
+    let live = true;
+    apiClient.get("/api/expiries")
+      .then((res) => {
+        const ids = (res.data?.expiries || []).map((e) => e.date).filter(Boolean);
+        if (live && ids.length) {
+          setExpList(ids);
+          setExpiries(ids);
+        }
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, []);
+
+  const liveExp = useMemo(() => expList.filter((id) => daysTo(id, date) >= 0), [expList, date]);
   const activeExp = useMemo(() => {
     const a = expiries.filter((id) => liveExp.includes(id));
-    return a.length ? a : liveExp.length ? liveExp : ALL_EXP;
+    // nothing live: send no filter (all expiries) rather than expired ones that match no data
+    return a.length ? a : liveExp;
   }, [expiries, liveExp]);
   const expKey = activeExp.join(",");
   const toggleExp = (id) => {
     const on = activeExp.includes(id);
     if (on && activeExp.length === 1) return; // keep at least one
     const next = on ? activeExp.filter((x) => x !== id) : [...activeExp, id];
-    setExpiries(ALL_EXP.filter((x) => next.includes(x)));
+    setExpiries(expList.filter((x) => next.includes(x)));
   };
 
   // Bring the selected sector's analytics into view just below the chart.
@@ -1708,7 +1725,7 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
             </button>
           ))}
         </div>
-        <ExpiryPicker date={date} active={activeExp} onToggle={toggleExp} />
+        <ExpiryPicker date={date} list={expList} active={activeExp} onToggle={toggleExp} />
         <div className="tp-seg" role="group" aria-label="Sector order">
           <button aria-pressed={order === "ranked"} onClick={() => setOrder("ranked")}>By strength</button>
           <button aria-pressed={order === "configured"} onClick={() => setOrder("configured")}>Fixed order</button>
