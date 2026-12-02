@@ -1,0 +1,82 @@
+"""OI change is measured against the previous day's close, never our own last poll."""
+from datetime import datetime, timedelta
+
+from app.core.timeframes import IST
+from app.data.angel_one import AngelOneDataSource
+from app.engine.orchestrator import Orchestrator
+
+
+def _chain(call, put):
+    return {"expiry": "08DEC2026", "spot": 25590.0,
+            "strikes": [{"strike": 25600.0, "call_oi": call, "put_oi": put}]}
+
+
+def test_change_is_vs_prev_close_and_stable_across_polls():
+    orch = Orchestrator()
+    orch.prev_close_oi["NIFTY 50:08DEC2026"] = {25600.0: {"call_oi": 447135.0, "put_oi": 100.0}}
+    orch.update_oi_analytics("NIFTY 50", _chain(6635200.0, 50.0))
+    orch.update_oi_analytics("NIFTY 50", _chain(6635200.0, 50.0))  # second poll: same answer
+    a = orch.state.oi_analytics["NIFTY 50"]
+    assert a["change_basis"] == "prev_close"
+    assert a["total_call_oi_change"] == 6635200.0 - 447135.0
+    assert a["put_unwinding"] == -50.0 and a["put_unwinding_pct"] < 0
+    assert a["call_buildup"] + a["call_unwinding"] == a["total_call_oi_change"]
+
+
+def test_no_baseline_reports_unavailable_not_fake_change():
+    orch = Orchestrator()
+    orch.update_oi_analytics("NIFTY 50", _chain(100.0, 200.0))
+    orch.update_oi_analytics("NIFTY 50", _chain(150.0, 200.0))
+    a = orch.state.oi_analytics["NIFTY 50"]
+    assert a["change_basis"] == "unavailable"
+    assert a["total_call_oi_change"] == 0.0
+
+
+def test_live_chain_picks_nearest_expiry_by_date_and_drops_stale():
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    import threading
+    src._opt_cache_lock = threading.Lock()
+    src._last_price = {}
+    now = datetime.now(IST)
+    fresh = {"strike": 100.0, "call_oi": 1.0, "as_of": now}
+    src._live_opt_chain_cache = {
+        ("NIFTY 50", "05JAN2099", 100.0): dict(fresh),
+        ("NIFTY 50", "08DEC2098", 100.0): dict(fresh),
+        ("NIFTY 50", "01JAN2020", 100.0): dict(fresh),  # expired: dropped
+    }
+    assert src.get_live_option_chain("NIFTY 50")["expiry"] == "08DEC2098"
+    for v in src._live_opt_chain_cache.values():
+        v["as_of"] = now - timedelta(minutes=10)
+    assert src.get_live_option_chain("NIFTY 50") is None  # frozen socket -> REST
+
+
+def test_prev_day_oi_fails_whole_baseline_on_api_error():
+    import asyncio
+    import pytest
+
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    scrip = {"exch_seg": "NFO", "instrumenttype": "OPTIDX", "name": "NIFTY",
+             "expiry": "08DEC2026", "symbol": "NIFTY08DEC2625600CE",
+             "token": "1", "strike": "2560000.0"}
+
+    async def scrips():
+        return [scrip]
+
+    class Pool:
+        def __init__(self, resp):
+            self.resp = resp
+
+        async def execute(self, op, fn, retry_on_rate_limit=True):
+            return self.resp
+
+    src._get_scrip_master = scrips
+    src._general_pool = Pool({"status": False, "message": "rate"})
+    with pytest.raises(RuntimeError):  # never a silent prev OI = 0
+        asyncio.run(src.prev_day_oi("NIFTY 50", "08DEC2026"))
+
+    src._general_pool = Pool({"status": True, "data": [
+        {"time": "2026-11-30T00:00:00+05:30", "oi": 10},
+        {"time": "2026-12-01T00:00:00+05:30", "oi": 20},
+    ]})
+    out = asyncio.run(src.prev_day_oi("NIFTY 50", "08DEC2026"))
+    assert out[25600.0]["call_oi"] == 20.0  # last row before today

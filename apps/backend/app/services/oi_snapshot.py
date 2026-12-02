@@ -45,6 +45,7 @@ class Snapshot:
     totals: dict
     source: str
     as_of: datetime | None
+    change_basis: str | None = None
 
 
 def format_indian_number(value: float) -> str:
@@ -129,6 +130,8 @@ def _build(index: str, data: dict, source: str, as_of: datetime | None) -> Snaps
         totals=totals,
         source=source,
         as_of=as_of,
+        # Live rows say whether *_change is vs prev close; stored rows don't.
+        change_basis=data.get("change_basis"),
     )
 
 
@@ -153,7 +156,9 @@ async def resolve_snapshot(orch, index: str, expiry: str | None = None) -> Snaps
     """
     live = orch.state.oi_analytics.get(index) if orch else None
     if live and (not expiry or str(live.get("expiry")) == str(expiry)):
-        return _build(index, live, SOURCE_LIVE, getattr(orch.state, "oi_updated_at", None))
+        # as_of = when the chain data was observed, not when we last re-ran it.
+        as_of = _parse_as_of(live.get("as_of")) or getattr(orch.state, "oi_updated_at", None)
+        return _build(index, live, SOURCE_LIVE, as_of)
 
     from app.core.config import get_settings
     from app.db.cache import get_snapshot, set_snapshot
@@ -217,6 +222,7 @@ def to_response(snap: Snapshot) -> dict:
         "strikes": snap.strikes,
         "source": snap.source,
         "as_of": snap.as_of,
+        "change_basis": snap.change_basis,
         "total_oi": format_indian_number(total_oi),
         # None (not 0.0) when there is no baseline: "undefined" and "no
         # change" are different facts and the UI must be able to tell them

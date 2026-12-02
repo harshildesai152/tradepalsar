@@ -54,6 +54,10 @@ class OIAnalytics(BaseModel):
     total_bears_oi: float = 0.0
     atm_strike: float
     strikes: list[StrikeRow]
+    # "prev_close": every *_change is vs the previous trading day's closing OI.
+    # "unavailable": baseline not loaded yet, changes are 0 and must not be shown.
+    change_basis: str = "unavailable"
+    as_of: str | None = None  # when the underlying chain data was observed
 
 
 def pcr(total_put: float, total_call: float) -> float:

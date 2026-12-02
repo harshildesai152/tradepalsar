@@ -87,11 +87,19 @@ function CustomChartTooltip({ active, payload }) {
       </div>
       <div className="flex items-center justify-between gap-6 text-red-500 dark:text-red-400 font-bold">
         <span>Call OI:</span>
-        <span>{formatLakhsCr((item.call || 0) * 100000, false)}</span>
+        <span>{formatLakhsCr((item.callAbs ?? item.call ?? 0) * 100000, false)}</span>
       </div>
       <div className="flex items-center justify-between gap-6 text-emerald-500 dark:text-emerald-400 font-bold">
         <span>Put OI:</span>
-        <span>{formatLakhsCr((item.put || 0) * 100000, false)}</span>
+        <span>{formatLakhsCr((item.putAbs ?? item.put ?? 0) * 100000, false)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-6 text-red-500/80 dark:text-red-400/80">
+        <span>Call Chg:</span>
+        <span>{formatLakhsCr((item.callChg || 0) * 100000)}</span>
+      </div>
+      <div className="flex items-center justify-between gap-6 text-emerald-500/80 dark:text-emerald-400/80">
+        <span>Put Chg:</span>
+        <span>{formatLakhsCr((item.putChg || 0) * 100000)}</span>
       </div>
     </div>
   );
@@ -636,7 +644,7 @@ export function OiDistribution({
                     dataKey="strike"
                     tickLine={false}
                     axisLine={{ stroke: "rgba(148, 163, 184, 0.4)" }}
-                    interval={0}
+                    interval={Math.max(0, Math.ceil((distributionData?.length || 0) / 24) - 1)}
                     tick={
                       <CustomStrikeTick
                         atmStrike={
@@ -783,8 +791,13 @@ export function OiDistribution({
             </div>
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground font-semibold">
               <span>
-                OI Change ({displayData?.startTime && displayData?.endTime ? `${formatTimeAMPM(displayData.startTime)} - ${formatTimeAMPM(displayData.endTime)}` : "vs Prev. Day"})
+                OI Change ({displayData?.startTime && displayData?.endTime ? `${formatTimeAMPM(displayData.startTime)} - ${formatTimeAMPM(displayData.endTime)}` : "vs Prev. Day Close"})
               </span>
+              {!displayData?.startTime && displayData?.change_basis === "unavailable" && (
+                <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                  Prev-day OI still loading. Changes not available yet.
+                </span>
+              )}
               <svg className="w-3.5 h-3.5 text-muted-foreground/80 cursor-help" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
@@ -839,7 +852,8 @@ export function OiDistribution({
                       {formatLakhsCr(displayData?.put_buildup, false)}
                     </span>
                   </div>
-                  <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
+                  <span title="% of the previous total OI on this side"
+                    className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
                     {formatPctVal(displayData?.put_buildup_pct)}
                   </span>
                 </div>
@@ -847,10 +861,11 @@ export function OiDistribution({
                   <div>
                     <span className="text-[9px] font-bold text-muted-foreground uppercase block">Put Unwinding</span>
                     <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                      {formatLakhsCr(displayData?.put_unwinding, false)}
+                      {formatLakhsCr(displayData?.put_unwinding)}
                     </span>
                   </div>
-                  <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
+                  <span title="% of the previous total OI on this side"
+                    className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
                     {formatPctVal(displayData?.put_unwinding_pct)}
                   </span>
                 </div>
@@ -903,7 +918,8 @@ export function OiDistribution({
                       {formatLakhsCr(displayData?.call_buildup, false)}
                     </span>
                   </div>
-                  <span className="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-500/20 px-1.5 py-0.5 rounded font-mono">
+                  <span title="% of the previous total OI on this side"
+                    className="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-500/20 px-1.5 py-0.5 rounded font-mono">
                     {formatPctVal(displayData?.call_buildup_pct)}
                   </span>
                 </div>
@@ -911,10 +927,11 @@ export function OiDistribution({
                   <div>
                     <span className="text-[9px] font-bold text-muted-foreground uppercase block">Call Unwinding</span>
                     <span className="text-xs font-black text-rose-600 dark:text-rose-400 font-mono">
-                      {formatLakhsCr(displayData?.call_unwinding, false)}
+                      {formatLakhsCr(displayData?.call_unwinding)}
                     </span>
                   </div>
-                  <span className="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-500/20 px-1.5 py-0.5 rounded font-mono">
+                  <span title="% of the previous total OI on this side"
+                    className="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-500/20 px-1.5 py-0.5 rounded font-mono">
                     {formatPctVal(displayData?.call_unwinding_pct)}
                   </span>
                 </div>

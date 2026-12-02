@@ -666,6 +666,17 @@ async def _consume_feed(app: FastAPI) -> None:
             i for i in _ALL_OPT_KEYS if i not in _PRIORITY_ORDER
         ]
 
+        # When the 3-min collector runs it is the ONLY job that REST-fetches and
+        # persists index chains: this loop then reads just the free WS cache.
+        # Two jobs on one Angel OI key (this one every 30s) blew the rate limit.
+        _collector_on = bool(
+            settings.oi_collector_enabled
+            and settings.persistence_enabled
+            and settings.persist_candles
+            and hasattr(source, "fetch_option_chain_multi")
+            and hasattr(source, "get_available_expiries")
+        )
+
         # Cache for available expiries per index (refreshed daily)
         _expiry_cache: dict[str, list[str]] = {}
         _expiry_cache_date: dict[str, date] = {}
@@ -691,6 +702,39 @@ async def _consume_feed(app: FastAPI) -> None:
             last_idx_oi_bucket = None  # last 3-min bucket persisted
             last_stored_1540_oa_date = None
             _FETCH_END_TIME_OA = _timeoa(15, 41)
+            prev_close_day = None
+            prev_close_inflight: set[str] = set()
+            prev_close_failed_at: dict[str, float] = {}  # key -> monotonic time
+            _PREV_CLOSE_RETRY_S = 600
+
+            async def _load_prev_close(index: str, expiry: str) -> None:
+                key = f"{index}:{expiry}"
+                try:
+                    base = await source.prev_day_oi(index, expiry)
+                    if base:
+                        orch.prev_close_oi[key] = base
+                        prev_close_failed_at.pop(key, None)
+                        logger.info("Prev-close OI loaded for %s (%d strikes)", key, len(base))
+                    else:
+                        prev_close_failed_at[key] = _time.monotonic()
+                        logger.warning("Prev-close OI empty for %s; retry in %ds", key, _PREV_CLOSE_RETRY_S)
+                except Exception:
+                    prev_close_failed_at[key] = _time.monotonic()
+                    logger.exception("Prev-close OI load failed for %s", key)
+                finally:
+                    prev_close_inflight.discard(key)
+
+            def _ensure_prev_close(index: str, expiry: str) -> None:
+                # Once per (index, expiry, day), in the background: ~2 calls per
+                # strike, so it must never stall the 3-min collection. A failed
+                # load waits before retrying, else this loop re-fires it every 30s.
+                key = f"{index}:{expiry}"
+                if (not expiry or key in orch.prev_close_oi or key in prev_close_inflight
+                        or not hasattr(source, "prev_day_oi")
+                        or _time.monotonic() - prev_close_failed_at.get(key, -1e9) < _PREV_CLOSE_RETRY_S):
+                    return
+                prev_close_inflight.add(key)
+                app.state.tasks.append(asyncio.create_task(_load_prev_close(index, expiry)))
 
             while True:
                 now = _dtoa.now(_IStoa)
@@ -699,6 +743,10 @@ async def _consume_feed(app: FastAPI) -> None:
                     now.weekday() < 5 and _MOoa <= now.time() <= _FETCH_END_TIME_OA
                 )
                 if in_fetch_window:
+                    if prev_close_day != today:
+                        orch.prev_close_oi.clear()
+                        prev_close_failed_at.clear()
+                        prev_close_day = today
                     # --- FETCH ---
                     budget_ok = not (
                         hasattr(source, "rest_budget_low")
@@ -710,8 +758,19 @@ async def _consume_feed(app: FastAPI) -> None:
                             # 1. Prefer WS RAM cache (SmartWebSocketV2 SNAP_QUOTE mode 3)
                             ram_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
                             if ram_chain and ram_chain.get("strikes"):
+                                _ensure_prev_close(index, ram_chain.get("expiry", ""))
+                                # Index spot from the indices feed, not the option cache.
+                                ram_chain["spot"] = orch.indices.get(index, {}).get("ltp") or ram_chain.get("spot", 0.0)
                                 orch.update_oi_analytics(index, ram_chain)
                                 fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, ram_chain)
+                                continue
+
+                            if _collector_on:
+                                # Collector owns REST; just make sure the expiries it
+                                # fetched get their prev-close baseline.
+                                for _k in list(orch.state.oi_analytics):
+                                    if _k.startswith(f"{index}:"):
+                                        _ensure_prev_close(index, _k.split(":", 1)[1])
                                 continue
 
                             # 2. Fallback to REST fetch if RAM cache is cold
@@ -727,6 +786,8 @@ async def _consume_feed(app: FastAPI) -> None:
 
                                 target_expiries = await resolve_target_expiries(source, index, all_expiries)
 
+                                for _exp in target_expiries:
+                                    _ensure_prev_close(index, _exp)
                                 if target_expiries and hasattr(source, "fetch_option_chain_multi"):
                                     chain = await source.fetch_option_chain_multi(
                                         index, target_expiries, strikes_around=None, spot=spot
@@ -746,7 +807,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                 logger.exception("OI analytics refresh failed for %s", index)
 
                     # --- PERSIST ---
-                    if settings.persistence_enabled and settings.persist_candles:
+                    if settings.persistence_enabled and settings.persist_candles and not _collector_on:
                         bucket = floor_to_bucket(now)
                         is_1540 = bucket.time().hour == 15 and bucket.time().minute == 40
 
@@ -806,12 +867,19 @@ async def _consume_feed(app: FastAPI) -> None:
         _col_expiry_cache_date: dict[str, _date_col] = {}
 
         async def collect_full_oi_history():
+            nonlocal _col_opt_indices
             await asyncio.sleep(15)  # Fast startup alignment
             from datetime import datetime as _dtcol, time as _timecol
 
-            last_bucket = None
             last_stored_1540_date = None
             _FETCH_END_TIME = _timecol(15, 41)
+            # Indices stored for `done_bucket`. An index that failed (rate limit,
+            # timeout) is retried every 10s until its bucket ends, instead of
+            # the whole bucket being given up after one try.
+            done_bucket = None
+            done: set[str] = set()
+            tries: dict[str, int] = {}
+            _MAX_TRIES = 3  # per index per bucket; caps calls if Angel keeps failing
 
             while True:
                 try:
@@ -826,6 +894,8 @@ async def _consume_feed(app: FastAPI) -> None:
 
                     bucket = floor_to_bucket(now)
                     is_1540_bucket = bucket.time().hour == 15 and bucket.time().minute == 40
+                    if bucket != done_bucket:
+                        done_bucket, done, tries = bucket, set(), {}
 
                     if is_1540_bucket:
                         if last_stored_1540_date == today:
@@ -837,7 +907,9 @@ async def _consume_feed(app: FastAPI) -> None:
                             await asyncio.sleep(10)
                             continue
                     else:
-                        if now.time() > _MCcol or bucket == last_bucket:
+                        if now.time() > _MCcol or all(
+                            i in done or tries.get(i, 0) >= _MAX_TRIES for i in _col_opt_indices
+                        ):
                             await asyncio.sleep(10)
                             continue
 
@@ -847,12 +919,14 @@ async def _consume_feed(app: FastAPI) -> None:
                         and await source.rest_budget_low(priority="HIGH")
                     )
                     if budget_ok:
-                        nonlocal _col_opt_indices
                         _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
                         for index in _col_opt_indices:
+                            if index in done or tries.get(index, 0) >= _MAX_TRIES:
+                                continue
                             if not is_1540_bucket and hasattr(source, "rest_budget_low") and await source.rest_budget_low(priority="HIGH"):
                                 logger.info("OI history collector: budget low; pausing before %s", index)
                                 break
+                            tries[index] = tries.get(index, 0) + 1
                             try:
                                 if (
                                     _col_expiry_cache.get(index)
@@ -865,6 +939,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                     _col_expiry_cache_date[index] = today
                                 target_expiries = await resolve_target_expiries(source, index, all_expiries)
                                 if not target_expiries:
+                                    done.add(index)  # nothing to fetch for this index
                                     continue
                                 spot = orch.indices.get(index, {}).get("ltp", 0.0)
                                 # Prefer the WS snap-quote cache (free, no REST cost)
@@ -882,6 +957,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                         "expiries": [chain.get("expiry", "")],
                                         "spot": chain.get("spot", 0.0),
                                         "strikes_by_expiry": {chain.get("expiry", ""): chain.get("strikes", [])},
+                                        "as_of": chain.get("as_of"),
                                     }
                                 if chain.get("strikes_by_expiry"):
                                     orch.update_oi_analytics(index, chain)
@@ -906,8 +982,8 @@ async def _consume_feed(app: FastAPI) -> None:
                     if snapshot_col:
                         n = await _repo_col.save_index_oi_5m(bucket, snapshot_col)
                         if n > 0:
-                            last_bucket = bucket
-                            if is_1540_bucket:
+                            done |= set(snapshot_col)
+                            if is_1540_bucket and done >= set(_col_opt_indices):
                                 last_stored_1540_date = today
                                 logger.info(
                                     "OI history collector: successfully stored REAL 15:40 final index-OI bucket (%d strike rows) @ %s",
@@ -921,6 +997,8 @@ async def _consume_feed(app: FastAPI) -> None:
                                     bucket.strftime("%H:%M"),
                                 )
                             await _warm_oi_bucket_cache(bucket, snapshot_col)
+                            from app.services.oi_history import schedule_rewarm
+                            schedule_rewarm(app, orch, snapshot_col.keys())
                     else:
                         if is_1540_bucket:
                             logger.warning(

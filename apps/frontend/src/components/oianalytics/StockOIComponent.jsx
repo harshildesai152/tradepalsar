@@ -662,6 +662,10 @@ const CSS = `
 }
 @media (min-width:1101px){
   .s3-trio .s3-dist{align-items:stretch}
+  /* Totals pills must fit the <=340px middle column: they overflowed into the CALL card. */
+  .s3-trio .s3-dist{container-type:inline-size}
+  .s3-trio .s3-dist .s3-tots>div{min-width:0}
+  .s3-trio .s3-dist .s3-pill{display:block;box-sizing:border-box;width:100%;padding:9px 6px;font-size:clamp(13px,5.4cqi,22px)}
 }
 .s3-dh{width:100%}
 .s3-exp-i{position:relative}

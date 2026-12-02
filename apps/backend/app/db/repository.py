@@ -522,7 +522,8 @@ async def count_index_oi_buckets_grid(
     db_counts: dict[tuple[str, str], int] = {}
     for r in rows:
         bucket_dt = r.bucket
-        hhmm = bucket_dt.strftime("%H:%M") if hasattr(bucket_dt, "strftime") else str(bucket_dt)[:5]
+        # Postgres hands back UTC; slots are IST ("09:15", not "03:45").
+        hhmm = to_ist(bucket_dt).strftime("%H:%M") if hasattr(bucket_dt, "strftime") else str(bucket_dt)[:5]
         if hhmm == "15:39":
             hhmm = "15:40"
         key = (str(r.expiry or ""), hhmm)

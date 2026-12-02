@@ -175,7 +175,9 @@ class ResponseCacheMiddleware:
     def _cache_key(self, scope: Scope, token: str | None) -> str:
         query = scope.get("query_string", b"").decode("latin-1")
         ident = hashlib.sha256((token or "").encode()).hexdigest()[:12]
-        return f"{scope['method']} {scope['path']}?{query}#{ident}"
+        # Some routes return pre-gzipped bodies: never serve one to a non-gzip client.
+        gz = "gzip" in (self._header(scope, "accept-encoding") or "").lower()
+        return f"{scope['method']} {scope['path']}?{query}#{ident}#{int(gz)}"
 
     @staticmethod
     def _etag(body: bytes) -> bytes:

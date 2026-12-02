@@ -83,11 +83,11 @@ class Orchestrator:
         # the DB on startup; falls back to the session's first OI reading.
         self.prev_day_oi: dict[str, float] = {}
         self._latest_oi_raw: dict[str, dict] = {}  # symbol -> last fetch_oi row
-        # Previous strike OI snapshot per index, for computing call/put OI change.
-        # ponytail: in-memory diff; resets on restart (first snapshot shows 0 change, fine)
-        self._prev_strike_oi: dict[
-            str, dict[float, dict]
-        ] = {}  # index -> strike -> {call_oi, put_oi}
+        # Previous trading day's closing OI per "index:expiry" -> strike ->
+        # {call_oi, put_oi}; set by the OI loop from Angel's historical OI API.
+        # Change in OI is measured against this (as Sensibull/NSE do), never
+        # against our own previous poll.
+        self.prev_close_oi: dict[str, dict[float, dict]] = {}
         # Feed health: when did we last ingest a candle, and via what source.
         self.last_candle_at: datetime | None = None
         self.feed_source: str = "websocket"  # "websocket" | "rest_fallback"
@@ -362,6 +362,26 @@ class Orchestrator:
         """Seed the prev-day OI baseline (from the DB on startup)."""
         self.prev_day_oi.update(baseline)
 
+    def _with_prev_close_change(self, index: str, expiry: str, raw_strikes: list[dict]):
+        """Attach call/put OI change = current OI - previous day's close OI.
+
+        Returns (rows, basis). basis is "prev_close" when the baseline is
+        loaded, else "unavailable" with every change 0 -- a wrong baseline is
+        worse than none, so callers must not present those zeros as real.
+        """
+        base = self.prev_close_oi.get(f"{index}:{expiry}")
+        rows = []
+        for r in raw_strikes:
+            p = (base or {}).get(float(r.get("strike", 0)), {})
+            call_oi = float(r.get("call_oi", 0) or 0)
+            put_oi = float(r.get("put_oi", 0) or 0)
+            rows.append({
+                **r,
+                "call_oi_change": call_oi - p.get("call_oi", 0.0) if base else 0.0,
+                "put_oi_change": put_oi - p.get("put_oi", 0.0) if base else 0.0,
+            })
+        return rows, ("prev_close" if base else "unavailable")
+
     def update_oi_analytics(self, index: str, chain: dict) -> None:
         """Fold a fresh option chain into PCR/MaxPain analytics + append a
         build-up snapshot for the intraday time series.
@@ -386,38 +406,12 @@ class Orchestrator:
                 if first_expiry is None:
                     first_expiry = expiry
 
-                # Compute call/put OI change vs previous snapshot per expiry
-                prev = self._prev_strike_oi.get(f"{index}:{expiry}", {})
-                enriched = []
-                for r in raw_strikes:
-                    k = float(r.get("strike", 0))
-                    p = prev.get(k, {})
-                    call_oi = float(r.get("call_oi", 0) or 0)
-                    put_oi = float(r.get("put_oi", 0) or 0)
-                    c_chg = r.get("call_oi_change")
-                    p_chg = r.get("put_oi_change")
-                    if c_chg is None:
-                        c_chg = round(call_oi - p.get("call_oi", call_oi), 0)
-                    if p_chg is None:
-                        p_chg = round(put_oi - p.get("put_oi", put_oi), 0)
-                    enriched.append(
-                        {
-                            **r,
-                            "call_oi_change": float(c_chg),
-                            "put_oi_change": float(p_chg),
-                        }
-                    )
-                # Update prev snapshot for next cycle
-                self._prev_strike_oi[f"{index}:{expiry}"] = {
-                    float(r["strike"]): {
-                        "call_oi": float(r.get("call_oi", 0) or 0),
-                        "put_oi": float(r.get("put_oi", 0) or 0),
-                    }
-                    for r in raw_strikes
-                }
+                enriched, basis = self._with_prev_close_change(index, expiry, raw_strikes)
 
                 rows = [StrikeRow(**r) for r in enriched]
                 analytics = build_oi_analytics(index, expiry, spot, rows)
+                analytics.change_basis = basis
+                analytics.as_of = chain.get("as_of") or now.isoformat()
                 # Store per-expiry analytics
                 self.state.oi_analytics[f"{index}:{expiry}"] = analytics.model_dump()
 
@@ -444,32 +438,12 @@ class Orchestrator:
             if not raw_strikes:
                 return
 
-            # Compute call/put OI change vs previous snapshot.
-            prev = self._prev_strike_oi.get(index, {})
-            enriched = []
-            for r in raw_strikes:
-                k = float(r.get("strike", 0))
-                p = prev.get(k, {})
-                call_oi = float(r.get("call_oi", 0) or 0)
-                put_oi = float(r.get("put_oi", 0) or 0)
-                enriched.append(
-                    {
-                        **r,
-                        "call_oi_change": round(call_oi - p.get("call_oi", call_oi), 0),
-                        "put_oi_change": round(put_oi - p.get("put_oi", put_oi), 0),
-                    }
-                )
-            # Update prev snapshot for next cycle.
-            self._prev_strike_oi[index] = {
-                float(r["strike"]): {
-                    "call_oi": float(r.get("call_oi", 0) or 0),
-                    "put_oi": float(r.get("put_oi", 0) or 0),
-                }
-                for r in raw_strikes
-            }
+            enriched, basis = self._with_prev_close_change(index, chain.get("expiry", ""), raw_strikes)
 
             rows = [StrikeRow(**r) for r in enriched]
             analytics = build_oi_analytics(index, chain.get("expiry", ""), chain.get("spot", 0.0), rows)
+            analytics.change_basis = basis
+            analytics.as_of = chain.get("as_of") or now.isoformat()
             self.state.oi_analytics[index] = analytics.model_dump()
 
             # Append one build-up point per ~hour bucket (dedupe by HH:00).

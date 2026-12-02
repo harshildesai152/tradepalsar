@@ -38,6 +38,14 @@ INSTRUMENT_MASTER_URL = (
 )
 SECTOR_MAP_FILE = "data/sector_map.json"
 
+
+def _expiry_date(expiry: str):
+    """'08DEC2026' -> date; unparseable sorts last and never counts as expired."""
+    try:
+        return datetime.strptime(expiry.upper(), "%d%b%Y").date()
+    except (ValueError, AttributeError):
+        return datetime.max.date()
+
 class AngelOneDataSource:
     def __init__(self, sector_map_file: str = SECTOR_MAP_FILE) -> None:
         self.settings = get_settings()
@@ -784,16 +792,10 @@ class AngelOneDataSource:
                     "type": opt_type, "lot": lot,
                 })
             self._stk_opt_chains[name] = {"expiry": nearest, "rows": rows}
-            # Register stock-option tokens for WS SNAP_QUOTE subscription so their
-            # OI streams in for free (no REST rate limit) instead of only via REST.
-            for r in rows:
-                self._opt_token_map[r["token"]] = {
-                    "index": name,
-                    "expiry": nearest,
-                    "strike": r["strike"],
-                    "type": r["type"],
-                    "exchange": "NFO",
-                }
+            # Stock-option tokens are NOT added to the WS subscription: ~12k extra
+            # tokens made the subscribe frame exceed Angel's 64 KB limit (close code
+            # 1009), causing a 24/7 reconnect loop that leaked memory into OOM on
+            # Render. fetch_stock_option_oi falls back to REST for these.
         logger.info("Loaded OPTSTK chains for %d stocks.", len(self._stk_opt_chains))
 
     async def fetch_stock_option_oi(
@@ -881,7 +883,9 @@ class AngelOneDataSource:
         rest_tokens = [t for t, m in tok_meta.items() if m["symbol"] in rest_symbols]
         if rest_tokens:
             for i in range(0, len(rest_tokens), 50):
-                md = await self._oi_pool.execute(
+                # General pool: this ~80-call sweep every minute must not drain
+                # the OI key that the 3-min index-OI buckets depend on.
+                md = await self._general_pool.execute(
                     "getMarketData:OI",
                     lambda c, toks=rest_tokens[i:i + 50]:
                         c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
@@ -1080,8 +1084,9 @@ class AngelOneDataSource:
                             entry["put_ltp"] = ltp
                         if oi > 0:
                             entry["put_oi"] = oi
-                if vol > 0:
-                    entry["put_volume"] = vol
+                        if vol > 0:
+                            entry["put_volume"] = vol
+                    entry["as_of"] = now_ist
                 # Freshness: this token just got a WS snap-quote tick.
                 self._opt_ws_last_update[token] = now_ist
                 self._stock_opt_ws_fresh[opt_info["index"]] = now_ist
@@ -1163,10 +1168,15 @@ class AngelOneDataSource:
             if not self._live_opt_chain_cache:
                 return None
 
+            today = datetime.now(IST).date()
             exp_map: dict[str, list[dict]] = {}
+            newest: dict[str, datetime] = {}
             for (idx, expiry, strike), data in self._live_opt_chain_cache.items():
-                if idx != index:
+                if idx != index or _expiry_date(expiry) < today:
                     continue
+                ts = data.get("as_of")
+                if ts and (expiry not in newest or ts > newest[expiry]):
+                    newest[expiry] = ts
                 exp_map.setdefault(expiry, []).append({
                     "strike": data.get("strike", 0.0),
                     "call_oi": data.get("call_oi", 0.0),
@@ -1180,7 +1190,12 @@ class AngelOneDataSource:
             if not exp_map:
                 return None
 
-            expiry = sorted(exp_map.keys())[0]
+            # Nearest by DATE: a string sort put "05JAN2027" before "08DEC2026".
+            expiry = min(exp_map, key=_expiry_date)
+            as_of = newest.get(expiry)
+            # A dead socket leaves the cache frozen; let the caller use REST.
+            if as_of is None or (datetime.now(IST) - as_of).total_seconds() > self.STALE_SECONDS:
+                return None
             strikes = sorted(exp_map[expiry], key=lambda r: r["strike"])
             spot = self._last_price.get(index, 0.0)
 
@@ -1189,7 +1204,51 @@ class AngelOneDataSource:
                 "expiry": expiry,
                 "spot": spot,
                 "strikes": strikes,
+                "as_of": as_of.isoformat(),
             }
+
+    async def prev_day_oi(self, index: str, expiry: str) -> dict[float, dict]:
+        """Previous trading day's closing OI per strike, from Angel's historical
+        OI API (exchange data, same contracts). {strike: {call_oi, put_oi}}.
+
+        One getOIData call per contract, so callers cache it per (index,
+        expiry, day). Contracts with no prior-day row (newly listed) map to 0.
+        """
+        scrips = await self._get_scrip_master()
+        underlying, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
+        today = datetime.now(IST).date()
+        start = (today - timedelta(days=10)).strftime("%Y-%m-%d 09:15")
+        end = today.strftime("%Y-%m-%d 15:30")
+        out: dict[float, dict] = {}
+        for s in scrips:
+            if (s.get("exch_seg") != exchange or s.get("instrumenttype") != "OPTIDX"
+                    or s.get("name") != underlying or s.get("expiry", "").upper() != expiry.upper()):
+                continue
+            side = "call_oi" if s["symbol"].endswith("CE") else "put_oi" if s["symbol"].endswith("PE") else None
+            if side is None:
+                continue
+            # General pool: ~300 calls here must not eat the OI pool's budget,
+            # whose 3-min collection calls don't retry on rate limit.
+            resp = await self._general_pool.execute(
+                "getOIData",
+                lambda c, tok=str(s["token"]): c.getOIData({
+                    "exchange": exchange, "symboltoken": tok,
+                    "interval": "ONE_DAY", "fromdate": start, "todate": end,
+                }),
+            )
+            # A failed call must not become "prev OI = 0" (change = full OI):
+            # fail the whole baseline so the caller retries later.
+            if not isinstance(resp, dict) or resp.get("status") is False:
+                raise RuntimeError(f"getOIData failed for {s['symbol']}: {resp!r:.200}")
+            prior = [
+                r for r in (resp.get("data") or [])
+                if datetime.fromisoformat(r["time"]).date() < today
+            ]
+            strike = float(s["strike"]) / 100.0
+            out.setdefault(strike, {"call_oi": 0.0, "put_oi": 0.0})[side] = (
+                float(prior[-1]["oi"]) if prior else 0.0
+            )
+        return out
 
     # Stock-option OI read from the WS snap-quote RAM cache (free, no REST cost).
     # Returns None when the symbol has no WS option data or it's stale (> STALE_SECONDS),

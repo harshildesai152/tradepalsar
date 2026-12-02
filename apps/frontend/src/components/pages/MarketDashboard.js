@@ -21,6 +21,7 @@ import {
   strikeDistribution,
   getFilteredStrikeStats,
   formatAngelExpiry,
+  getInstrumentConfig,
 } from "@/lib/oiAnalyticsTransform";
 
 // Shared datasets and helpers
@@ -76,6 +77,12 @@ export function MarketDashboard() {
   const userRangeRef = useRef(false);
   const manualDragRef = useRef(false); // stays true after manual drag until preset click
   const currentTime = useISTClock();
+  // Wall clock for the OI-data age badge; Date.now() can't run during render.
+  const [nowMs, setNowMs] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
   const [activeSidebarTab, setActiveSidebarTab] = useState("OI Analytics");
   const [oiLoading, setOiLoading] = useState(true);
   const oiRetryTimer = useRef(null);
@@ -531,10 +538,15 @@ export function MarketDashboard() {
 
   // Strike-wise distribution for the tornado / change charts, driven by the
   // selected window. Centers on ATM and applies the strike-count filter (5, 10, 15, Show All).
+  const liveSpot = Number(indicesData[selectedIndex]?.price) || 0;
   const distributionData = React.useMemo(() => {
-    const atm = oiData?.atm_strike != null
-      ? Number(String(oiData.atm_strike).replace(/,/g, ""))
-      : null;
+    // ATM = strike nearest the LIVE spot, re-derived on every price update.
+    const step = getInstrumentConfig(selectedIndex).strikeStep;
+    const atm = liveSpot > 0
+      ? Math.round(liveSpot / step) * step
+      : oiData?.atm_strike != null
+        ? Number(String(oiData.atm_strike).replace(/,/g, ""))
+        : null;
     return strikeDistribution(
       normHistory,
       startIndex,
@@ -545,7 +557,7 @@ export function MarketDashboard() {
       selectedIndex,
       INTRADAY_TIMES
     );
-  }, [normHistory, startIndex, endIndex, viewByDistribution, selectedStrikeCount, selectedIndex, oiData]);
+  }, [normHistory, startIndex, endIndex, viewByDistribution, selectedStrikeCount, selectedIndex, oiData, liveSpot]);
 
   // Dynamically compute range-filtered totals (Bulls/Bears OI, PCR, Max Pain, OI changes)
   // driven by the selected strike range (5, 10, 15, Show All) and time window.
@@ -760,6 +772,16 @@ export function MarketDashboard() {
                         </span>
                       )}
                     </div>
+                    {oiData?.as_of && (() => {
+                      // Age of the option-chain data the numbers are computed from.
+                      const asOf = new Date(oiData.as_of);
+                      const old = nowMs > 0 && nowMs - asOf.getTime() > 3 * 60 * 1000;
+                      return (
+                        <span className={`text-[9px] font-black uppercase font-mono px-2 py-0.5 rounded-full border ${old ? "border-amber-500/50 text-amber-600 dark:text-amber-400" : "border-border text-muted-foreground"}`}>
+                          {old ? "OI data not live · " : "OI data · "}{asOf.toLocaleTimeString("en-IN")}
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   {/* Filtering Fields */}

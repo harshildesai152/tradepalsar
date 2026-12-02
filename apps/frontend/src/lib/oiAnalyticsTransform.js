@@ -193,7 +193,9 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
   const endRow = summaryByTime[labels[effectiveSummaryE]] || summaryByTime[labels[e]];
   if (!endRow) return null;
 
-  const sameBucket = s === e;
+  // Window starting at the open = "vs previous day": use the backend's change,
+  // which is current OI minus the previous trading day's closing OI.
+  const sameBucket = s === e || startIndex === 0;
 
   const totalCall = endRow.total_call_oi ?? 0;
   const totalPut = endRow.total_put_oi ?? 0;
@@ -249,9 +251,9 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
         const cChg = r.call_oi_change || 0;
         const pChg = r.put_oi_change || 0;
         if (cChg > 0) callBuildUp += cChg;
-        else callUnwinding += Math.abs(cChg);
+        else callUnwinding += cChg;
         if (pChg > 0) putBuildUp += pChg;
-        else putUnwinding += Math.abs(pChg);
+        else putUnwinding += pChg;
       });
     } else {
       const startMap = new Map();
@@ -279,22 +281,22 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
         const pChg = ev.put_oi - sv.put_oi;
 
         if (cChg > 0) callBuildUp += cChg;
-        else callUnwinding += Math.abs(cChg);
+        else callUnwinding += cChg;
 
         if (pChg > 0) putBuildUp += pChg;
-        else putUnwinding += Math.abs(pChg);
+        else putUnwinding += pChg;
       });
     }
   } else {
     // Fallback if strike-wise data is not loaded yet
     callBuildUp = callChange > 0 ? callChange : 0;
-    callUnwinding = callChange < 0 ? Math.abs(callChange) : 0;
+    callUnwinding = callChange < 0 ? callChange : 0;
     putBuildUp = putChange > 0 ? putChange : 0;
-    putUnwinding = putChange < 0 ? Math.abs(putChange) : 0;
+    putUnwinding = putChange < 0 ? putChange : 0;
   }
 
-  const totalBullsOi = putBuildUp + callUnwinding;
-  const totalBearsOi = callBuildUp + putUnwinding;
+  const totalBullsOi = putBuildUp + Math.abs(callUnwinding);
+  const totalBearsOi = callBuildUp + Math.abs(putUnwinding);
 
   const callBuildUpPct = prevTotalCall > 0 ? Number(((callBuildUp / prevTotalCall) * 100).toFixed(2)) : 0;
   const callUnwindingPct = prevTotalCall > 0 ? Number(((callUnwinding / prevTotalCall) * 100).toFixed(2)) : 0;
@@ -307,7 +309,8 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
   return {
     expiry,
     expiries,
-    startTime: labels[s],
+    // null start = baseline is the previous day's close, not a bucket.
+    startTime: sameBucket ? null : labels[s],
     endTime: labels[e],
     spot: endRow.spot,
     atm_strike: endRow.atm_strike,
@@ -460,7 +463,7 @@ export function strikeDistribution(normalized, startIndex, endIndex, viewBy, cen
   });
 
   const strikes = Array.from(new Set([...startMap.keys(), ...endMap.keys()])).sort((a, b) => a - b);
-  const sameBucket = s === e;
+  const sameBucket = s === e || startIndex === 0;
   const isChange = viewBy === "Change in OI";
 
   let rows = strikes.map((strike) => {
@@ -489,46 +492,15 @@ export function strikeDistribution(normalized, startIndex, endIndex, viewBy, cen
     ? centerStrike
     : (summaryByTime[labels[e]]?.atm_strike ?? rows[Math.floor(rows.length / 2)]?.strike);
 
-  const inst = getInstrumentConfig(instrumentKey);
-  const preset = inst.rangeConfig[String(strikeCount)] || inst.rangeConfig["5"];
-  if (atm != null) {
-    const { half, labelStepPoints } = preset;
-    const step = labelStepPoints; // the per-range difference between two plotted strikes
-    const count = half;
-    // Snap ATM to the instrument's REAL strike grid (its strikeStep), not to the
-    // range's sampling step, so the chart always centres on the true ATM strike.
+  // Every listed strike: N strikes each side of ATM, or all of them. Labels may
+  // be thinned by the chart, bars never are.
+  const half = parseInt(String(strikeCount), 10);
+  if (atm != null && Number.isFinite(half)) {
+    const inst = getInstrumentConfig(instrumentKey);
     const roundedAtm = Math.round(atm / inst.strikeStep) * inst.strikeStep;
-    const rowByStrike = new Map(rows.map((r) => [r.strike, r]));
-    const selectedRows = [];
-
-    for (let k = -count; k <= count; k++) {
-      const targetStrike = roundedAtm + k * step;
-      const existing = rowByStrike.get(targetStrike);
-
-      if (existing) {
-        selectedRows.push(existing);
-      } else {
-        const sv = startMap.get(targetStrike);
-        const ev = endMap.get(targetStrike);
-        const endCall = ev?.call_oi ?? 0;
-        const endPut = ev?.put_oi ?? 0;
-        const startCall = sv?.call_oi ?? 0;
-        const startPut = sv?.put_oi ?? 0;
-        const callChange = sameBucket ? (ev?.call_oi_change ?? 0) : endCall - startCall;
-        const putChange = sameBucket ? (ev?.put_oi_change ?? 0) : endPut - startPut;
-
-        selectedRows.push({
-          strike: targetStrike,
-          call: (isChange ? callChange : endCall) / 1e5,
-          put: (isChange ? putChange : endPut) / 1e5,
-          callAbs: endCall / 1e5,
-          putAbs: endPut / 1e5,
-          callChg: callChange / 1e5,
-          putChg: putChange / 1e5,
-        });
-      }
-    }
-    return selectedRows.sort((a, b) => a.strike - b.strike);
+    const lo = roundedAtm - half * inst.strikeStep;
+    const hi = roundedAtm + half * inst.strikeStep;
+    rows = rows.filter((r) => r.strike >= lo && r.strike <= hi);
   }
   return rows;
 }
@@ -594,7 +566,7 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
     }
   }
 
-  const sameBucket = s === e;
+  const sameBucket = s === e || startIndex === 0;
   let callOiSum = 0;
   let putOiSum = 0;
   let startCallSum = 0;
@@ -628,10 +600,10 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
     putChgSum += putChg;
 
     if (callChg > 0) callBuildUpSum += callChg;
-    else callUnwindSum += Math.abs(callChg);
+    else callUnwindSum += callChg;
 
     if (putChg > 0) putBuildUpSum += putChg;
-    else putUnwindSum += Math.abs(putChg);
+    else putUnwindSum += putChg;
   });
 
   const totalOiNum = callOiSum + putOiSum;
@@ -660,8 +632,8 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
   const prevCall = sameBucket ? Math.max(0, callOiSum - callChgSum) : startCallSum;
   const prevPut = sameBucket ? Math.max(0, putOiSum - putChgSum) : startPutSum;
 
-  const totalBullsOi = putBuildUpSum + callUnwindSum;
-  const totalBearsOi = callBuildUpSum + putUnwindSum;
+  const totalBullsOi = putBuildUpSum + Math.abs(callUnwindSum);
+  const totalBearsOi = callBuildUpSum + Math.abs(putUnwindSum);
 
   const callBuildUpPct = prevCall > 0 ? Number(((callBuildUpSum / prevCall) * 100).toFixed(2)) : 0;
   const callUnwindPct = prevCall > 0 ? Number(((callUnwindSum / prevCall) * 100).toFixed(2)) : 0;

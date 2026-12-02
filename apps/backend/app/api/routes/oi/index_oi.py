@@ -14,7 +14,9 @@ Two endpoints that look similar and are not:
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+import gzip
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.api.params import OIHistoryQuery, oi_history_query, parse_iso_date
 from app.api.routes.auth import get_current_user
@@ -137,6 +139,15 @@ async def index_history(
         expiries=query.expiries,
         interval=query.interval,
     )
-    return await oi_history.load_history(
+    # Pre-serialized gzip body: skips response_model validation and
+    # jsonable_encoder, which took ~10s for a full day on Render's free CPU.
+    body = await oi_history.load_history_gzip(
         request.app, _orchestrator(request), request_spec
     )
+    if "gzip" in request.headers.get("accept-encoding", "").lower():
+        return Response(
+            body,
+            media_type="application/json",
+            headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+        )
+    return Response(gzip.decompress(body), media_type="application/json")

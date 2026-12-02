@@ -91,6 +91,11 @@ class OISnapshotResponse(OIChainTotals):
     as_of: datetime | None = Field(
         default=None, description="Timestamp of the underlying data (IST)."
     )
+    change_basis: str | None = Field(
+        default=None,
+        description="prev_close: *_change is vs previous day's close OI. "
+        "unavailable: baseline not loaded, changes are 0. None: unknown (stored).",
+    )
 
     # Convenience fields the dashboard renders directly.
     total_oi: str = Field(default="", description="Formatted Indian notation, e.g. '1.2 Cr'.")

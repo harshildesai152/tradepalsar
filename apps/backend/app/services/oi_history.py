@@ -14,8 +14,12 @@ to remove; missing expiries are queued for a background job instead.
 """
 from __future__ import annotations
 
+import asyncio
+import gzip
+import json
 import logging
-from dataclasses import dataclass
+import time as _mono
+from dataclasses import dataclass, replace
 from datetime import date as _date
 from datetime import datetime, time, timedelta
 
@@ -203,22 +207,30 @@ def fill_missing_buckets(result: dict, req: HistoryRequest, now_ist: datetime) -
 
 
 
-async def load_history(app, orch, req: HistoryRequest) -> dict:
-    """The full read: cache, storage, gap fill, backfill enqueue, cache write."""
+def _cache_key_now(req: HistoryRequest, now_ist: datetime) -> str:
+    is_today = req.trade_date is None or req.trade_date == now_ist.date()
+    current_bucket = (
+        floor_to_bucket(now_ist, req.interval).strftime("%H:%M") if is_today else ""
+    )
+    return build_cache_key(req, current_bucket=current_bucket)
+
+
+async def load_history(app, orch, req: HistoryRequest, *, refresh: bool = False) -> dict:
+    """The full read: cache, storage, gap fill, backfill enqueue, cache write.
+
+    refresh=True skips the Redis read (used right after a bucket is persisted,
+    when the cached entry for the current bucket may predate it).
+    """
     from app.core.config import get_settings
     from app.db.cache import get_oi_history, set_oi_history
     from app.db.repository import load_index_oi_history
 
     now_ist = datetime.now(IST)
-    is_today = req.trade_date is None or req.trade_date == now_ist.date()
-    current_bucket = (
-        floor_to_bucket(now_ist, req.interval).strftime("%H:%M") if is_today else ""
-    )
-    cache_key = build_cache_key(req, current_bucket=current_bucket)
+    cache_key = _cache_key_now(req, now_ist)
 
     result = None
     try:
-        cached = await get_oi_history(cache_key)
+        cached = None if refresh else await get_oi_history(cache_key)
         if cached and cached.get("summary"):
             result = cached
             result["cached"] = True
@@ -254,3 +266,93 @@ async def load_history(app, orch, req: HistoryRequest) -> dict:
             logger.exception("oi history: cache write failed")
 
     return result
+
+
+# --- Serialized-response cache -------------------------------------------------
+# A full-day strike history is ~25k rows / ~6 MB of JSON. Running it through
+# response_model validation + jsonable_encoder cost ~1s of CPU per request on a
+# laptop and ~10s on Render's free 0.1 CPU. So the body is serialized with plain
+# json.dumps ONCE per cache key (the key rotates every bucket) and kept gzipped
+# (~75 KB) in process memory; repeat reads are a dict lookup.
+_BODY_TTL_S = 290  # < one 3-min bucket + slack; today's key rotates anyway
+_BODY_MAX = 32     # gzipped bodies are small; this bounds memory to a few MB
+_bodies: dict[str, tuple[float, bytes]] = {}  # key -> (expires_at, gzip body)
+_locks: dict[str, asyncio.Lock] = {}
+# Requests seen lately (key without bucket -> (last_seen, request)). After the
+# collector writes a bucket these are rebuilt in the background, so the first
+# user read of a new bucket is a cache hit too, not a cold DB load.
+_recent: dict[str, tuple[float, HistoryRequest]] = {}
+_RECENT_S = 600
+_RECENT_MAX = 12
+_bg: set[asyncio.Task] = set()
+
+
+def _json_default(o):
+    from app.core.jsonresponse import _stamp_ist
+
+    if isinstance(o, datetime):
+        return _stamp_ist(o).isoformat()
+    if isinstance(o, _date):
+        return o.isoformat()
+    raise TypeError(f"not JSON serializable: {type(o).__name__}")
+
+
+async def load_history_gzip(app, orch, req: HistoryRequest, *, refresh: bool = False) -> bytes:
+    """`load_history`, serialized to gzipped JSON and cached per bucket."""
+    if not refresh:
+        _recent[build_cache_key(req, current_bucket="")] = (
+            _mono.monotonic(), replace(req, expiries=list(req.expiries))
+        )
+    key = _cache_key_now(req, datetime.now(IST))
+    hit = _bodies.get(key)
+    if hit and hit[0] > _mono.monotonic() and not refresh:
+        return hit[1]
+
+    # One computation per key: concurrent cold requests wait for the first.
+    lock = _locks.setdefault(key, asyncio.Lock())
+    async with lock:
+        hit = _bodies.get(key)
+        if hit and hit[0] > _mono.monotonic() and not refresh:
+            return hit[1]
+        result = await load_history(app, orch, req, refresh=refresh)
+        # Same shape the response_model produced.
+        result.setdefault("synthesized", False)
+        result.setdefault("missing_expiries", [])
+        result.pop("bucket_cache", None)
+        body = gzip.compress(
+            json.dumps(result, separators=(",", ":"), default=_json_default).encode(),
+            compresslevel=5,
+        )
+        if result.get("summary"):  # never pin an empty answer
+            now = _mono.monotonic()
+            for k in [k for k, (exp, _) in _bodies.items() if exp <= now]:
+                _bodies.pop(k, None)
+            while len(_bodies) >= _BODY_MAX:
+                _bodies.pop(next(iter(_bodies)))
+            _bodies[key] = (now + _BODY_TTL_S, body)
+    if not lock.locked():
+        _locks.pop(key, None)
+    return body
+
+
+async def _rewarm(app, orch, indices: set[str]) -> None:
+    now = _mono.monotonic()
+    for k in [k for k, (seen, _) in _recent.items() if now - seen > _RECENT_S]:
+        _recent.pop(k, None)
+    today = datetime.now(IST).date()
+    # Newest first; the cap bounds background CPU on a 0.1-CPU instance.
+    reqs = sorted(_recent.values(), key=lambda v: v[0], reverse=True)[:_RECENT_MAX]
+    for _, req in reqs:
+        if req.index not in indices or (req.trade_date and req.trade_date != today):
+            continue
+        try:
+            await load_history_gzip(app, orch, replace(req, expiries=list(req.expiries)), refresh=True)
+        except Exception:
+            logger.exception("oi history: rewarm failed for %s", req.index)
+
+
+def schedule_rewarm(app, orch, indices) -> None:
+    """Fire-and-forget rebuild of recently requested histories for `indices`."""
+    t = asyncio.create_task(_rewarm(app, orch, set(indices)))
+    _bg.add(t)
+    t.add_done_callback(_bg.discard)

@@ -13,6 +13,8 @@ import logging
 from collections import defaultdict
 from datetime import datetime
 
+from app.core.timeframes import IST
+
 logger = logging.getLogger(__name__)
 
 # How many distinct expiry MONTHS to return per index. Two covers the near and
@@ -73,7 +75,7 @@ async def _from_scrip_master(source) -> dict[str, list[str]]:
     from app.core.app_settings import is_update_all_expiries_enabled
 
     scrips = await source._get_scrip_master()
-    today = datetime.now().date()
+    today = datetime.now(IST).date()
     out: dict[str, list[str]] = {}
     update_all = is_update_all_expiries_enabled()
 
@@ -143,7 +145,7 @@ async def resolve_target_expiries(source, index: str, all_expiries: list[str] | 
         else:
             all_expiries = []
 
-    today = datetime.now().date()
+    today = datetime.now(IST).date()
 
     # Filter future valid expiries >= today
     future_expiries = [

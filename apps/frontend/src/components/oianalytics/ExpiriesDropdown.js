@@ -170,7 +170,8 @@ export function ExpiriesDropdown({ selectedExpiries, setSelectedExpiries, classN
   const getButtonText = () => {
     const selectedList = expiries.filter(e => selectedExpiries.includes(e.id));
     if (selectedList.length === 0) return "Select Expiries";
-    if (selectedList.length === expiries.length) return "All Expiries";
+    // Name the expiry when only one is in use; "All" only for a real multi-expiry sum.
+    if (selectedList.length > 1 && selectedList.length === expiries.length) return "All Expiries (sum)";
     return `${selectedList[0].buttonLabel}${selectedList.length > 1 ? ` (+${selectedList.length - 1})` : ""}`;
   };
 
