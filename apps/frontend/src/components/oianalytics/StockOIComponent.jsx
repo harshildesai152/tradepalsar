@@ -64,10 +64,11 @@ function istMinutes(now = new Date()) { // the session runs on IST, whatever the
   const p = IST.formatToParts(now);
   return Number(p.find((x) => x.type === "hour").value) * 60 + Number(p.find((x) => x.type === "minute").value);
 }
-function resolveRange(sel, now = new Date()) {
+// live = viewing today. On a past date "Last N mins" counts back from the close.
+function resolveRange(sel, now = new Date(), live = true) {
   if (sel.preset === "full") return { from: OPEN_MIN, to: CLOSE_MIN };
   if (sel.preset) {
-    const to = Math.min(CLOSE_MIN, Math.max(istMinutes(now), OPEN_MIN + sel.preset));
+    const to = live ? Math.min(CLOSE_MIN, Math.max(istMinutes(now), OPEN_MIN + sel.preset)) : CLOSE_MIN;
     return { from: Math.max(OPEN_MIN, to - sel.preset), to };
   }
   return { from: sel.from, to: sel.to };
@@ -78,6 +79,14 @@ function getInitialMarketRange(now = new Date()) {
   const nm = istMinutes(now);
   if (nm < OPEN_MIN || nm > CLOSE_MIN) return FULL;
   return { from: OPEN_MIN, to: Math.min(CLOSE_MIN, nm) };
+}
+// Trading date as YYYY-MM-DD in IST.
+const istISO = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(d);
+// Default date: today, stepping back over Saturday / Sunday (exchange holidays are not known here).
+function latestTradingDate() {
+  const d = new Date(`${istISO()}T12:00:00Z`);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
 }
 const hashStr = (s) => [...s].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261);
 
@@ -108,12 +117,14 @@ const side = (s) => {
   return [t, b, u].every(Number.isFinite) ? { totalOI: t, buildUp: Math.abs(b), unwinding: -Math.abs(u), prevTotalOI: pv > 0 ? pv : null } : null;
 };
 
-async function fetchStockOI(symbol, signal, { from, to }, expiries) {
+async function fetchStockOI(symbol, signal, { from, to }, expiries, date) {
   try {
-    const res = await apiClient.get(`${STOCK_OI_API_URL}?symbol=${encodeURIComponent(symbol)}&from=${hhmm(from)}&to=${hhmm(to)}${expQ(expiries)}`, { signal });
+    const res = await apiClient.get(`${STOCK_OI_API_URL}?symbol=${encodeURIComponent(symbol)}&from=${hhmm(from)}&to=${hhmm(to)}${expQ(expiries)}${date ? `&date=${date}` : ""}`, { signal });
     const raw = res.data;
     const call = side(raw?.call), put = side(raw?.put);
-    return call && put ? { selectedStock: symbol, call, put, updatedAt: raw?.updatedAt ?? new Date().toISOString() } : null;
+    // The API answers "no stored data" with all zeros (200, not 404): that is unavailable, not real zero OI.
+    if (call && put && !call.totalOI && !put.totalOI && !call.prevTotalOI && !put.prevTotalOI) return null;
+    return call && put ? { selectedStock: symbol, call, put, tradeDate: raw?.tradeDate ?? null, updatedAt: raw?.updatedAt ?? new Date().toISOString() } : null;
   } catch (e) {
     if (e.response?.status === 404) return null;
     throw e;
@@ -198,9 +209,9 @@ function mockLastMin() { // latest observation: now while the market is open, ot
   return nm >= OPEN_MIN && nm < CLOSE_MIN ? nm : CLOSE_MIN;
 }
 
-async function fetchStockSeries(symbol, signal, since, expiries) {
+async function fetchStockSeries(symbol, signal, since, expiries, date) {
   try {
-    const q = `symbol=${encodeURIComponent(symbol)}${since != null ? `&since=${hhmm(since)}` : ""}${expQ(expiries)}`;
+    const q = `symbol=${encodeURIComponent(symbol)}${since != null ? `&since=${hhmm(since)}` : ""}${expQ(expiries)}${date ? `&date=${date}` : ""}`;
     const res = await apiClient.get(`${STOCK_SERIES_API_URL}?${q}`, { signal });
     const raw = res.data;
     const points = (raw?.points ?? [])
@@ -223,7 +234,7 @@ async function fetchStockSeries(symbol, signal, since, expiries) {
 
 /* One request per minute for the selected stock only: the first call loads the session so far, then only newer
    observations are fetched and appended. Polling stops once the session is complete. */
-function useStockSeries(symbol, expiries) {
+function useStockSeries(symbol, expiries, date, live) {
   const expKey = expiries === undefined ? "x" : expiries === null ? "all" : expiries.join(",");
   const [st, setSt] = useState({ status: "idle", series: null });
   useEffect(() => {
@@ -235,7 +246,7 @@ function useStockSeries(symbol, expiries) {
     const run = async () => {
       try {
         const last = series && series.points.length ? series.points[series.points.length - 1].m : null;
-        const r = await fetchStockSeries(symbol, ac.signal, last, expiries);
+        const r = await fetchStockSeries(symbol, ac.signal, last, expiries, date);
         if (!alive) return;
         if (!r || (!series && !r.points.length)) { setSt({ status: "na", series: null }); return; }
         const byMin = new Map((series?.points ?? []).map((p) => [p.m, p]));
@@ -248,11 +259,11 @@ function useStockSeries(symbol, expiries) {
       }
     };
     run();
-    timer = setInterval(() => { if (!document.hidden) run(); }, POLL_MS);
+    if (live) timer = setInterval(() => { if (!document.hidden) run(); }, POLL_MS); // a past day never changes
     const vis = () => { if (!document.hidden && timer) run(); };
     document.addEventListener("visibilitychange", vis);
     return () => { alive = false; ac.abort(); stop(); document.removeEventListener("visibilitychange", vis); };
-  }, [symbol, expKey]);
+  }, [symbol, expKey, date, live]);
   return st;
 }
 
@@ -350,7 +361,7 @@ export function fmt(v, { sign = false } = {}) {
   const a = Math.abs(v);
   const body = a >= 1e7 || Number((a / 1e5).toFixed(1)) >= 100 ? `${(a / 1e7).toFixed(2)} Cr`
     : a >= 1e5 || Number((a / 1e3).toFixed(1)) >= 100 ? `${trim(a / 1e5, 1)} L`
-    : a >= 1e3 ? `${trim(a / 1e3, 1)} K` : trim(a, 0);
+    : a >= 1e3 || Math.round(a) >= 1000 ? `${trim(a / 1e3, 1)} K` : trim(a, 0);
   return `${v < 0 ? "-" : sign && v > 0 ? "+" : ""}${body}`;
 }
 const clock = (d) => d.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -677,6 +688,23 @@ const CSS = `
 @media (prefers-reduced-motion:reduce){
   .s3-live i{animation:none}
 }
+.s3-date{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:600;color:${C.mute}}
+.s3-date input{font:inherit;font-size:14px;color:${C.ink};padding:8px 10px;border:1px solid ${C.line};border-radius:10px;background:#fff}
+.s3-date input:focus-visible{outline:2px solid ${BLUE};outline-offset:1px}
+.s4-tools button:disabled{cursor:not-allowed}
+.s5-rbs{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-top:12px}
+.s5-rb{border:1px solid ${C.line};border-radius:12px;padding:10px 14px}
+.s5-rbh{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:600}
+.s5-rbh span{display:inline-flex;align-items:center;gap:8px}
+.s5-rbh i{width:10px;height:10px;border-radius:50%}
+.s5-rbh b{font-size:16px}
+.s5-rbt{position:relative;height:8px;margin:12px 0 6px;border-radius:4px;background:#EEF1F6}
+.s5-rbf{position:absolute;left:0;top:0;bottom:0;border-radius:4px;opacity:.35}
+.s5-rb0{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:${C.ink};opacity:.5}
+.s5-rbm{position:absolute;top:-4px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:#fff;border:3px solid}
+.s5-rbl{position:relative;display:flex;justify-content:space-between;font-size:11.5px;color:${C.mute};padding-top:16px}
+.s5-rbl b{color:${C.ink}}
+.s5-rbl em{position:absolute;top:0;left:var(--lp);transform:translateX(-50%);font-style:normal;font-weight:600;color:${C.ink}}
 `;
 
 const COLORS = { ...C, greenSoft: "#E7F6EE", redSoft: "#FDECEA" };
@@ -739,7 +767,7 @@ function Waterfall({ side, d, stock }) {
   const hi = Math.max(0, d.buildup, d.net), lo = Math.min(0, d.unwinding, d.net), span = hi - lo || 1;
   const k = (plotH - topPad - botPad) / span;
   const y = (v) => plotTop + topPad + (hi - v) * k, y0 = y(0);
-  const step = niceStep(span / 3), ticks = [];
+  const step = niceStep(span / 4), ticks = [];
   for (let i = Math.ceil(lo / step - 1e-9); i * step <= hi + 1e-9; i++) if (i) ticks.push(i * step);
   const plotW = W - ML - MR, colW = plotW / 3, bw = Math.min(100, colW * 0.52);
   const pct = (v) => pcOf(v, d.prev);
@@ -748,7 +776,7 @@ function Waterfall({ side, d, stock }) {
     { key: "unwinding", cap: "Unwinding", name: `${kind} OI unwinding`, v: d.unwinding, cx: ML + colW * 1.5 },
     { key: "net", cap: "Net", name: `Net ${kind} OI`, v: d.net, cx: ML + colW * 2.5 },
   ];
-  const hOf = (b) => Math.max(Math.abs(y(b.v) - y0), 6);
+  const hOf = (b) => Math.max(Math.abs(y(b.v) - y0), b.key === "unwinding" ? 12 : 7); // tiny values stay visible
   const show = (e, b) => {
     const box = wrapRef.current.getBoundingClientRect();
     setTip({ b, x: e.clientX - box.left, y: e.clientY - box.top, w: box.width });
@@ -912,13 +940,13 @@ function Distribution({ stock, put, call, putPrev, callPrev }) {
 }
 
 /* ---------- TIMELINE: every OI value follows the selected range --------- */
-function Timeline({ sel, onChange }) {
-  const r = resolveRange(sel);
+function Timeline({ sel, onChange, live }) {
+  const r = resolveRange(sel, new Date(), live);
   const [hv, setHv] = useState(null); // minute under the cursor
   const pos = (t) => `${((t - OPEN_MIN) / (CLOSE_MIN - OPEN_MIN)) * 100}%`;
   const dm = r.to - r.from, durTxt = dm >= 60 ? `${Math.floor(dm / 60)}h${dm % 60 ? ` ${dm % 60}m` : ""}` : `${dm}m`;
   const isFull = sel.preset === "full" || (!sel.preset && r.from === OPEN_MIN && r.to === CLOSE_MIN);
-  // click / tap anywhere on the track: the END time jumps straight to that minute (a click left of the start moves the start instead)
+  // click / tap anywhere on the track: the END time jumps to that minute; a click at or before the start resets the start to 09:15
   const at = (e) => {
     const box = e.currentTarget.getBoundingClientRect();
     return Math.round(OPEN_MIN + Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)) * (CLOSE_MIN - OPEN_MIN));
@@ -927,8 +955,12 @@ function Timeline({ sel, onChange }) {
     if (e.target.tagName === "INPUT") return; // dragging a handle is handled by the slider itself
     const m = at(e);
     if (m > r.from) onChange({ from: r.from, to: m });
-    else onChange({ from: Math.min(m, r.to - 1), to: r.to });
+    else onChange({ from: OPEN_MIN, to: Math.max(m, OPEN_MIN + 1) });
   };
+  // Quick ranges end at the current END point. While the end follows the live clock they keep sliding with it.
+  const followsLive = live && r.to >= Math.min(CLOSE_MIN, istMinutes()) - 1;
+  const quick = (n) => onChange(followsLive ? { preset: n } : { from: Math.max(OPEN_MIN, r.to - n), to: r.to });
+  const isOn = (n) => sel.preset === n || (!sel.preset && r.to - r.from === n);
   return (
     <section className="s3-tl" aria-label="Time range">
       <div className="s3-tl-row num">
@@ -951,13 +983,145 @@ function Timeline({ sel, onChange }) {
       </div>
       <div className="s3-prerow">
         <div className="s3-pre" role="group" aria-label="Quick ranges">
-          {PRESETS.map(([m, label]) => <button key={m} aria-pressed={sel.preset === m} onClick={() => onChange({ preset: m })}>{label}</button>)}
+          {PRESETS.map(([m, label]) => <button key={m} aria-pressed={isOn(m)} onClick={() => quick(m)}>{label}</button>)}
           <button aria-pressed={isFull} onClick={() => onChange(FULL)}>Full Day</button>
         </div>
         <span className="s3-pre-sum num">Window <b>{durTxt}</b></span>
       </div>
     </section>
   );
+}
+
+
+/* ---------- STEP 3: INTRADAY OI MOVEMENT ---------------------------------- */
+/* PUT and CALL OI change through the selected range, from the same minute series as the overview (no extra request).
+   Change at minute m = OI(m) - base. base = previous-day close OI when the range starts at 09:15 (so the last point
+   equals the Net on the cards), otherwise the last observation at or before the range start (first point = 0).
+   Change % = change / previous-day close OI x 100. */
+function RangeBlock({ name, color, vals, times, fmtV }) {
+  const n = vals.length;
+  let mx = n > 1 ? 1 : 0, mn = mx; // index 0 is the baseline, so it never wins peak / low
+  for (let i = mx; i < n; i++) { if (vals[i] > vals[mx]) mx = i; if (vals[i] < vals[mn]) mn = i; }
+  const hi = vals[mx], lo = vals[mn], last = vals[n - 1];
+  const pos = (v) => (hi === lo ? 50 : ((v - lo) / (hi - lo)) * 100);
+  const lp = Math.min(94, Math.max(6, pos(last)));
+  return (
+    <div className="s5-rb">
+      <div className="s5-rbh"><span><i style={{ background: color }} />{name}</span><b className="num" style={{ color }}>{fmtV(last)}</b></div>
+      <div className="s5-rbt">
+        <div className="s5-rbf" style={{ width: `${pos(last)}%`, background: color }} />
+        {lo < 0 && hi > 0 && <div className="s5-rb0" style={{ left: `${pos(0)}%` }} title="0" />}
+        <div className="s5-rbm" style={{ left: `${pos(last)}%`, borderColor: color }} />
+      </div>
+      <div className="s5-rbl num" style={{ "--lp": `${lp}%` }}>
+        <span>Low <b>{fmtV(lo)}</b> {hhmm(times[mn])}</span>
+        <em>at {hhmm(times[n - 1])}</em>
+        <span>Peak <b>{fmtV(hi)}</b> {hhmm(times[mx])}</span>
+      </div>
+    </div>
+  );
+}
+
+function IntradayChange({ st, range, prev }) {
+  const [ref, mw] = useWidth();
+  const hasPrev = prev.put > 0 || prev.call > 0;
+  const [modeSel, setMode] = useState("pct");
+  const mode = hasPrev ? modeSel : "oi"; // % needs the previous-day OI
+  const [hov, setHov] = useState(null);
+  const pts = st.series ? st.series.points : [];
+  const inR = pts.filter((p) => p.m >= range.from && p.m <= range.to);
+  let body;
+  if (!inR.length) {
+    body = <div className="s3-note">{st.status === "na" ? "OI data unavailable for this stock." : st.status === "retry" ? "Unable to fetch OI data. Retrying..." : st.status === "ok" ? "No OI observations in this time range." : "Fetching OI data..."}</div>;
+  } else {
+    const before = pts.filter((p) => p.m < inR[0].m).pop();
+    const baseOf = (k) => (range.from === OPEN_MIN && prev[k] > 0 ? prev[k] : before ? before[k] : inR[0][k]);
+    const bP = baseOf("put"), bC = baseOf("call");
+    const conv = (v, k) => (mode === "pct" ? (prev[k] > 0 ? (v / prev[k]) * 100 : 0) : v);
+    const rows = inR.map((p) => ({ m: p.m, put: p.put - bP, call: p.call - bC }));
+    const vP = rows.map((r) => conv(r.put, "put")), vC = rows.map((r) => conv(r.call, "call"));
+    const fmtV = (v) => (mode === "pct" ? fmtPct(v) : fmtOI(v, { sign: true }));
+    const fmtAx = (v) => (mode === "pct" ? `${Number(v.toFixed(2))}%` : fmtOI(v));
+
+    const W = mw || 900, ML = 68, MR = W < 560 ? 74 : 94, MT = 16, MB = 32, H = 340;
+    const plotW = W - ML - MR, plotH = H - MT - MB;
+    let hi = Math.max(0, ...vP, ...vC), lo = Math.min(0, ...vP, ...vC);
+    const span0 = hi - lo || 1;
+    hi += span0 * 0.08; lo -= span0 * 0.08;
+    const yy = (v) => MT + ((hi - v) / (hi - lo)) * plotH;
+    const t1 = Math.max(range.to, range.from + 1);
+    const xx = (m) => ML + ((m - range.from) / (t1 - range.from)) * plotW;
+    const line = (a) => a.map((v, i) => `${i ? "L" : "M"}${xx(rows[i].m).toFixed(1)},${yy(v).toFixed(1)}`).join("");
+    const area = (a) => `${line(a)}L${xx(rows[a.length - 1].m).toFixed(1)},${yy(0).toFixed(1)}L${xx(rows[0].m).toFixed(1)},${yy(0).toFixed(1)}Z`;
+    const ystep = niceStep((hi - lo) / 4), yT = [];
+    for (let v = Math.ceil(lo / ystep) * ystep; v <= hi + 1e-9; v += ystep) yT.push(Math.abs(v) < 1e-9 ? 0 : v);
+    const dm = t1 - range.from, xstep = dm >= 180 ? 60 : dm >= 90 ? 30 : 15, xT = [];
+    for (let m = range.from; m <= t1; m += xstep) xT.push(m);
+    const n = rows.length, last = n - 1;
+    // end chips: never closer than 24 px
+    const chips = [{ k: "put", v: vP[last], y: yy(vP[last]), c: COLORS.green }, { k: "call", v: vC[last], y: yy(vC[last]), c: COLORS.red }].sort((a, b) => a.y - b.y);
+    if (chips[1].y - chips[0].y < 24) { const mid = (chips[0].y + chips[1].y) / 2; chips[0].y = mid - 12; chips[1].y = mid + 12; }
+    const onMove = (e) => {
+      const box = e.currentTarget.getBoundingClientRect();
+      const m = range.from + ((e.clientX - box.left) / box.width) * (t1 - range.from);
+      let i = 0;
+      for (let k = 1; k < n; k++) if (Math.abs(rows[k].m - m) < Math.abs(rows[i].m - m)) i = k;
+      const sb = e.currentTarget.ownerSVGElement.getBoundingClientRect();
+      setHov({ i, x: e.clientX - sb.left, y: e.clientY - sb.top, w: sb.width });
+    };
+    const h = hov && hov.i < n ? hov : null, hr = h && rows[h.i];
+    const pctOf = (v, k) => fmtPct(pcOf(v, prev[k]));
+    const times = rows.map((r) => r.m);
+    body = (
+      <>
+        <div className="s4-tools" role="group" aria-label="Value shown">
+          <button aria-pressed={mode === "pct"} disabled={!hasPrev} onClick={() => setMode("pct")} style={{ "--c": BLUE }} title={hasPrev ? undefined : "Previous-day OI not available"}>Change %</button>
+          <button aria-pressed={mode === "oi"} onClick={() => setMode("oi")} style={{ "--c": BLUE }}>OI value</button>
+        </div>
+        <div className="s3-gw" onMouseLeave={() => setHov(null)}>
+          <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`PUT OI change ${fmtV(vP[last])} and CALL OI change ${fmtV(vC[last])} from ${hhmm(range.from)} to ${hhmm(rows[last].m)}`}>
+            {yT.map((v) => (
+              <g key={v}>
+                <line x1={ML} x2={ML + plotW} y1={yy(v)} y2={yy(v)} stroke={v === 0 ? COLORS.ink : "#EDF0F5"} strokeWidth={v === 0 ? 1.5 : 1} />
+                <text x={ML - 10} y={yy(v) + 4} textAnchor="end" fontSize="11.5" fill={COLORS.mute}>{fmtAx(v)}</text>
+              </g>
+            ))}
+            {xT.map((m) => <text key={m} x={xx(m)} y={H - 10} textAnchor={m === range.from ? "start" : "middle"} fontSize="11.5" fill={COLORS.mute}>{hhmm(m)}</text>)}
+            <path d={area(vC)} fill={COLORS.red} fillOpacity="0.08" />
+            <path d={area(vP)} fill={COLORS.green} fillOpacity="0.08" />
+            <path d={line(vC)} fill="none" stroke={COLORS.red} strokeWidth="2.2" strokeLinejoin="round" />
+            <path d={line(vP)} fill="none" stroke={COLORS.green} strokeWidth="2.2" strokeLinejoin="round" />
+            {chips.map((q) => (
+              <g key={q.k} pointerEvents="none">
+                <rect x={ML + plotW + 6} y={q.y - 9} width={MR - 10} height="18" rx="9" fill={q.c} />
+                <text x={ML + plotW + 6 + (MR - 10) / 2} y={q.y + 4} textAnchor="middle" fontSize="10.5" fontWeight="700" fill="#fff">{fmtV(q.v)}</text>
+              </g>
+            ))}
+            {hr && (
+              <g pointerEvents="none">
+                <line x1={xx(hr.m)} x2={xx(hr.m)} y1={MT} y2={MT + plotH} stroke={COLORS.ink} strokeOpacity="0.4" strokeDasharray="3 3" />
+                <circle cx={xx(hr.m)} cy={yy(vP[h.i])} r="4.5" fill="#fff" stroke={COLORS.green} strokeWidth="2.2" />
+                <circle cx={xx(hr.m)} cy={yy(vC[h.i])} r="4.5" fill="#fff" stroke={COLORS.red} strokeWidth="2.2" />
+              </g>
+            )}
+            <rect x={ML} y={MT} width={plotW} height={plotH} fill="transparent" onMouseMove={onMove} onMouseEnter={onMove} />
+          </svg>
+          {hr && (
+            <div className="s3-tip num" style={{ left: h.x, top: Math.max(8, Math.min(h.y, H - 120)), transform: `translate(${h.x > h.w * 0.6 ? "calc(-100% - 14px)" : "14px"}, 0)` }}>
+              <b style={{ color: COLORS.ink }}>{hhmm(hr.m)}</b>
+              <div style={{ color: COLORS.green }}>PUT {fmtOI(hr.put, { sign: true })} ({pctOf(hr.put, "put")})</div>
+              <div style={{ color: COLORS.red }}>CALL {fmtOI(hr.call, { sign: true })} ({pctOf(hr.call, "call")})</div>
+            </div>
+          )}
+        </div>
+        <div className="s5-rbs">
+          <RangeBlock name="PUT OI change" color={COLORS.green} vals={vP} times={times} fmtV={fmtV} />
+          <RangeBlock name="CALL OI change" color={COLORS.red} vals={vC} times={times} fmtV={fmtV} />
+        </div>
+      </>
+    );
+  }
+  return <div ref={ref}>{body}</div>;
 }
 
 /* ---------- STEP 4 UI: STOCK OI OVERVIEW --------------------------------- */
@@ -1213,6 +1377,8 @@ export default function StockOI() {
   const [sel, setSel] = useState(getInitialMarketRange);        // what the timeline shows
   const [applied, setApplied] = useState(getInitialMarketRange); // what the data uses (debounced while dragging)
   const [busy, setBusy] = useState(false);
+  const [date, setDate] = useState(latestTradingDate);
+  const live = date === istISO(); // only today's data changes and is polled
   const symRef = useRef(null);
   const [exp, setExp] = useState({
     symbol: "RELIANCE",
@@ -1223,29 +1389,28 @@ export default function StockOI() {
     chosen: ["2026-10-31", "2026-11-28"],
   }); // { symbol, list, chosen } for the analysed stock
 
-  // Live market time frame updates every minute during market hours; full day when closed
+  // While the market is open, a range whose end follows the clock moves forward every minute. A range the user
+  // set in the past (or a quick range, which resolves against the clock itself) is left alone.
   useEffect(() => {
-    const checkAndUpdate = () => {
-      const now = new Date();
-      const day = now.getDay();
-      const nm = istMinutes(now);
-      const isOpen = day !== 0 && day !== 6 && nm >= OPEN_MIN && nm <= CLOSE_MIN;
-      if (isOpen) {
-        const nextRange = { from: OPEN_MIN, to: Math.min(CLOSE_MIN, nm) };
-        setSel(nextRange);
-        setApplied(nextRange);
-      } else {
-        setSel(FULL);
-        setApplied(FULL);
-      }
+    if (!live) return undefined;
+    const tick = () => {
+      const nm = istMinutes();
+      if (nm < OPEN_MIN || nm > CLOSE_MIN) return;
+      setSel((s) => (s.preset || s.to < Math.min(CLOSE_MIN, nm) - 2 ? s : { from: s.from, to: Math.min(CLOSE_MIN, nm) }));
     };
-    const interval = setInterval(checkAndUpdate, 60000);
-    return () => clearInterval(interval);
-  }, []);
+    const id = setInterval(tick, 60000);
+    return () => clearInterval(id);
+  }, [live]);
+  const pickDate = (v) => {
+    if (!v || v > istISO()) return;
+    setDate(v);
+    const r = v === istISO() ? getInitialMarketRange() : FULL;
+    setSel(r); setApplied(r);
+  };
   const expReady = req && exp && exp.symbol === req.symbol ? exp : null;
   const expChosen = expReady ? (expReady.chosen.length ? expReady.chosen : null) : undefined; // undefined = not loaded yet, null = no filter
   const expKey = expChosen === undefined ? "x" : expChosen === null ? "all" : expChosen.join(",");
-  const series = useStockSeries(req ? req.symbol : null, expChosen);
+  const series = useStockSeries(req ? req.symbol : null, expChosen, date, live);
   useEffect(() => {
     if (!req) return undefined;
     const ac = new AbortController();
@@ -1291,7 +1456,7 @@ export default function StockOI() {
     const run = async () => {
       setBusy(true);
       try {
-        const r = await fetchStockOI(req.symbol, ac.signal, resolveRange(applied), expChosen);
+        const r = await fetchStockOI(req.symbol, ac.signal, resolveRange(applied, new Date(), live), expChosen, date);
         if (!alive) return;
         setData(r);
         setStatus(r ? "ok" : "na");
@@ -1302,11 +1467,11 @@ export default function StockOI() {
       }
     };
     run();
-    const id = setInterval(() => { if (!document.hidden) run(); }, POLL_MS);
-    const vis = () => { if (!document.hidden) run(); };
+    const id = live ? setInterval(() => { if (!document.hidden) run(); }, POLL_MS) : null;
+    const vis = () => { if (!document.hidden && live) run(); };
     document.addEventListener("visibilitychange", vis);
     return () => { alive = false; ac.abort(); clearInterval(id); document.removeEventListener("visibilitychange", vis); };
-  }, [req, applied, expKey]);
+  }, [req, applied, expKey, date, live]);
 
   const onKey = (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setHi((i) => Math.min(i + 1, matches.length - 1)); }
@@ -1355,6 +1520,9 @@ export default function StockOI() {
           )}
         </div>
         <button className="s3-btn" onClick={analyse} disabled={!valid}>ANALYSE</button>
+        <label className="s3-date">DATE
+          <input type="date" value={date} max={istISO()} onChange={(e) => pickDate(e.target.value)} />
+        </label>
         {expReady && expReady.list.length > 0 && (
           <fieldset className="s3-exp">
             <legend>Expiries Included</legend>
@@ -1373,10 +1541,12 @@ export default function StockOI() {
         <div className="s3-note">Select a stock and click ANALYSE.</div>
       ) : (
         <>
-          <Timeline sel={sel} onChange={setSel} />
+          <Timeline sel={sel} onChange={setSel} live={live} />
           <div className="s3-head">
             <h1 className="s3-title s3-titlelogo"><StockLogo symbol={req.symbol} size={34} />{req.symbol}{dayChg != null && <i className="s3-chg num" style={{ color: dayChg > 0 ? COLORS.green : dayChg < 0 ? COLORS.red : COLORS.mute }}>({dayChg > 0 ? "+" : ""}{dayChg.toFixed(2)}%)</i>}</h1>
             {status === "retry" ? <span className="s3-live err" role="status">Unable to fetch OI data. Retrying...</span>
+              : status === "ok" && data && data.tradeDate && data.tradeDate !== date ? <span className="s3-live err num" role="status">No data for {date}. Showing {data.tradeDate}</span>
+              : status === "ok" && data && !live ? <span className="s3-live num" role="status">Data for {date}</span>
               : status === "ok" && data ? <span className="s3-live num" role="status"><i />Live<span style={{ opacity: 0.5 }}>|</span>Updated {clock(new Date(data.updatedAt))}</span>
               : null}
           </div>
@@ -1396,6 +1566,12 @@ export default function StockOI() {
               </section>
             </div>
           ) : null}
+          {data && det && (
+            <section className="s3-sec" style={{ marginTop: 20 }}>
+              <h2 className="s3-sh">Intraday OI Movement</h2>
+              <IntradayChange st={series} range={resolveRange(applied, new Date(), live)} prev={{ put: det.put.prev, call: det.call.prev }} />
+            </section>
+          )}
           <section className="s3-sec" style={{ marginTop: 20 }}>
             <h2 className="s3-sh">Stock OI Overview</h2>
             <Overview key={req.symbol} st={series} />

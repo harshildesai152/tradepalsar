@@ -1521,17 +1521,21 @@ async def save_stock_option_oi_baseline(data: dict[str, dict]) -> int:
     return len(data)
 
 
-async def load_stock_option_oi_baseline(symbol: str) -> dict | None:
-    """Latest Call/Put OI baseline for one stock, strictly before today."""
+async def load_stock_option_oi_baseline(symbol: str, before: date | None = None) -> dict | None:
+    """Latest Call/Put OI baseline for one stock, strictly before `before`.
+
+    `before` defaults to today. Pass a past trade date to get THAT day's
+    previous close (baseline rows are stamped with the day they closed).
+    """
     sm = get_sessionmaker()
-    today = _today_ist()
+    cutoff = before or _today_ist()
     async with sm() as session:
         row = (
             await session.execute(
                 select(models.StockOptionOIBaseline)
                 .where(
                     models.StockOptionOIBaseline.symbol == symbol,
-                    models.StockOptionOIBaseline.trade_date < today,
+                    models.StockOptionOIBaseline.trade_date < cutoff,
                 )
                 .order_by(models.StockOptionOIBaseline.trade_date.desc())
                 .limit(1)
