@@ -131,8 +131,11 @@ def derive_chain_totals(strikes: list[StrikeRow]) -> dict:
 
     # "Previous" OI is reconstructed from the broker's own change field rather
     # than a prior bucket, so it is correct even for the day's first snapshot.
-    prev_total_call_oi = max(0.0, total_call_oi - total_call_oi_change)
-    prev_total_put_oi = max(0.0, total_put_oi - total_put_oi_change)
+    # No strike carries a change -> the prev-close baseline was never loaded:
+    # report prev as 0 (unknown), not a copy of today's total.
+    known = any(s.call_oi_change or s.put_oi_change for s in strikes)
+    prev_total_call_oi = max(0.0, total_call_oi - total_call_oi_change) if known else 0.0
+    prev_total_put_oi = max(0.0, total_put_oi - total_put_oi_change) if known else 0.0
 
     def _pct(part: float, base: float) -> float:
         return round((part / base) * 100, 2) if base > 0 else 0.0

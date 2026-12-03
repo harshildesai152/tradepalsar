@@ -134,3 +134,12 @@ def test_partial_exchange_prev_without_baseline_is_unavailable():
     orch.update_oi_analytics("NIFTY 50", chain)
     a = orch.state.oi_analytics["NIFTY 50"]
     assert a["change_basis"] == "unavailable" and a["total_call_oi_change"] == 0.0
+
+
+def test_unknown_baseline_reports_prev_total_zero_not_current():
+    orch = Orchestrator()
+    orch.update_oi_analytics("NIFTY 50", _chain(150.0, 80.0))
+    a = orch.state.oi_analytics["NIFTY 50"]
+    assert a["change_basis"] == "unavailable"
+    assert a["total_call_oi"] == 150.0
+    assert a["prev_total_call_oi"] == 0.0 and a["prev_total_put_oi"] == 0.0
