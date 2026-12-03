@@ -4,24 +4,38 @@ Endpoints:
   GET /api/expiries?symbol=
   GET /api/stock-oi?symbol=&from=&to=&expiries=
   GET /api/stock-series?symbol=&since=&expiries=
+  GET /api/stock-oi/strikes?symbol=&at=HH:MM   (debug: per-strike dump)
+
+Unit everywhere: OI in SHARES (Angel opnInterest = quantity, as on Sensibull),
+summed over the full nearest-expiry chain. ₹ premium value is a separate
+`valueINR` field. Math: app/engine/stock_oi_calc.py.
 """
 from __future__ import annotations
 
 from datetime import date as _date, datetime, time as _time, timezone, timedelta
-from typing import Optional, List, Dict, Any
+from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import select
 from app.db.session import get_sessionmaker
+from app.core.config import get_settings
 from app.db.repository import (
     load_stock_option_oi_day,
     load_stock_option_oi_baseline,
     latest_stock_option_oi_date,
-    load_oi_5m_day,
 )
+from app.engine.stock_oi_calc import (
+    SESSION_CLOSE,
+    SESSION_OPEN,
+    range_summary,
+    resolve_baseline,
+    side_total,
+)
+from app.services.stock_oi_ingest import parse_strikes
 
 router = APIRouter(tags=["Stock OI Analytics"])
 
 IST = timezone(timedelta(hours=5, minutes=30))
+BUCKET_MIN = get_settings().stock_oi_bucket_minutes
 
 
 def _parse_expiries(expiries: Optional[str]) -> list[_date]:
@@ -39,79 +53,48 @@ def _parse_expiries(expiries: Optional[str]) -> list[_date]:
     return out
 
 
-def _uses_inr(rows: list[dict], baseline: Optional[dict] = None) -> bool:
-    """Pick the value unit for a series: INR when the stored rows carry it."""
-    for r in rows:
-        if float(r.get("call_val") or 0) or float(r.get("put_val") or 0):
-            return True
-    if baseline:
-        return bool(float(baseline.get("call_val") or 0) or float(baseline.get("put_val") or 0))
-    return False
-
-
-def _side_value(row: dict, side: str, inr: bool) -> float:
-    key = f"{side}_{'val' if inr else 'oi'}"
-    return float(row.get(key) or 0)
-
-
 def _t(r: dict) -> _time:
     return r["bucket"].astimezone(IST).time()
 
 
-def _window(rows: list[dict], t_from: _time, t_to: _time) -> list[dict]:
-    # No fallback to the whole day: an empty range means "no change in it".
-    return [r for r in rows if t_from <= _t(r) <= t_to]
+def _parse_t(val: Optional[str], default: _time) -> _time:
+    if not val:
+        return default
+    try:
+        return _time.fromisoformat(val)
+    except ValueError:
+        raise HTTPException(400, detail=f"Invalid time '{val}', expected HH:MM")
 
 
-def _valid_baseline(baseline: Optional[dict], rows: list[dict]) -> Optional[dict]:
-    """The previous close only counts for the SAME contract month. The day after
-    an expiry, yesterday's close is the expired series, and comparing against it
-    would show the whole roll as build-up / unwinding."""
-    if not baseline or not rows:
-        return baseline
-    b_exp, r_exp = baseline.get("expiry"), rows[-1].get("expiry")
-    return baseline if (b_exp is None or r_exp is None or b_exp == r_exp) else None
+def _parse_date(val: Optional[str]) -> _date:
+    if not val:
+        return datetime.now(IST).date()
+    try:
+        return _date.fromisoformat(val)
+    except ValueError:
+        raise HTTPException(400, detail=f"Invalid date '{val}', expected YYYY-MM-DD")
 
 
-def _fut_prev_close(fut_rows: list[dict]) -> float:
-    """Futures previous close from Angel's day % change: ltp / (1 + pct / 100)."""
-    for fr in fut_rows:
-        ltp, pct = float(fr.get("ltp") or 0), float(fr.get("price_change_pct") or 0)
-        if ltp > 0 and pct > -100:
-            return ltp / (1 + pct / 100)
-    return 0.0
+async def _rows_for(sym: str, trade_date: _date, expiries: list[_date]) -> tuple[_date, list[dict]]:
+    rows = await load_stock_option_oi_day(sym, trade_date, expiries)
+    if not rows:
+        fallback = await latest_stock_option_oi_date(sym)
+        if fallback and fallback != trade_date:
+            trade_date = fallback
+            rows = await load_stock_option_oi_day(sym, trade_date, expiries)
+    return trade_date, rows
 
 
-def _buildup_unwinding(series: list[float]) -> tuple[float, float]:
-    """Sum positive deltas as build-up, negative as unwinding (unwinding < 0)."""
-    build = 0.0
-    unwind = 0.0
-    for prev, cur in zip(series, series[1:]):
-        d = cur - prev
-        if d > 0:
-            build += d
-        else:
-            unwind += d
-    return build, unwind
-
-
-def _default_expiries() -> list[dict[str, Any]]:
-    today = _date.today()
-    # Generate next two Tuesdays / month-end expiries
-    exp1 = today + timedelta(days=7)
-    exp2 = today + timedelta(days=35)
-    return [
-        {"date": exp1.isoformat(), "days": (exp1 - today).days},
-        {"date": exp2.isoformat(), "days": (exp2 - today).days},
-    ]
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.astimezone(IST).isoformat() if dt else None
 
 
 @router.get("/api/expiries")
 async def get_expiries(request: Request, symbol: Optional[str] = None):
     """Expiries present in the stored stock-option OI for this symbol (latest day).
 
-    The made-up "today+7 / today+35" dates matched no stored row, so the expiry
-    filter silently did nothing. Falls back to them only when nothing is stored.
+    Only real stored expiries are returned (empty list = no filter); invented
+    dates matched no stored row and made the filter silently do nothing.
     """
     from app.db import models
 
@@ -133,7 +116,20 @@ async def get_expiries(request: Request, symbol: Optional[str] = None):
                 return {"expiries": [{"date": e.isoformat(), "days": (e - today).days} for e in live]}
     except Exception:
         pass
-    return {"expiries": _default_expiries()}
+    return {"expiries": []}
+
+
+# Phase rule (frontend classifyInterval, thresholds sent here so it is one place):
+#   over each interval between two consecutive 3-min snapshots, with
+#   dPrice = change of the FUTURES price (spot if no futures), dCall / dPut = OI change,
+#   a move counts only if |dPrice| >= pricePct % of price, |dOI| >= oiPct % of that side's OI;
+#     CALL BUILD-UP : price up   & Call OI up      CALL UNWINDING : price down & Call OI down
+#     PUT BUILD-UP  : price down & Put OI up       PUT UNWINDING  : price up   & Put OI down
+#   two phases firing at once -> the larger relative OI move wins if it is >= dominance x
+#   the other, otherwise NEUTRAL. "dayPhase" applies the same rule to (previous close -> now)
+#   with dayPhaseConfig, so the headline phase always agrees with the % cards.
+PHASE_CONFIG = {"pricePct": 0.03, "oiPct": 0.1, "dominance": 1.5}
+DAY_PHASE_CONFIG = {"pricePct": 0.1, "oiPct": 0.5, "dominance": 1.2}
 
 
 @router.get("/api/stock-oi")
@@ -145,77 +141,53 @@ async def get_stock_oi(
     to: Optional[str] = None,
     expiries: Optional[str] = None,
 ):
-    """Return aggregated Call/Put OI totals, buildup, unwinding, and previous close from DB."""
+    """Stock-level Call/Put OI for [from, to] -- SHARES, full nearest-expiry chain.
+
+    totalOI = OI of the last snapshot in the range; buildUp / unwinding are per
+    strike vs the range start (previous close when from = 09:15); net =
+    buildUp + unwinding; prevTotalOI = previous-day close. `asOf` is the
+    snapshot bucket the numbers come from (not the server clock).
+    """
     sym = symbol.upper()
-    trade_date = _date.fromisoformat(date) if date else datetime.now(IST).date()
-    expiries = _parse_expiries(expiries)
+    trade_date = _parse_date(date)
+    exp_list = _parse_expiries(expiries)
+    t_from = _parse_t(from_time, SESSION_OPEN)
+    t_to = min(_parse_t(to, SESSION_CLOSE), SESSION_CLOSE)
+    empty_side = {"totalOI": 0.0, "buildUp": 0.0, "unwinding": 0.0, "net": 0.0, "prevTotalOI": 0.0,
+                  "changePct": None, "valueINR": 0.0}
 
     try:
-        rows = await load_stock_option_oi_day(sym, trade_date, expiries)
-        if not rows:
-            fallback = await latest_stock_option_oi_date(sym)
-            if fallback:
-                trade_date = fallback
-                rows = await load_stock_option_oi_day(sym, trade_date, expiries)
-
-        # Return 200 OK with empty data instead of 404
-        if not rows:
-            return {
-                "selectedStock": sym,
-                "updatedAt": datetime.now(IST).isoformat(),
-                "call": {"totalOI": 0.0, "buildUp": 0.0, "unwinding": 0.0, "prevTotalOI": 0.0},
-                "put": {"totalOI": 0.0, "buildUp": 0.0, "unwinding": 0.0, "prevTotalOI": 0.0},
-            }
-
-        baseline = _valid_baseline(await load_stock_option_oi_baseline(sym, before=trade_date), rows)
-        inr = _uses_inr(rows, baseline)
-
-        def parse_t(val: Optional[str], default: _time) -> _time:
-            if not val:
-                return default
-            try:
-                return _time.fromisoformat(val)
-            except ValueError:
-                return default
-
-        t_from = parse_t(from_time, _time(9, 15))
-        t_to = parse_t(to, _time(15, 40))
-        window_rows = _window(rows, t_from, t_to)
-        before = [r for r in rows if _t(r) < t_from]
-
-        def _prev(side: str) -> float:
-            """Previous-day close: the base of every % on the page."""
-            prev = _side_value(baseline, side, inr) if baseline else 0.0
-            # No usable baseline: the day's first observation, same as /stock-series.
-            return prev if prev > 0 else _side_value(rows[0], side, inr)
-
-        def _start(side: str) -> float:
-            """OI at the range start. From the open that is the previous close, so
-            the opening gap counts; a later start uses the last observation before
-            the range, so only OI added / removed INSIDE [from, to] is counted."""
-            return _side_value(before[-1], side, inr) if before else _prev(side)
-
-        def _side(side: str) -> dict:
-            series = [_start(side)] + [_side_value(r, side, inr) for r in window_rows]
-            build, unwind = _buildup_unwinding(series)
-            return {
-                "totalOI": series[-1],  # OI at the end of the range
-                "buildUp": build,
-                "unwinding": unwind,
-                "prevTotalOI": _prev(side),
-            }
-
-        return {
-            "selectedStock": sym,
-            "tradeDate": trade_date.isoformat(),  # may differ from ?date= after the no-data fallback
-            "updatedAt": datetime.now(IST).isoformat(),
-            "call": _side("call"),
-            "put": _side("put"),
-        }
+        trade_date, rows = await _rows_for(sym, trade_date, exp_list)
+        baseline = await load_stock_option_oi_baseline(sym, before=trade_date) if rows else None
+        summ = range_summary(rows, baseline, t_from, t_to)
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(503, detail=f"Database error: {e}")
+
+    if not summ:
+        return {
+            "selectedStock": sym, "tradeDate": trade_date.isoformat(), "unit": "shares",
+            "asOf": None, "updatedAt": None,
+            "call": empty_side, "put": empty_side, "pcr": None,
+        }
+    last = [r for r in rows if r["bucket"] <= summ["as_of"]][-1]
+    return {
+        "selectedStock": sym,
+        "tradeDate": trade_date.isoformat(),  # may differ from ?date= after the no-data fallback
+        "unit": "shares",
+        "asOf": _iso(summ["as_of"]),
+        "updatedAt": _iso(summ["as_of"]),  # data time, kept for the existing frontend field
+        "expiry": summ["expiry"].isoformat() if summ["expiry"] else None,
+        "baselineSource": summ["baseline_source"],
+        "call": summ["call"],
+        "put": summ["put"],
+        "pcr": summ["pcr"],
+        "spot": last.get("spot") or None,
+        "spotPrevClose": last.get("spot_prev") or None,
+        "fut": last.get("fut") or None,
+        "futPrevClose": last.get("fut_prev") or None,
+    }
 
 
 @router.get("/api/stock-series")
@@ -226,92 +198,111 @@ async def get_stock_series(
     expiries: Optional[str] = None,
     date: Optional[str] = None,
 ):
-    """Return intraday price and aggregate OI time series exclusively from database."""
+    """One point per stored 3-min snapshot: total Call/Put OI (shares), spot, futures.
+
+    Spot (`price`) and futures (`futPrice`) come from their own instruments; a
+    missing price is sent as null, never copied from the other one. Buckets with
+    no snapshot are simply absent -- the chart draws a gap there.
+    """
     sym = symbol.upper()
-    trade_date = _date.fromisoformat(date) if date else datetime.now(IST).date()
-    expiries = _parse_expiries(expiries)
+    trade_date = _parse_date(date)
+    exp_list = _parse_expiries(expiries)
 
     try:
-        rows = await load_stock_option_oi_day(sym, trade_date, expiries)
-        if not rows:
-            fallback = await latest_stock_option_oi_date(sym)
-            if fallback:
-                trade_date = fallback
-                rows = await load_stock_option_oi_day(sym, trade_date, expiries)
-
-        # Return 200 OK with empty data instead of 404
-        if not rows:
-            return {
-                "symbol": sym,
-                "futContract": trade_date.isoformat(),
-                "priceSource": "futures",
-                "prevClose": {"callOI": 0.0, "putOI": 0.0, "price": 0.0, "futPrice": 0.0},
-                "points": [],
-                "phaseConfig": {"pricePct": 0.006, "oiPct": 0.05, "dominance": 1.5},
-            }
-
-        baseline = _valid_baseline(await load_stock_option_oi_baseline(sym, before=trade_date), rows)
-        inr = _uses_inr(rows, baseline)
-
-        # Price/Futures series lives in oi_5m (5-min futures OI + LTP).
-        try:
-            fut = await load_oi_5m_day(sym, trade_date)
-        except Exception:
-            fut = {"rows": []}
-        price_by_min: dict[int, float] = {}
-        fut_by_min: dict[int, float] = {}
-        for fr in fut.get("rows", []):
-            bt = datetime.fromisoformat(fr["bucket"]).astimezone(IST)
-            key = bt.hour * 60 + bt.minute
-            fut_by_min[key] = float(fr.get("ltp") or 0.0)
-            price_by_min[key] = float(fr.get("ltp") or 0.0)
-        first_fut = next((v for v in fut_by_min.values() if v), 0.0)
-        # Previous close, not today's first print: the % lines read "vs previous close".
-        prev_fut = _fut_prev_close(fut.get("rows", [])) or first_fut
-
-        since_min = -1
-        if since:
-            try:
-                h, m = map(int, since.split(":"))
-                since_min = h * 60 + m
-            except Exception:
-                pass
-
-        points = []
-        for r in rows:
-            bt = r["bucket"].astimezone(IST)
-            m_val = bt.hour * 60 + bt.minute
-            if since_min >= 0 and m_val <= since_min:
-                continue
-            # nearest futures price at/just before this minute
-            px = fut_by_min.get(m_val, 0.0)
-            if not px:
-                prior = [k for k in fut_by_min if k <= m_val and fut_by_min[k]]
-                if prior:
-                    px = fut_by_min[max(prior)]
-            points.append({
-                "t": bt.strftime("%H:%M"),
-                "price": px,
-                "futPrice": px,
-                "callOI": _side_value(r, "call", inr),
-                "putOI": _side_value(r, "put", inr),
-            })
-
-        return {
-            "symbol": sym,
-            "tradeDate": trade_date.isoformat(),
-            "futContract": trade_date.isoformat(),
-            "priceSource": "futures",
-            "prevClose": {
-                "callOI": _side_value(baseline, "call", inr) if baseline else _side_value(rows[0], "call", inr),
-                "putOI": _side_value(baseline, "put", inr) if baseline else _side_value(rows[0], "put", inr),
-                "price": prev_fut,
-                "futPrice": prev_fut,
-            },
-            "points": points,
-            "phaseConfig": {"pricePct": 0.006, "oiPct": 0.05, "dominance": 1.5},
-        }
+        trade_date, rows = await _rows_for(sym, trade_date, exp_list)
+        baseline = await load_stock_option_oi_baseline(sym, before=trade_date) if rows else None
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(503, detail=f"Database error: {e}")
+
+    if not rows:
+        return {
+            "symbol": sym, "tradeDate": trade_date.isoformat(), "unit": "shares",
+            "bucketMinutes": BUCKET_MIN, "asOf": None, "futContract": None,
+            "prevClose": {"callOI": None, "putOI": None, "price": None, "futPrice": None},
+            "points": [], "phaseConfig": PHASE_CONFIG, "dayPhaseConfig": DAY_PHASE_CONFIG,
+        }
+
+    prev, source = resolve_baseline(baseline, rows)
+    since_t = _parse_t(since, _time(0, 0)) if since else None
+    last = rows[-1]
+    points = []
+    for r in rows:
+        if since_t is not None and _t(r) <= since_t:
+            continue
+        points.append({
+            "t": r["bucket"].astimezone(IST).strftime("%H:%M"),
+            "price": r.get("spot") or None,
+            "futPrice": r.get("fut") or None,
+            "callOI": r["call_oi"],
+            "putOI": r["put_oi"],
+        })
+
+    # Previous closes of the instruments come from the exchange (`close` field of
+    # the quote). Take the newest non-zero value seen today.
+    spot_prev = next((r["spot_prev"] for r in reversed(rows) if r.get("spot_prev")), None)
+    fut_prev = next((r["fut_prev"] for r in reversed(rows) if r.get("fut_prev")), None)
+    return {
+        "symbol": sym,
+        "tradeDate": trade_date.isoformat(),
+        "unit": "shares",
+        "bucketMinutes": BUCKET_MIN,
+        "asOf": _iso(last["bucket"]),
+        "futContract": last["expiry"].isoformat() if last.get("expiry") else None,
+        "priceSource": "futures",
+        "baselineSource": source,
+        "prevClose": {
+            "callOI": side_total(prev, "call") or None,
+            "putOI": side_total(prev, "put") or None,
+            "price": spot_prev,
+            "futPrice": fut_prev,
+        },
+        "points": points,
+        "phaseConfig": PHASE_CONFIG,
+        "dayPhaseConfig": DAY_PHASE_CONFIG,
+    }
+
+
+@router.get("/api/stock-oi/strikes")
+async def get_stock_oi_strikes(
+    request: Request,
+    symbol: str = Query(...),
+    date: Optional[str] = None,
+    at: Optional[str] = None,
+):
+    """Debug dump: per-strike CE/PE OI (shares) of one snapshot + its baseline.
+
+    Use it to compare a stock line by line with Sensibull / NSE. `at` = HH:MM
+    (default: latest snapshot of the day).
+    """
+    sym = symbol.upper()
+    trade_date, rows = await _rows_for(sym, _parse_date(date), [])
+    if not rows:
+        raise HTTPException(404, detail="No stored snapshots")
+    t_at = _parse_t(at, SESSION_CLOSE)
+    row = [r for r in rows if _t(r) <= t_at][-1:] or rows[:1]
+    row = row[0]
+    baseline = await load_stock_option_oi_baseline(sym, before=trade_date)
+    prev, source = resolve_baseline(baseline, rows)
+    cur = parse_strikes(row["strikes"])
+    keys = sorted(set(cur) | set(prev), key=float)
+    return {
+        "symbol": sym,
+        "tradeDate": trade_date.isoformat(),
+        "bucket": _iso(row["bucket"]),
+        "expiry": row["expiry"].isoformat() if row.get("expiry") else None,
+        "unit": "shares",
+        "baselineSource": source,
+        "totals": {"callOI": side_total(cur, "call"), "putOI": side_total(cur, "put")},
+        "prevTotals": {"callOI": side_total(prev, "call"), "putOI": side_total(prev, "put")},
+        "strikes": [
+            {
+                "strike": float(k),
+                "ceOI": (cur.get(k) or [0, 0, 0, 0])[0], "peOI": (cur.get(k) or [0, 0, 0, 0])[1],
+                "ceLTP": (cur.get(k) or [0, 0, 0, 0])[2], "peLTP": (cur.get(k) or [0, 0, 0, 0])[3],
+                "cePrevOI": (prev.get(k) or [0, 0])[0], "pePrevOI": (prev.get(k) or [0, 0])[1],
+            }
+            for k in keys
+        ],
+    }

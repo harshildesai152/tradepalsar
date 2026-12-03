@@ -22,6 +22,13 @@ services:
       - key: USE_FUTURES_PRICES
         value: "false"         # EQUITY (cash) prices -- match the stock chart the
                                # trader sees (decision 2026-07-02). OI stays futures.
+      - key: STOCK_OI_STRIKES_AROUND
+        value: "0"             # 0 = full nearest-expiry chain (matches Sensibull totals);
+                               # N = ATM +/- N strikes only, if the REST budget is tight.
+      - key: STOCK_OI_BUCKET_MINUTES
+        value: "3"             # stock-option OI snapshot every 3 min from 09:15 IST
+      - key: SECTORIAL_SNAPSHOT_COLLECTOR
+        value: "false"         # legacy duplicate sweep; sector pages read stock_option_oi
       - key: PERSISTENCE_ENABLED
         value: "true"
       - key: PERSIST_CANDLES
