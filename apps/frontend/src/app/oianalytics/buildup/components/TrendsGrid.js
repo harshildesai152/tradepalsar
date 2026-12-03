@@ -39,6 +39,7 @@ export function TrendsGrid({ D, S, showTip, hideTip, theme }) {
             {
               name: 'Spot',
               v: D.spot,
+              mask: D.spotReal,
               color: fa,
               ax: 1,
               w: 1.3,
@@ -71,6 +72,7 @@ export function TrendsGrid({ D, S, showTip, hideTip, theme }) {
             {
               name: 'Spot',
               v: D.spot,
+              mask: D.spotReal,
               color: ink,
               w: 1.3,
               tf: (x) => num(x, 1),
@@ -88,6 +90,7 @@ export function TrendsGrid({ D, S, showTip, hideTip, theme }) {
       const cc = [],
         pp = [];
       for (let b = 0; b < D.NB; b++) {
+        // OI added since the 09:15 open (prev-day close baseline).
         cc.push(totWin(D, 'c', 1, Math.max(1, b)) * (b ? 1 : 0));
         pp.push(totWin(D, 'p', 1, Math.max(1, b)) * (b ? 1 : 0));
       }
@@ -116,6 +119,7 @@ export function TrendsGrid({ D, S, showTip, hideTip, theme }) {
             {
               name: 'Spot',
               v: D.spot,
+              mask: D.spotReal,
               color: fa,
               ax: 1,
               dash: true,

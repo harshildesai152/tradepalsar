@@ -15,9 +15,10 @@ export function WallCards({ A, D, S }) {
     const oi = oiA[t][i],
       st = wallState(side, i, D, t),
       pts = K - D.spot[t];
+    // Since 09:15 = now minus this strike's opening (prev-day close) OI.
     const oi0 = oiA[0][i],
-      dTot = oi - oi0,
-      pct = oi0 ? (dTot / oi0) * 100 : 0;
+      dTot = D.openKnown ? oi - oi0 : null,
+      pct = dTot !== null && oi0 > 0 ? (dTot / oi0) * 100 : null;
     const series = [];
     for (let b = 0; b <= t; b++) series.push(oiA[b][i]);
     const col = side === 'c' ? 'var(--call)' : 'var(--put)';
@@ -53,16 +54,15 @@ export function WallCards({ A, D, S }) {
             <div>
               <div className="k">{side === 'c' ? 'ΔCall OI' : 'ΔPut OI'} since 9:15</div>
               <div className="v">
-                {fmt(dTot, true)}
+                {dTot === null ? '—' : fmt(dTot, true)}
                 <span
                   className="pchip"
                   style={{
-                    '--pc': pct >= 0 ? col : side === 'c' ? 'var(--put)' : 'var(--call)',
+                    '--pc': pct === null ? 'var(--faint)' : pct >= 0 ? col : side === 'c' ? 'var(--put)' : 'var(--call)',
                   }}
                   title="Change against this strike's OI at 9:15"
                 >
-                  {pct >= 0 ? '+' : '−'}
-                  {Math.abs(pct).toFixed(2)}%
+                  {pct === null ? '—' : `${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`}
                 </span>
               </div>
             </div>

@@ -26,6 +26,7 @@ export default function OIBuildupIntraday() {
   const currentTime = useISTClock();
   const { theme } = useTheme();
   const tipRef = useRef(null);
+  const lastNB = useRef(0);
 
   /* ---------- Dynamic API & Dropdown State ---------- */
   const ALLOWED_INDICES = ["NIFTY 50", "BANK NIFTY", "FIN NIFTY", "SENSEX"];
@@ -112,27 +113,42 @@ export default function OIBuildupIntraday() {
     if (showLoading) setIsLoading(true);
     setError(null);
     try {
-      const { fromTime, toTime } = getMarketWindowTimes();
+      const { isMarketOpen, nowMin } = getMarketWindowTimes();
       const encodedIdx = encodeURIComponent(S.idx);
       const encodedExp = encodeURIComponent(S.exp);
 
-      const historyRes = await apiGet(
-        `/api/oi/index/${encodedIdx}/history?expiry=${encodedExp}&from=${fromTime}&to=${toTime}&interval=3&strikes=true&include_strikes=true`
-      );
+      // `to` stays 15:40: the server caps today's read at the current bucket,
+      // and a fixed URL keeps one shared cache entry per bucket (a minute-by-
+      // minute `to` missed the cache and the post-collector rewarm).
+      const [historyRes, futuresRes] = await Promise.all([
+        apiGet(
+          `/api/oi/index/${encodedIdx}/history?expiry=${encodedExp}&from=09:15&to=15:40&interval=3&strikes=true&include_strikes=true`
+        ),
+        apiGet(`/api/oi/index/${encodedIdx}/futures?expiry=${encodedExp}`).catch(() => null),
+      ]);
       // Snapshot only matters when history has data; skipping it avoids a 404 for empty expiries.
       const snapshotRes = historyRes?.summary?.length
         ? await apiGet(`/api/oi/index/${encodedIdx}?expiry=${encodedExp}`).catch(() => null)
         : null;
 
-      const dataset = transformHistoryToBuildupData(historyRes, snapshotRes);
+      const dataset = transformHistoryToBuildupData(
+        historyRes,
+        snapshotRes,
+        futuresRes,
+        isMarketOpen ? nowMin : null
+      );
       if (dataset) {
+        dataset.fetchedAt = new Date();
         setApiDataset(dataset);
         const endT = dataset.NB - 1;
+        const prevNB = lastNB.current;
+        lastNB.current = dataset.NB;
         setS((prev) => {
           const validLegs = prev.legs.filter((l) => dataset.K.includes(l.k));
           return {
             ...prev,
-            t: endT,
+            // Follow the live edge unless the user scrubbed back in time.
+            t: prev.t >= prevNB - 1 ? endT : prev.t,
             legs: validLegs.length > 0 ? validLegs : [
               { k: dataset.K[dataset.callWall[endT] || 0], c: true, p: false },
               { k: dataset.K[dataset.putWall[endT] || 0], c: false, p: true },
@@ -156,25 +172,20 @@ export default function OIBuildupIntraday() {
 
   useEffect(() => {
     fetchData(true);
-
-    const { isMarketOpen } = getMarketWindowTimes();
-    let pollInterval = null;
-
-    if (isMarketOpen) {
-      // Auto-refresh history API every 3 minutes during live market hours
-      pollInterval = setInterval(() => {
-        const currentStatus = getMarketWindowTimes();
-        if (currentStatus.isMarketOpen) {
-          fetchData(false);
-        } else {
-          clearInterval(pollInterval);
-        }
-      }, 3 * 60 * 1000);
-    }
-
-    return () => {
-      if (pollInterval) clearInterval(pollInterval);
+    let timer = null;
+    // Live: refetch ~20s after each 3-min boundary (the collector stores a
+    // bucket ~15s in) and at least every 30s for the forming bucket/futures.
+    const schedule = () => {
+      const { isMarketOpen, secIntoBucket } = getMarketWindowTimes();
+      if (!isMarketOpen) return;
+      const toBoundary = (180 - secIntoBucket + 20) % 180 || 180;
+      timer = setTimeout(async () => {
+        await fetchData(false);
+        schedule();
+      }, Math.min(30, toBoundary) * 1000);
     };
+    schedule();
+    return () => clearTimeout(timer);
   }, [fetchData]);
 
   const D = apiDataset; // real API data only; null => "no data" state
@@ -364,6 +375,12 @@ export default function OIBuildupIntraday() {
         {/* Main Dashboard Wrap */}
         {D && (
         <div className="wrap">
+          <p className="foot" style={{ margin: 0, gridColumn: "1 / -1" }}>
+            Data as of {(D.asOf ? new Date(D.asOf) : D.fetchedAt).toLocaleTimeString("en-IN", { hour12: false, timeZone: "Asia/Kolkata" })} IST
+            {D.liveSlot >= 0 ? ` · ${D.timestamps[D.liveSlot]} bucket still forming` : ""}
+            {" · "}each time label is a 3-min bucket START
+            {D.openKnown ? "" : " · 09:15 baseline unavailable, changes since open shown as —"}
+          </p>
           <HeroAndKpis A={A} D={D} S={SView} />
           <WallCards A={A} D={D} S={SView} />
           <HeatmapSection

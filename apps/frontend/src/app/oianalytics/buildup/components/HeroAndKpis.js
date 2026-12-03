@@ -24,17 +24,19 @@ export function HeroAndKpis({ A, D, S }) {
     dCall = cwK - sp;
 
   /* ---------- KPIs calculation ---------- */
+  // "pts today" is vs each instrument's previous close; unknown -> null -> "—".
   const spotNow = D.spot[t],
-    dS = spotNow - D.spot[0];
+    dS = D.spotPrev ? spotNow - D.spotPrev : null;
   const pcrNow = D.pcr[t],
     dP = pcrNow - D.pcr[0];
-  const fuNow = D.fut[t],
-    dF = fuNow - D.fut[0],
-    prem = fuNow - spotNow;
-  const cD = D.totC[t] - D.totC[0],
-    pD = D.totP[t] - D.totP[0];
-  const cPct = (cD / D.totC[0]) * 100,
-    pPct = (pD / D.totP[0]) * 100;
+  const fuNow = D.fut ? D.fut[t] : null,
+    dF = fuNow && D.futPrev ? fuNow - D.futPrev : null,
+    prem = fuNow ? fuNow - spotNow : null;
+  // Since 09:15 = now minus the opening (prev-day close) total; "—" without one.
+  const cD = D.openKnown ? D.totC[t] - D.totC[0] : null,
+    pD = D.openKnown ? D.totP[t] - D.totP[0] : null;
+  const cPct = cD !== null && D.totC[0] > 0 ? (cD / D.totC[0]) * 100 : null,
+    pPct = pD !== null && D.totP[0] > 0 ? (pD / D.totP[0]) * 100 : null;
 
   const upto = (arr) => arr.slice(0, t + 1);
   const cv = [],
@@ -44,8 +46,8 @@ export function HeroAndKpis({ A, D, S }) {
     qv.push(D.totP[b] - D.totP[0]);
   }
 
-  const sg = (v, d = 1) => (v >= 0 ? '+' : '−') + num(Math.abs(v), d);
-  const chip = (pc, side) => (
+  const sg = (v, d = 1) => (v === null ? '—' : (v >= 0 ? '+' : '−') + num(Math.abs(v), d));
+  const chip = (pc, side) => pc === null ? <span className="pchip">—</span> : (
     <span
       className="pchip"
       style={{
@@ -71,7 +73,10 @@ export function HeroAndKpis({ A, D, S }) {
         <div className="ph">
           <div>
             <h3>Where price sits between the walls</h3>
-            <p>Writers defend the put wall below and the call wall above</p>
+            <p>
+              Call wall: strike at or above spot with the most call OI. Put
+              wall: strike at or below spot with the most put OI.
+            </p>
           </div>
         </div>
         <div className="ladder">
@@ -160,7 +165,7 @@ export function HeroAndKpis({ A, D, S }) {
         <div className="kpi">
           <div className="k">Spot</div>
           <div className="v">{num(spotNow, 1)}</div>
-          <div className={`d ${dS >= 0 ? 'up' : 'dn'}`}>{sg(dS)} pts today</div>
+          <div className={`d ${dS === null ? '' : dS >= 0 ? 'up' : 'dn'}`}>{sg(dS)} pts today</div>
           <div
             dangerouslySetInnerHTML={{
               __html: spark(upto(D.spot), 'var(--ink)', 130, 28),
@@ -169,16 +174,18 @@ export function HeroAndKpis({ A, D, S }) {
         </div>
         <div className="kpi">
           <div className="k">Futures</div>
-          <div className="v">{num(fuNow, 1)}</div>
+          <div className="v">{fuNow ? num(fuNow, 1) : '—'}</div>
           <div className="d">
-            <span className={dF >= 0 ? 'up' : 'dn'}>{sg(dF)} pts today</span> ·
+            <span className={dF === null ? '' : dF >= 0 ? 'up' : 'dn'}>{sg(dF)} pts today</span> ·
             premium {sg(prem)}
           </div>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: spark(upto(D.fut), 'var(--amber)', 130, 28),
-            }}
-          />
+          {D.fut && (
+            <div
+              dangerouslySetInnerHTML={{
+                __html: spark(upto(D.fut), 'var(--amber)', 130, 28),
+              }}
+            />
+          )}
         </div>
         <div className="kpi">
           <div className="k">PCR (OI)</div>
@@ -205,7 +212,7 @@ export function HeroAndKpis({ A, D, S }) {
         <div className="kpi">
           <div className="k">ΔCall OI</div>
           <div className="v" style={{ color: 'var(--call)' }}>
-            {fmt(cD, true)}
+            {cD === null ? '—' : fmt(cD, true)}
           </div>
           <div className="d">
             {chip(cPct, 'c')}vs 9:15
@@ -219,7 +226,7 @@ export function HeroAndKpis({ A, D, S }) {
         <div className="kpi">
           <div className="k">ΔPut OI</div>
           <div className="v" style={{ color: 'var(--put)' }}>
-            {fmt(pD, true)}
+            {pD === null ? '—' : fmt(pD, true)}
           </div>
           <div className="d">
             {chip(pPct, 'p')}vs 9:15

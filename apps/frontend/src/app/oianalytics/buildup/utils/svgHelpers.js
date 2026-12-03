@@ -27,15 +27,26 @@ export function lineChart(host, o, D, S, showTip, hideTip) {
   const iw = W - m.l - m.r,
     ih = H - m.t - m.b,
     n = D.NB,
-    t = S.t;
-  const X = (i) => m.l + (iw * i) / (n - 1);
+    t = clamp(S.t ?? n - 1, 0, n - 1);
+  // Real time axis: the whole 09:15-15:30 session (3-min slots), not just the
+  // slots stored so far, so the live edge advances across the day.
+  const span = Math.max(n - 1, 125);
+  const X = (i) => m.l + (iw * i) / span;
+  // Only stored slots are drawn; carried-forward gap slots are skipped.
+  const mask = (s) => s.mask || D.real || [];
+  const ok = (s, i) => mask(s)[i] !== false && Number.isFinite(s.v[i]);
+  const lastOk = (s, i) => {
+    while (i > 0 && !ok(s, i)) i--;
+    return i;
+  };
   const rng = (ax) => {
     let lo = Infinity,
       hi = -Infinity;
     o.series
       .filter((s) => (s.ax || 0) === ax)
       .forEach((s) =>
-        s.v.forEach((x) => {
+        s.v.forEach((x, i) => {
+          if (!ok(s, i)) return;
           lo = Math.min(lo, x);
           hi = Math.max(hi, x);
         })
@@ -63,27 +74,39 @@ export function lineChart(host, o, D, S, showTip, hideTip) {
       }">${f(v)}</text>`;
     });
   }
-  for (let b = 0; b < n; b += 20)
+  // 15-min ticks when there is room, else 30-min; gridline on each.
+  const every = iw / (span / 5) >= 46 ? 5 : 10;
+  for (let b = 0; b <= span; b += every) {
+    g += `<line class="grid" x1="${X(b)}" x2="${X(b)}" y1="${m.t}" y2="${m.t + ih}" opacity=".5"/>`;
     g += `<text x="${X(b)}" y="${H - 6}" text-anchor="${
       b === 0 ? 'start' : 'middle'
     }">${timeOf(b)}</text>`;
+  }
 
   let paths = '';
+  const live = D.liveSlot >= 0 && t === D.liveSlot;
   o.series.forEach((s) => {
     const ax = s.ax || 0;
-    let d = '';
+    let d = '',
+      prev = null;
     for (let i = 0; i <= t; i++) {
+      if (!ok(s, i)) continue;
       const x = X(i),
         y = Y(ax, s.v[i]);
-      if (!i) d += `M${x} ${y}`;
-      else d += s.step ? `L${x} ${Y(ax, s.v[i - 1])}L${x} ${y}` : `L${x} ${y}`;
+      if (prev === null) d += `M${x} ${y}`;
+      else d += s.step ? `L${x} ${Y(ax, s.v[prev])}L${x} ${y}` : `L${x} ${y}`;
+      prev = i;
     }
+    if (prev === null) return;
     paths += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${
       s.w || 1.7
     }" ${
       s.dash ? `stroke-dasharray="${typeof s.dash === 'string' ? s.dash : '6 4'}"` : ''
     } stroke-linejoin="round" stroke-linecap="round" opacity="${s.op || 1}"/>`;
-    paths += `<circle cx="${X(t)}" cy="${Y(ax, s.v[t])}" r="3" fill="${s.color}"/>`;
+    // Last drawn point; hollow while its bucket is still forming.
+    paths += `<circle cx="${X(prev)}" cy="${Y(ax, s.v[prev])}" r="3" fill="${
+      live && prev === t ? 'var(--surface)' : s.color
+    }" stroke="${s.color}" stroke-width="1.6"/>`;
   });
   if (R[0] && R[0][0] < 0 && R[0][1] > 0)
     g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(0, 0)}" y2="${Y(
@@ -127,21 +150,23 @@ export function lineChart(host, o, D, S, showTip, hideTip) {
   ov.addEventListener('mousemove', (e) => {
     const r = svg.getBoundingClientRect(),
       mx = (e.clientX - r.left) * (W / r.width);
-    const i = clamp(Math.round(((mx - m.l) / iw) * (n - 1)), 0, t);
+    const i = clamp(Math.round(((mx - m.l) / iw) * span), 0, t);
     xh.setAttribute('x1', X(i));
     xh.setAttribute('x2', X(i));
     xh.setAttribute('opacity', 0.35);
     if (showTip) {
       showTip(
-        `<b>${timeOf(i)}</b>` +
+        `<b>${timeOf(i)}${i === D.liveSlot ? ' · forming' : ''}</b>` +
           o.series
             .filter((s) => s.name)
-            .map(
-              (s) =>
-                `<div class="r"><span>${s.name}</span><span class="m">${(
-                  s.tf || ((x) => num(x))
-                )(s.v[i])}</span></div>`
-            )
+            .map((s) => {
+              // A gap slot shows the last stored value, labelled with its time.
+              const j = lastOk(s, i);
+              const v = ok(s, j) ? (s.tf || ((x) => num(x)))(s.v[j]) : '—';
+              return `<div class="r"><span>${s.name}${
+                j !== i && ok(s, j) ? ` (${timeOf(j)})` : ''
+              }</span><span class="m">${v}</span></div>`;
+            })
             .join(''),
         e
       );

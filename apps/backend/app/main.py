@@ -688,20 +688,16 @@ async def _consume_feed(app: FastAPI) -> None:
             from app.core.timeframes import MARKET_OPEN as _MOoa
             from app.db import repository as _repo_oa
 
-            # Pre-open startup: if booted before 09:15, wait until 09:15:00 IST sharp
-            now_init = _dtoa.now(_IStoa)
-            if now_init.weekday() < 5 and now_init.time() < _MOoa:
-                target_open = now_init.replace(hour=9, minute=15, second=0, microsecond=0)
-                delay = (target_open - now_init).total_seconds()
-                if delay > 0:
-                    logger.info("Pre-open startup: waiting %.1fs until market open (09:15:00 IST)...", delay)
-                    await asyncio.sleep(delay)
-            else:
-                await asyncio.sleep(5)  # Fast startup during session
+            # No chain fetch before 09:15 (the loop's fetch window enforces it),
+            # but the pre-open branch below loads the prev-close baseline.
+            await asyncio.sleep(5)
 
             last_idx_oi_bucket = None  # last 3-min bucket persisted
             last_stored_1540_oa_date = None
             _FETCH_END_TIME_OA = _timeoa(15, 41)
+            # Prev-close OI is loaded from here so the 09:15 bucket already has
+            # a real change baseline instead of being stored as "unavailable".
+            _PREOPEN_OA = _timeoa(9, 0)
             prev_close_day = None
             prev_close_inflight: set[str] = set()
             prev_close_failed_at: dict[str, float] = {}  # key -> monotonic time
@@ -745,12 +741,23 @@ async def _consume_feed(app: FastAPI) -> None:
                 in_fetch_window = (
                     now.weekday() < 5 and _MOoa <= now.time() <= _FETCH_END_TIME_OA
                 )
+                pre_open = now.weekday() < 5 and _PREOPEN_OA <= now.time() < _MOoa
+                if (in_fetch_window or pre_open) and prev_close_day != today:
+                    orch.prev_close_oi.clear()
+                    orch.prev_close_date.clear()
+                    prev_close_failed_at.clear()
+                    prev_close_day = today
+                if pre_open:
+                    for index in OPT_INDICES:
+                        try:
+                            if not (_expiry_cache.get(index) and _expiry_cache_date.get(index) == today):
+                                _expiry_cache[index] = await source.get_available_expiries(index)
+                                _expiry_cache_date[index] = today
+                            for _exp in await resolve_target_expiries(source, index, _expiry_cache[index]):
+                                _ensure_prev_close(index, _exp)
+                        except Exception:
+                            logger.exception("Pre-open prev-close OI scheduling failed for %s", index)
                 if in_fetch_window:
-                    if prev_close_day != today:
-                        orch.prev_close_oi.clear()
-                        orch.prev_close_date.clear()
-                        prev_close_failed_at.clear()
-                        prev_close_day = today
                     # --- FETCH ---
                     budget_ok = not (
                         hasattr(source, "rest_budget_low")

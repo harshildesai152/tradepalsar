@@ -64,7 +64,8 @@ export function getMarketWindowTimes() {
     toTime = "15:40";
   }
 
-  return { fromTime, toTime, isMarketOpen };
+  const secIntoBucket = ((currentMins - openMins) * 60 + istDate.getSeconds()) % 180;
+  return { fromTime, toTime, isMarketOpen, nowMin: currentMins, secIntoBucket: (secIntoBucket + 180) % 180 };
 }
 
 /* ---------- Data structures & constants ---------- */
@@ -284,7 +285,7 @@ export function analyse(D, t) {
  * Transforms real FastAPI `/api/oi/index/{index}/history` response
  * and optional live snapshot into the `D` dataset shape expected by the UI.
  */
-export function transformHistoryToBuildupData(historyData, snapshotData) {
+export function transformHistoryToBuildupData(historyData, snapshotData, futuresData = null, nowMin = null) {
   if (!historyData || !historyData.summary || historyData.summary.length === 0) {
     return null;
   }
@@ -342,34 +343,13 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
 
   const defaultSpot = Number(snapshotData?.spot) || Number(snapshotData?.atm_strike) || 0;
 
-  let lastKnownSpot = defaultSpot;
-  summary.forEach((s) => {
-    const sp = Number(s.spot) || Number(s.atm_strike) || 0;
-    if (sp > 0) lastKnownSpot = sp;
-  });
-
-  const rawSpot = summary.map((s) => Number(s.spot) || Number(s.atm_strike) || 0);
-
-  let currentSpot = lastKnownSpot;
-  const spot = rawSpot.map((sp) => {
-    if (sp > 0) {
-      currentSpot = sp;
-      return sp;
-    }
-    return currentSpot;
-  });
-
-  let firstValidSpot = spot.find((sp) => sp > 0) || defaultSpot;
-  for (let b = 0; b < spot.length; b++) {
-    if (spot[b] <= 0) {
-      spot[b] = firstValidSpot;
-    } else {
-      firstValidSpot = spot[b];
-    }
-  }
+  // Spot is never 0: a bucket stored without spot carries the previous one,
+  // leading gaps take the first real spot (else the snapshot's).
+  const rawSpot = summary.map((s) => Number(s.spot) || 0);
+  let currentSpot = rawSpot.find((sp) => sp > 0) || defaultSpot;
+  const spot = rawSpot.map((sp) => (sp > 0 ? (currentSpot = sp) : currentSpot));
 
   const S0 = spot[0] || defaultSpot || 23200;
-  const fut = summary.map((s) => Number(s.fut || s.spot) || 0);
   const totC = summary.map((s) => Number(s.total_call_oi) || 0);
   const totP = summary.map((s) => Number(s.total_put_oi) || 0);
   const pcr = summary.map((s, b) =>
@@ -386,6 +366,7 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
   const oiPsparse = zeroMatrix();
   const dCsparse = zeroMatrix();
   const dPsparse = zeroMatrix();
+  const seen = Array.from({ length: sparseNB }, () => new Array(n).fill(false));
 
   rawStrikes.forEach((r) => {
     const b = bucketMap.get(r.bucket);
@@ -395,23 +376,56 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
       oiPsparse[b][i] = Number(r.put_oi) || 0;
       dCsparse[b][i] = Number(r.call_oi_change) || 0;
       dPsparse[b][i] = Number(r.put_oi_change) || 0;
+      seen[b][i] = true;
     }
   });
 
   /* -------------------------------------------------------------------------
-   * Re-index the stored (potentially sparse) buckets onto a DENSE, evenly
-   * spaced intraday grid starting at 09:15. The heatmap draws one time column
-   * per grid slot, so holes in the feed would otherwise collapse the axis
-   * (e.g. 15M showing a single 10:42 column). Missing slots are carried
-   * forward at the last known OI with a zero delta, which keeps the time axis
-   * continuous without inventing OI changes.
+   * Opening (09:15) OI per strike = the previous session's closing OI: OI
+   * cannot move before the first trade. Every stored row carries
+   * change = OI - prev close, so prev close = OI - change from any bucket
+   * stored with a baseline (a bucket saved without one has all-zero changes
+   * and is skipped). A stored 09:15 row is the fallback. If neither exists the
+   * baseline is unavailable: `openKnown` is false and the UI shows "—".
    * ---------------------------------------------------------------------- */
+  const openC = new Array(n).fill(null);
+  const openP = new Array(n).fill(null);
+  for (let b = 0; b < sparseNB; b++) {
+    if (!dCsparse[b].some((v) => v !== 0) && !dPsparse[b].some((v) => v !== 0)) continue;
+    for (let i = 0; i < n; i++) {
+      if (openC[i] !== null || !seen[b][i]) continue;
+      openC[i] = Math.max(0, oiCsparse[b][i] - dCsparse[b][i]);
+      openP[i] = Math.max(0, oiPsparse[b][i] - dPsparse[b][i]);
+    }
+  }
   const intervalMin = Number(historyData.interval) || 3;
   const OPEN_MIN = 9 * 60 + 15;
   const toMin = (t) => {
     const [h, m] = String(t).split(":").map(Number);
     return (h || 0) * 60 + (m || 0);
   };
+  const openSparse = sparseTimestamps.findIndex((t) => toMin(t) === OPEN_MIN);
+  const openKnown = openC.some((v) => v !== null) || openSparse >= 0;
+  // First stored row of each strike: baseline for strikes the rule above missed.
+  const firstSeen = (src, i) => {
+    for (let b = 0; b < sparseNB; b++) if (seen[b][i]) return src[b][i];
+    return 0;
+  };
+  for (let i = 0; i < n; i++) {
+    if (openC[i] !== null) continue;
+    const useOpen = openSparse >= 0 && seen[openSparse][i];
+    openC[i] = useOpen ? oiCsparse[openSparse][i] : firstSeen(oiCsparse, i);
+    openP[i] = useOpen ? oiPsparse[openSparse][i] : firstSeen(oiPsparse, i);
+  }
+
+  /* -------------------------------------------------------------------------
+   * Dense, evenly spaced 3-min grid from 09:15 (slot 0 = the open). A label is
+   * the bucket START; the collector stores each bucket once, from its first
+   * fetch inside it (START + ~15s), so the label is ~the as-of time. The
+   * current bucket is served from the live chain and updates every poll. Slots with no stored bucket carry the last
+   * value forward so the math stays continuous, and `real[slot]` is false so
+   * charts skip them instead of drawing a fake flat segment.
+   * ---------------------------------------------------------------------- */
   const lastMin = sparseTimestamps.reduce(
     (mx, t) => Math.max(mx, toMin(t)),
     OPEN_MIN
@@ -434,53 +448,73 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
     }
   });
 
-  const denseMatrix = (src, carryForward) => {
-    const out = [];
-    let prev = new Array(n).fill(0);
-    let started = false;
-    for (let slot = 0; slot < slotCount; slot++) {
+  const real = slotToSparse.map((si, slot) => si >= 0 || (slot === 0 && openKnown));
+  // Slot 0 is the open baseline; later slots are stored rows or carried forward.
+  // A strike with no row in a stored bucket carries its last value (never 0).
+  const denseMatrix = (src, open) => {
+    const out = [open.slice()];
+    for (let slot = 1; slot < slotCount; slot++) {
       const si = slotToSparse[slot];
-      if (si >= 0) {
-        prev = src[si].slice();
-        started = true;
-        out.push(src[si].slice());
-      } else if (carryForward && started) {
-        out.push(prev.slice());
-      } else {
-        out.push(new Array(n).fill(0));
-      }
+      const prev = out[slot - 1];
+      out.push(si >= 0 ? src[si].map((v, i) => (seen[si][i] ? v : prev[i])) : prev.slice());
     }
     return out;
   };
-
-  const denseSeries = (src, fallback) => {
-    const out = [];
-    let prev = fallback;
-    let started = false;
-    for (let slot = 0; slot < slotCount; slot++) {
+  // Series: missing slots carry the last value; leading gaps take the first real one.
+  const denseSeries = (src, slot0) => {
+    const firstReal = slotToSparse.find((si) => si >= 0);
+    const out = [slot0 ?? (firstReal !== undefined ? src[firstReal] : 0)];
+    for (let slot = 1; slot < slotCount; slot++) {
       const si = slotToSparse[slot];
-      if (si >= 0) {
-        prev = src[si];
-        started = true;
-        out.push(prev);
-      } else {
-        out.push(started ? prev : fallback);
-      }
+      out.push(si >= 0 ? src[si] : out[slot - 1]);
     }
     return out;
   };
+  const sumArr = (arr) => arr.reduce((x, y) => x + y, 0);
+  const painAt = (c, p) => {
+    let best = K[0], min = Infinity;
+    for (const x of K) {
+      let pain = 0;
+      for (let i = 0; i < n; i++) pain += (x > K[i] ? (x - K[i]) * c[i] : 0) + (x < K[i] ? (K[i] - x) * p[i] : 0);
+      if (pain < min) { min = pain; best = x; }
+    }
+    return best;
+  };
 
-  const oiC = denseMatrix(oiCsparse, true);
-  const oiP = denseMatrix(oiPsparse, true);
-  const dC = denseMatrix(dCsparse, false);
-  const dP = denseMatrix(dPsparse, false);
-  const spotDense = denseSeries(spot, defaultSpot || S0);
-  const futDense = denseSeries(fut, 0);
-  const totCDense = denseSeries(totC, 0);
-  const totPDense = denseSeries(totP, 0);
-  const pcrDense = denseSeries(pcr, 1);
-  const maxPainDense = denseSeries(maxPain, S0);
+  const oiC = denseMatrix(oiCsparse, openC);
+  const oiP = denseMatrix(oiPsparse, openP);
+  // Slot-0 aggregates come from the same opening strikes as oiC[0]/oiP[0], so
+  // 09:15 total + every period change == current total.
+  const totC0 = sumArr(openC), totP0 = sumArr(openP);
+  const spotDense = denseSeries(spot, null);
+  const spotReal = slotToSparse.map((si) => si >= 0);
+  const totCDense = denseSeries(totC, openKnown ? totC0 : null);
+  const totPDense = denseSeries(totP, openKnown ? totP0 : null);
+  const pcrDense = denseSeries(pcr, openKnown && totC0 > 0 ? totP0 / totC0 : null);
+  const maxPainDense = denseSeries(maxPain, openKnown ? painAt(openC, openP) : null);
   const NB = slotCount;
+
+  // Futures: own contract's 3-min closes mapped onto the grid (never spot).
+  const futBySlot = new Map();
+  (futuresData?.series || []).forEach((r) => {
+    const slot = Math.round((toMin(r.t) - OPEN_MIN) / intervalMin);
+    if (slot >= 0 && slot < slotCount && Number(r.ltp) > 0) futBySlot.set(slot, Number(r.ltp));
+  });
+  let futDense = null, futReal = null;
+  if (futBySlot.size) {
+    futReal = [];
+    futDense = [];
+    const firstFut = futBySlot.get(Math.min(...futBySlot.keys()));
+    for (let slot = 0; slot < slotCount; slot++) {
+      futReal.push(futBySlot.has(slot));
+      futDense.push(futBySlot.get(slot) ?? (slot ? futDense[slot - 1] : firstFut));
+    }
+  }
+
+  // Per-bucket change (bucket minus the previous slot); 0 at the open.
+  const perBucket = (oi) => oi.map((row, b) => (b ? row.map((v, i) => v - oi[b - 1][i]) : new Array(n).fill(0)));
+  const dC = perBucket(oiC);
+  const dP = perBucket(oiP);
 
   const cC = Array.from({ length: NB }, () => new Array(n).fill(0));
   const cP = Array.from({ length: NB }, () => new Array(n).fill(0));
@@ -507,7 +541,6 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
     putWall.push(pw);
   }
 
-  const sumArr = (arr) => arr.reduce((x, y) => x + y, 0);
   const regime = [];
   for (let b = 0; b < NB; b++) {
     if (b < 3) {
@@ -549,6 +582,15 @@ export function transformHistoryToBuildupData(historyData, snapshotData) {
     callWall,
     putWall,
     regime,
+    openKnown,
+    real,
+    spotReal,
+    futReal,
+    spotPrev: Number(futuresData?.spot_prev_close) || null,
+    futPrev: Number(futuresData?.prev_close) || null,
+    // The bucket still forming right now (its values update every poll).
+    liveSlot: nowMin != null && Math.floor((nowMin - OPEN_MIN) / intervalMin) === NB - 1 ? NB - 1 : -1,
+    asOf: snapshotData?.as_of || null,
   };
 }
 

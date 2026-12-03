@@ -1245,6 +1245,56 @@ class AngelOneDataSource:
                 "as_of": as_of.isoformat(),
             }
 
+    async def fetch_index_futures(self, index: str, opt_expiry: str, day) -> dict:
+        """Index futures + spot quote and the futures' 3-min series for `day`.
+
+        The contract is the nearest FUTIDX expiring on/after the option expiry
+        (the selected expiry's month). Returns {symbol, expiry, ltp, prev_close,
+        spot_ltp, spot_prev_close, series: [{t: "HH:MM", ltp}]}; prev closes are
+        Angel's `close` field (previous session), 0 when unknown.
+        """
+        from app.core.indices import INDICES
+
+        underlying, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
+        today = datetime.now(IST).date()
+        target = _expiry_date(opt_expiry) if opt_expiry else today
+        exp = lambda s: _expiry_date(s.get("expiry", ""))
+        futs = sorted((
+            s for s in await self._get_scrip_master()
+            if s.get("exch_seg") == exchange and s.get("instrumenttype") == "FUTIDX"
+            and s.get("name") == underlying and exp(s) >= today
+        ), key=exp)
+        if not futs:
+            return {}
+        # The option expiry's month; else the first contract expiring after it.
+        same = [s for s in futs if (exp(s).year, exp(s).month) == (target.year, target.month)]
+        later = [s for s in futs if exp(s) >= target]
+        fut = (same or later or futs)[0]
+        spot = INDICES.get(index, {})
+        tokens: dict[str, list[str]] = {exchange: [str(fut["token"])]}
+        if spot:
+            tokens.setdefault(spot["exchange"], []).append(spot["token"])
+        md = await self._market_data(mode="FULL", exchange_tokens=tokens)
+        quotes = {str(d.get("symbolToken")): d for d in ((md or {}).get("data") or {}).get("fetched") or []}
+        fq, sq = quotes.get(str(fut["token"]), {}), quotes.get(spot.get("token"), {})
+
+        params = {
+            "exchange": exchange, "symboltoken": str(fut["token"]), "interval": "THREE_MINUTE",
+            "fromdate": f"{day:%Y-%m-%d} 09:15", "todate": f"{day:%Y-%m-%d} 15:30",
+        }
+        r = await self._general_pool.execute("getCandleData", lambda c: c.getCandleData(params))
+        ok = isinstance(r, dict) and r.get("status") is not False
+        rows = (r.get("data") or []) if ok else []
+        return {
+            "symbol": fut.get("symbol"),
+            "expiry": fut.get("expiry"),
+            "ltp": float(fq.get("ltp") or 0),
+            "prev_close": float(fq.get("close") or 0),
+            "spot_ltp": float(sq.get("ltp") or 0),
+            "spot_prev_close": float(sq.get("close") or 0),
+            "series": [{"t": ts[11:16], "ltp": float(c)} for ts, _o, _h, _l, c, *_ in rows],
+        }
+
     async def prev_day_oi(self, index: str, expiry: str) -> dict[float, dict]:
         """Previous trading day's closing OI per strike, from Angel's historical
         OI API (exchange data, same contracts). {strike: {call_oi, put_oi}}.

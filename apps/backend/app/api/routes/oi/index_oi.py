@@ -151,3 +151,49 @@ async def index_history(
             headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
         )
     return Response(gzip.decompress(body), media_type="application/json")
+
+
+# (index, expiry, day) -> (expires_at, payload). Each read costs 2 Angel REST
+# calls on the general pool, so a page polling every few seconds shares one.
+_FUT_TTL_S = 30
+_fut_cache: dict[tuple, tuple[float, dict]] = {}
+
+
+@router.get("/{index}/futures", summary="Index futures + spot quote and 3-min futures series")
+async def index_futures(
+    index: str,
+    request: Request,
+    expiry: str | None = Query(None, description="Option expiry; picks that month's futures."),
+    date: str | None = Query(None, description="Trading day as YYYY-MM-DD (default today)."),
+    user: models.User = Depends(get_current_user),
+) -> dict:
+    """Futures LTP / previous close / premium inputs for the build-up page.
+
+    Futures come from their own contract (never copied from spot); prev close
+    is the previous session's close of each instrument, 0 when unknown.
+    """
+    import time
+    from datetime import datetime
+
+    from app.core.timeframes import IST
+
+    key_index = _normalise_index(index)
+    if key_index not in OPT_UNDERLYING:
+        raise HTTPException(404, f"No futures for '{index}'.")
+    day = parse_iso_date(date) or datetime.now(IST).date()
+    key = (key_index, (expiry or "").upper(), day)
+    hit = _fut_cache.get(key)
+    if hit and hit[0] > time.monotonic():
+        return hit[1]
+    source = request.app.state.data_source
+    if not hasattr(source, "fetch_index_futures"):
+        raise HTTPException(503, "Futures quotes need the live Angel data source.")
+    try:
+        data = await source.fetch_index_futures(key_index, expiry or "", day)
+    except Exception as e:  # rate limit / Angel outage: degrade, never 500 the page
+        raise HTTPException(503, f"Futures quote unavailable: {e}") from e
+    if not data:
+        raise HTTPException(404, f"No futures contract for '{index}' {expiry or ''}.")
+    data["as_of"] = datetime.now(IST).isoformat()
+    _fut_cache[key] = (time.monotonic() + _FUT_TTL_S, data)
+    return data

@@ -143,3 +143,35 @@ def test_unknown_baseline_reports_prev_total_zero_not_current():
     assert a["change_basis"] == "unavailable"
     assert a["total_call_oi"] == 150.0
     assert a["prev_total_call_oi"] == 0.0 and a["prev_total_put_oi"] == 0.0
+
+
+def test_index_futures_uses_own_contract_not_spot():
+    import asyncio
+    from datetime import date
+
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    fut = lambda exp, tok: {"exch_seg": "NFO", "instrumenttype": "FUTIDX", "name": "BANKNIFTY",
+                            "expiry": exp, "symbol": f"BANKNIFTY{exp}FUT", "token": tok}
+
+    async def scrips():  # Dec option expiry -> the Dec contract, not Nov or Jan
+        return [fut("25NOV2099", "1"), fut("29DEC2099", "2"), fut("26JAN2100", "3")]
+
+    async def market_data(*, mode, exchange_tokens):
+        assert exchange_tokens == {"NFO": ["2"], "NSE": ["99926009"]}
+        return {"data": {"fetched": [
+            {"symbolToken": "2", "ltp": 59210.0, "close": 59000.0},
+            {"symbolToken": "99926009", "ltp": 59050.0, "close": 58900.0},
+        ]}}
+
+    class Pool:
+        async def execute(self, op, fn, retry_on_rate_limit=True):
+            return {"status": True, "data": [["2026-12-03T09:15:00+05:30", 1, 1, 1, 59100.0, 5]]}
+
+    src._get_scrip_master = scrips
+    src._market_data = market_data
+    src._general_pool = Pool()
+    out = asyncio.run(src.fetch_index_futures("BANK NIFTY", "30DEC2099", date(2026, 12, 3)))
+    assert out["expiry"] == "29DEC2099"  # option expiry's month, not the next one
+    assert out["ltp"] == 59210.0 and out["prev_close"] == 59000.0  # futures' own quote
+    assert out["spot_ltp"] == 59050.0 and out["spot_prev_close"] == 58900.0
+    assert out["series"] == [{"t": "09:15", "ltp": 59100.0}]

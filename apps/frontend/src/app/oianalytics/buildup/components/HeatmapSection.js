@@ -74,7 +74,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
 
   // Percentage change vs 9:15 open for a given OI series at bucket b, strike i
   const pctChange = (oiArr, b, i) => {
-    if (!oiArr || !oiArr[0]) return null;
+    if (!oiArr || !oiArr[0] || !D.openKnown) return null;
     const safeI = Math.max(0, Math.min(i ?? 0, (D.n || 1) - 1));
     const safeB = Math.max(0, Math.min(b ?? 0, (D.NB || 1) - 1));
     const base = oiArr[0]?.[safeI];
@@ -301,6 +301,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                 >
                   {timeOf(c.b, D.timestamps)}
                   {c.base && <span className="bh">OI</span>}
+                  {!c.base && c.b === D.liveSlot && <span className="bh">live</span>}
                 </th>
               ))}
             </tr>
@@ -407,7 +408,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                                   className={tone(v, sd)}
                                   style={{ '--a': alB(v).toFixed(2) }}
                                 >
-                                  {v === 0 ? '·' : fmt(v, sd === 'n')}
+                                  {!D.openKnown ? '—' : v === 0 ? '·' : fmt(v, sd === 'n')}
                                   {pct != null && (
                                     <span className="pct">
                                       {pct >= 0 ? '+' : '−'}
