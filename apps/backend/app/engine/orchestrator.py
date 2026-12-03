@@ -88,6 +88,8 @@ class Orchestrator:
         # Change in OI is measured against this (as Sensibull/NSE do), never
         # against our own previous poll.
         self.prev_close_oi: dict[str, dict[float, dict]] = {}
+        # "index:expiry" -> trading day that baseline closed on (shown in the UI).
+        self.prev_close_date: dict[str, object] = {}
         # Feed health: when did we last ingest a candle, and via what source.
         self.last_candle_at: datetime | None = None
         self.feed_source: str = "websocket"  # "websocket" | "rest_fallback"
@@ -362,25 +364,48 @@ class Orchestrator:
         """Seed the prev-day OI baseline (from the DB on startup)."""
         self.prev_day_oi.update(baseline)
 
+    def _prev_close_day(self, index: str, expiry: str, basis: str) -> str | None:
+        """ISO date of the baseline's closing session, when known."""
+        day = self.prev_close_date.get(f"{index}:{expiry}")
+        return day.isoformat() if day is not None and basis != "unavailable" else None
+
     def _with_prev_close_change(self, index: str, expiry: str, raw_strikes: list[dict]):
         """Attach call/put OI change = current OI - previous day's close OI.
 
-        Returns (rows, basis). basis is "prev_close" when the baseline is
-        loaded, else "unavailable" with every change 0 -- a wrong baseline is
-        worse than none, so callers must not present those zeros as real.
+        Per strike and side the baseline is, in order:
+          1. `*_prev_oi` on the row: implied by the exchange's own OI change %
+             (WS snap quote), the figure NSE's option chain and Sensibull show;
+          2. the getOIData daily close loaded into `prev_close_oi`.
+
+        Returns (rows, basis). basis is "exchange" when every side came from
+        (1), "prev_close" when (2) filled any gap, else "unavailable" with
+        every change 0 -- a wrong baseline is worse than none, so callers must
+        not present those zeros as real.
         """
         base = self.prev_close_oi.get(f"{index}:{expiry}")
         rows = []
+        used_base = missing = False
         for r in raw_strikes:
             p = (base or {}).get(float(r.get("strike", 0)), {})
-            call_oi = float(r.get("call_oi", 0) or 0)
-            put_oi = float(r.get("put_oi", 0) or 0)
-            rows.append({
-                **r,
-                "call_oi_change": call_oi - p.get("call_oi", 0.0) if base else 0.0,
-                "put_oi_change": put_oi - p.get("put_oi", 0.0) if base else 0.0,
-            })
-        return rows, ("prev_close" if base else "unavailable")
+            row = {**r}
+            for side in ("call", "put"):
+                oi = float(r.get(f"{side}_oi", 0) or 0)
+                prev = r.get(f"{side}_prev_oi")
+                if prev is None and base is not None:
+                    prev, used_base = p.get(f"{side}_oi", 0.0), True
+                if prev is None:
+                    # No usable baseline for a side with no OI is harmless.
+                    missing = missing or oi > 0
+                    prev = oi
+                row[f"{side}_oi_change"] = oi - float(prev)
+            row.pop("call_prev_oi", None)
+            row.pop("put_prev_oi", None)
+            rows.append(row)
+        if missing:
+            for row in rows:
+                row["call_oi_change"] = row["put_oi_change"] = 0.0
+            return rows, "unavailable"
+        return rows, ("prev_close" if used_base else "exchange")
 
     def update_oi_analytics(self, index: str, chain: dict) -> None:
         """Fold a fresh option chain into PCR/MaxPain analytics + append a
@@ -411,6 +436,7 @@ class Orchestrator:
                 rows = [StrikeRow(**r) for r in enriched]
                 analytics = build_oi_analytics(index, expiry, spot, rows)
                 analytics.change_basis = basis
+                analytics.prev_close_date = self._prev_close_day(index, expiry, basis)
                 analytics.as_of = chain.get("as_of") or now.isoformat()
                 # Store per-expiry analytics
                 self.state.oi_analytics[f"{index}:{expiry}"] = analytics.model_dump()
@@ -443,6 +469,7 @@ class Orchestrator:
             rows = [StrikeRow(**r) for r in enriched]
             analytics = build_oi_analytics(index, chain.get("expiry", ""), chain.get("spot", 0.0), rows)
             analytics.change_basis = basis
+            analytics.prev_close_date = self._prev_close_day(index, chain.get("expiry", ""), basis)
             analytics.as_of = chain.get("as_of") or now.isoformat()
             self.state.oi_analytics[index] = analytics.model_dump()
 

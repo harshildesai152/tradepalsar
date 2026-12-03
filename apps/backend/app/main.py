@@ -713,6 +713,9 @@ async def _consume_feed(app: FastAPI) -> None:
                     base = await source.prev_day_oi(index, expiry)
                     if base:
                         orch.prev_close_oi[key] = base
+                        day = getattr(source, "prev_oi_date", {}).get(key)
+                        if day is not None:
+                            orch.prev_close_date[key] = day
                         prev_close_failed_at.pop(key, None)
                         logger.info("Prev-close OI loaded for %s (%d strikes)", key, len(base))
                     else:
@@ -745,6 +748,7 @@ async def _consume_feed(app: FastAPI) -> None:
                 if in_fetch_window:
                     if prev_close_day != today:
                         orch.prev_close_oi.clear()
+                        orch.prev_close_date.clear()
                         prev_close_failed_at.clear()
                         prev_close_day = today
                     # --- FETCH ---

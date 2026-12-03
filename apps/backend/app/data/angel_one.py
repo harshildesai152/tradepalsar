@@ -18,6 +18,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import struct
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -46,6 +48,33 @@ def _expiry_date(expiry: str):
     except (ValueError, AttributeError):
         return datetime.max.date()
 
+
+def _oi_change_pct(raw) -> float | None:
+    """Exchange OI change % from a SNAP_QUOTE tick, or None when unusable.
+
+    The exchange sends it as an 8-byte double, but SmartWebSocketV2 unpacks
+    bytes 139-147 as int64 ("q"), so the bits must be reinterpreted.
+    """
+    if raw is None:
+        return None
+    try:
+        pct = struct.unpack("<d", struct.pack("<q", int(raw)))[0]
+    except (struct.error, ValueError, OverflowError, TypeError):
+        return None
+    # <= -100 means prev OI is undefined; huge values are garbage packets.
+    if not math.isfinite(pct) or pct <= -100.0 or abs(pct) > 1e6:
+        return None
+    # A subnormal means `raw` was really a plain integer, not double bits.
+    if raw != 0 and abs(pct) < 1e-300:
+        return None
+    return pct
+
+
+def _prev_oi_from_pct(oi: float, pct: float) -> float:
+    """Previous-day close OI implied by current OI and the exchange's change %."""
+    return oi * 100.0 / (100.0 + pct)
+
+
 class AngelOneDataSource:
     def __init__(self, sector_map_file: str = SECTOR_MAP_FILE) -> None:
         self.settings = get_settings()
@@ -68,6 +97,8 @@ class AngelOneDataSource:
             name="Angel-General",
         )
         self._ws = None             # SmartWebSocketV2 client
+        # "INDEX:EXPIRY" -> trading day the prev_day_oi baseline closed on.
+        self.prev_oi_date: dict[str, object] = {}
         self._feed_token: str | None = None
         self._auth_token: str | None = None
         self._instruments: list[Instrument] = []
@@ -1058,6 +1089,8 @@ class AngelOneDataSource:
                 ltp = float(tick.get("last_traded_price", 0)) / 100.0
                 oi = float(tick.get("open_interest", 0) or tick.get("opn_interest", 0) or 0)
                 vol = float(tick.get("volume_trade_for_the_day", 0) or 0)
+                pct = _oi_change_pct(tick.get("open_interest_change_percentage"))
+                prev_oi = _prev_oi_from_pct(oi, pct) if oi > 0 and pct is not None else None
 
                 index_name = opt_info["index"]
                 expiry = opt_info["expiry"]
@@ -1077,6 +1110,7 @@ class AngelOneDataSource:
                             entry["call_ltp"] = ltp
                         if oi > 0:
                             entry["call_oi"] = oi
+                            entry["call_prev_oi"] = prev_oi
                         if vol > 0:
                             entry["call_volume"] = vol
                     else:
@@ -1084,6 +1118,7 @@ class AngelOneDataSource:
                             entry["put_ltp"] = ltp
                         if oi > 0:
                             entry["put_oi"] = oi
+                            entry["put_prev_oi"] = prev_oi
                         if vol > 0:
                             entry["put_volume"] = vol
                     entry["as_of"] = now_ist
@@ -1185,6 +1220,9 @@ class AngelOneDataSource:
                     "put_ltp": data.get("put_ltp", 0.0),
                     "call_volume": data.get("call_volume", 0.0),
                     "put_volume": data.get("put_volume", 0.0),
+                    # Exchange-implied prev close OI; None when the tick had no usable %.
+                    "call_prev_oi": data.get("call_prev_oi"),
+                    "put_prev_oi": data.get("put_prev_oi"),
                 })
 
             if not exp_map:
@@ -1220,6 +1258,7 @@ class AngelOneDataSource:
         start = (today - timedelta(days=10)).strftime("%Y-%m-%d 09:15")
         end = today.strftime("%Y-%m-%d 15:30")
         out: dict[float, dict] = {}
+        last_day = None
         for s in scrips:
             if (s.get("exch_seg") != exchange or s.get("instrumenttype") != "OPTIDX"
                     or s.get("name") != underlying or s.get("expiry", "").upper() != expiry.upper()):
@@ -1248,6 +1287,11 @@ class AngelOneDataSource:
             out.setdefault(strike, {"call_oi": 0.0, "put_oi": 0.0})[side] = (
                 float(prior[-1]["oi"]) if prior else 0.0
             )
+            if prior:
+                day = datetime.fromisoformat(prior[-1]["time"]).date()
+                last_day = day if last_day is None or day > last_day else last_day
+        if last_day is not None:
+            self.prev_oi_date[f"{index}:{expiry}"] = last_day
         return out
 
     # Stock-option OI read from the WS snap-quote RAM cache (free, no REST cost).

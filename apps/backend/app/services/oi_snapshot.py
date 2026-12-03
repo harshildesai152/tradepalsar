@@ -46,6 +46,7 @@ class Snapshot:
     source: str
     as_of: datetime | None
     change_basis: str | None = None
+    prev_close_date: str | None = None
 
 
 def format_indian_number(value: float) -> str:
@@ -132,6 +133,7 @@ def _build(index: str, data: dict, source: str, as_of: datetime | None) -> Snaps
         as_of=as_of,
         # Live rows say whether *_change is vs prev close; stored rows don't.
         change_basis=data.get("change_basis"),
+        prev_close_date=data.get("prev_close_date"),
     )
 
 
@@ -223,6 +225,7 @@ def to_response(snap: Snapshot) -> dict:
         "source": snap.source,
         "as_of": snap.as_of,
         "change_basis": snap.change_basis,
+        "prev_close_date": snap.prev_close_date,
         "total_oi": format_indian_number(total_oi),
         # None (not 0.0) when there is no baseline: "undefined" and "no
         # change" are different facts and the UI must be able to tell them

@@ -93,8 +93,12 @@ class OISnapshotResponse(OIChainTotals):
     )
     change_basis: str | None = Field(
         default=None,
-        description="prev_close: *_change is vs previous day's close OI. "
+        description="exchange: *_change is the exchange's change vs previous "
+        "day's close OI. prev_close: vs the stored previous-day close OI. "
         "unavailable: baseline not loaded, changes are 0. None: unknown (stored).",
+    )
+    prev_close_date: str | None = Field(
+        default=None, description="ISO date of the session the baseline closed on."
     )
 
     # Convenience fields the dashboard renders directly.

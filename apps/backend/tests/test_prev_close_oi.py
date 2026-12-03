@@ -70,6 +70,7 @@ def test_prev_day_oi_fails_whole_baseline_on_api_error():
             return self.resp
 
     src._get_scrip_master = scrips
+    src.prev_oi_date = {}
     src._general_pool = Pool({"status": False, "message": "rate"})
     with pytest.raises(RuntimeError):  # never a silent prev OI = 0
         asyncio.run(src.prev_day_oi("NIFTY 50", "08DEC2026"))
@@ -80,3 +81,56 @@ def test_prev_day_oi_fails_whole_baseline_on_api_error():
     ]})
     out = asyncio.run(src.prev_day_oi("NIFTY 50", "08DEC2026"))
     assert out[25600.0]["call_oi"] == 20.0  # last row before today
+    assert src.prev_oi_date["NIFTY 50:08DEC2026"].isoformat() == "2026-12-01"
+
+
+def _ws_pct_bits(pct):
+    """The int64 SmartWebSocketV2 hands us for the exchange's double OI change %."""
+    import struct
+    return struct.unpack("<q", struct.pack("<d", pct))[0]
+
+
+def test_ws_oi_change_pct_is_decoded_from_double_bits():
+    from app.data.angel_one import _oi_change_pct, _prev_oi_from_pct
+
+    assert _oi_change_pct(_ws_pct_bits(14.0)) == 14.0
+    assert _oi_change_pct(_ws_pct_bits(-4.8)) == -4.8
+    assert _oi_change_pct(_ws_pct_bits(-100.0)) is None  # prev undefined
+    assert _oi_change_pct(None) is None
+    assert _oi_change_pct(_ws_pct_bits(0.0)) == 0.0
+    assert _oi_change_pct(1400) is None  # plain int, not double bits
+    assert round(_prev_oi_from_pct(114.0, 14.0), 6) == 100.0
+
+
+def test_exchange_prev_oi_wins_over_stored_baseline():
+    orch = Orchestrator()
+    orch.prev_close_oi["NIFTY 50:08DEC2026"] = {25600.0: {"call_oi": 1.0, "put_oi": 1.0}}
+    chain = _chain(1140.0, 952.0)
+    chain["strikes"][0].update(call_prev_oi=1000.0, put_prev_oi=1000.0)
+    orch.update_oi_analytics("NIFTY 50", chain)
+    a = orch.state.oi_analytics["NIFTY 50"]
+    assert a["change_basis"] == "exchange"
+    assert a["total_call_oi_change"] == 140.0 and a["prev_total_call_oi"] == 1000.0
+    assert a["put_unwinding"] == -48.0 and a["put_unwinding_pct"] == -4.8
+
+
+def test_missing_exchange_prev_falls_back_to_stored_close():
+    orch = Orchestrator()
+    orch.prev_close_oi["NIFTY 50:08DEC2026"] = {25600.0: {"call_oi": 100.0, "put_oi": 100.0}}
+    orch.prev_close_date["NIFTY 50:08DEC2026"] = datetime(2026, 12, 2).date()
+    chain = _chain(150.0, 80.0)
+    chain["strikes"][0].update(call_prev_oi=None, put_prev_oi=90.0)
+    orch.update_oi_analytics("NIFTY 50", chain)
+    a = orch.state.oi_analytics["NIFTY 50"]
+    assert a["change_basis"] == "prev_close"
+    assert a["total_call_oi_change"] == 50.0 and a["total_put_oi_change"] == -10.0
+    assert a["prev_close_date"] == "2026-12-02"
+
+
+def test_partial_exchange_prev_without_baseline_is_unavailable():
+    orch = Orchestrator()
+    chain = _chain(150.0, 80.0)
+    chain["strikes"][0].update(call_prev_oi=100.0, put_prev_oi=None)
+    orch.update_oi_analytics("NIFTY 50", chain)
+    a = orch.state.oi_analytics["NIFTY 50"]
+    assert a["change_basis"] == "unavailable" and a["total_call_oi_change"] == 0.0

@@ -53,6 +53,32 @@ const formatPctVal = (pct, showSign = true) => {
   return `(${sign}${num.toFixed(1)}%)`;
 };
 
+// Unwinding is a reduction: always shown negative, whatever sign the source used.
+const negAbs = (v) => -Math.abs(parseChangeNumber(v));
+
+// "2026-12-02" -> "02 Dec"
+const formatPrevDate = (iso) => {
+  const m = typeof iso === "string" && iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(m[2]) - 1];
+  return mon ? `${m[3]} ${mon}` : null;
+};
+
+// Symmetric axis for the build-up charts: 5 evenly spaced ticks, one unit (L or Cr).
+const symmetricAxis = (maxAbs) => {
+  const half = Math.max(100000, maxAbs * 1.2) / 2;
+  const mag = 10 ** Math.floor(Math.log10(half));
+  const step = [1, 2, 2.5, 5, 10].map((k) => k * mag).find((v) => v >= half);
+  const max = step * 2;
+  const div = max >= 1e7 ? 1e7 : 1e5;
+  const unit = div === 1e7 ? "Cr" : "L";
+  return {
+    domain: [-max, max],
+    ticks: [-max, -step, 0, step, max],
+    format: (v) => (v === 0 ? "0" : `${v > 0 ? "+" : "-"}${Number((Math.abs(v) / div).toFixed(2))} ${unit}`),
+  };
+};
+
 function CustomStrikeTick({ x, y, payload, atmStrike }) {
   if (!payload || payload.value == null) return null;
   const strikeVal = payload.value;
@@ -173,10 +199,9 @@ function CustomBarValueLabel(props) {
     : (isPositive ? "#EF4444" : "#DC2626");
 
   const textX = x + width / 2;
-  // For positive bar (Build Up): y is top tip of bar -> 6px above (y - 6)
-  // For negative bar (Unwinding): y is 0-line, bottom tip is y + Math.abs(height) -> 14px below bottom tip
-  const absHeight = Math.abs(height || 0);
-  const textY = isPositive ? y - 6 : y + absHeight + 14;
+  // Above the bar's top edge (the zero line for a negative bar), so it never
+  // collides with the x-axis label under the chart.
+  const textY = Math.min(y, y + (height || 0)) - 6;
 
   return (
     <text
@@ -234,6 +259,10 @@ export function OiDistribution({
     call_change_pct: 0, put_change_pct: 0, oi_change_pct: 0,
     spot: 0, atm_strike: null,
   } : oiData;
+  const prevCloseLabel = `${formatPrevDate(displayData?.prev_close_date) || "prev day"} close`;
+  const pctBase = displayData?.startTime
+    ? `% of total OI at ${formatTimeAMPM(displayData.startTime)}`
+    : "% of previous day total OI";
   const [hoveredData, setHoveredData] = React.useState(null);
   const trackRef = React.useRef(null);
 
@@ -323,6 +352,11 @@ export function OiDistribution({
     // Fire if either handle actually moved from its position when drag started
     if (onRangeChangeRef.current && (currentStart !== dragStartRef.current || currentEnd !== dragEndRef.current)) {
       onRangeChangeRef.current(currentStart, currentEnd);
+    }
+    // Absolute OI is the end-time level and ignores the start, so a moved start
+    // handle would look like it filters nothing: show the window's change instead.
+    if (currentStart !== dragStartRef.current && currentStart > 0 && setViewByDistribution) {
+      setViewByDistribution("Change in OI");
     }
   });
 
@@ -795,7 +829,7 @@ export function OiDistribution({
               </span>
               {!displayData?.startTime && displayData?.change_basis === "unavailable" && (
                 <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                  Prev-day OI still loading. Changes not available yet.
+                  Prev data unavailable. OI change not shown.
                 </span>
               )}
               <svg className="w-3.5 h-3.5 text-muted-foreground/80 cursor-help" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
@@ -816,7 +850,7 @@ export function OiDistribution({
                   </span>
                 </div>
                 <span className="text-[10px] font-bold text-muted-foreground">
-                  {displayData?.startTime ? `Start (${formatTimeAMPM(displayData.startTime)})` : "Prev Total"}: {formatLakhsCr(displayData?.prev_total_put_oi, false)}
+                  {displayData?.startTime ? `Start (${formatTimeAMPM(displayData.startTime)})` : `Prev: ${prevCloseLabel}`}: {formatLakhsCr(displayData?.prev_total_put_oi, false)}
                 </span>
               </div>
 
@@ -852,7 +886,7 @@ export function OiDistribution({
                       {formatLakhsCr(displayData?.put_buildup, false)}
                     </span>
                   </div>
-                  <span title="% of the previous total OI on this side"
+                  <span title={pctBase}
                     className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
                     {formatPctVal(displayData?.put_buildup_pct)}
                   </span>
@@ -860,13 +894,13 @@ export function OiDistribution({
                 <div className="flex items-center justify-between bg-emerald-500/5 px-3 py-2 rounded-lg border border-emerald-500/20">
                   <div>
                     <span className="text-[9px] font-bold text-muted-foreground uppercase block">Put Unwinding</span>
-                    <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 font-mono">
-                      {formatLakhsCr(displayData?.put_unwinding)}
+                    <span className="text-xs font-black text-rose-600 dark:text-rose-400 font-mono">
+                      {formatLakhsCr(negAbs(displayData?.put_unwinding))}
                     </span>
                   </div>
-                  <span title="% of the previous total OI on this side"
-                    className="text-[10px] font-black text-emerald-600 dark:text-emerald-400 bg-emerald-500/20 px-1.5 py-0.5 rounded font-mono">
-                    {formatPctVal(displayData?.put_unwinding_pct)}
+                  <span title={pctBase}
+                    className="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-500/20 px-1.5 py-0.5 rounded font-mono">
+                    {formatPctVal(negAbs(displayData?.put_unwinding_pct))}
                   </span>
                 </div>
               </div>
@@ -882,7 +916,7 @@ export function OiDistribution({
                   </span>
                 </div>
                 <span className="text-[10px] font-bold text-muted-foreground">
-                  {displayData?.startTime ? `Start (${formatTimeAMPM(displayData.startTime)})` : "Prev Total"}: {formatLakhsCr(displayData?.prev_total_call_oi, false)}
+                  {displayData?.startTime ? `Start (${formatTimeAMPM(displayData.startTime)})` : `Prev: ${prevCloseLabel}`}: {formatLakhsCr(displayData?.prev_total_call_oi, false)}
                 </span>
               </div>
 
@@ -918,7 +952,7 @@ export function OiDistribution({
                       {formatLakhsCr(displayData?.call_buildup, false)}
                     </span>
                   </div>
-                  <span title="% of the previous total OI on this side"
+                  <span title={pctBase}
                     className="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-500/20 px-1.5 py-0.5 rounded font-mono">
                     {formatPctVal(displayData?.call_buildup_pct)}
                   </span>
@@ -927,12 +961,12 @@ export function OiDistribution({
                   <div>
                     <span className="text-[9px] font-bold text-muted-foreground uppercase block">Call Unwinding</span>
                     <span className="text-xs font-black text-rose-600 dark:text-rose-400 font-mono">
-                      {formatLakhsCr(displayData?.call_unwinding)}
+                      {formatLakhsCr(negAbs(displayData?.call_unwinding))}
                     </span>
                   </div>
-                  <span title="% of the previous total OI on this side"
+                  <span title={pctBase}
                     className="text-[10px] font-black text-rose-600 dark:text-rose-400 bg-rose-500/20 px-1.5 py-0.5 rounded font-mono">
-                    {formatPctVal(displayData?.call_unwinding_pct)}
+                    {formatPctVal(negAbs(displayData?.call_unwinding_pct))}
                   </span>
                 </div>
               </div>
@@ -960,7 +994,7 @@ export function OiDistribution({
               {(() => {
                 const absBuildUp = Math.abs(parseChangeNumber(displayData?.put_buildup));
                 const absUnwinding = Math.abs(parseChangeNumber(displayData?.put_unwinding));
-                const maxVal = Math.max(100000, Math.ceil(Math.max(absBuildUp, absUnwinding) * 1.35 / 100000) * 100000);
+                const axis = symmetricAxis(Math.max(absBuildUp, absUnwinding));
 
                 const putBarData = [
                   {
@@ -975,8 +1009,8 @@ export function OiDistribution({
                     name: "Put Unwinding",
                     label: "Put Unwinding (▼ DOWN)",
                     val: -absUnwinding,
-                    rawVal: displayData?.put_unwinding,
-                    pct: displayData?.put_unwinding_pct,
+                    rawVal: negAbs(displayData?.put_unwinding),
+                    pct: negAbs(displayData?.put_unwinding_pct),
                     isBuildup: false,
                   },
                 ];
@@ -1003,8 +1037,10 @@ export function OiDistribution({
                             tick={{ fill: "#10B981", fontSize: 10, fontWeight: "bold" }}
                           />
                           <YAxis
-                            domain={[-maxVal, maxVal]}
-                            tickFormatter={(v) => formatLakhsCr(v, true)}
+                            domain={axis.domain}
+                            ticks={axis.ticks}
+                            interval={0}
+                            tickFormatter={axis.format}
                             tick={{ fill: "rgba(148, 163, 184, 0.8)", fontSize: 9, fontFamily: "monospace" }}
                             tickLine={false}
                             axisLine={false}
@@ -1070,7 +1106,7 @@ export function OiDistribution({
               {(() => {
                 const absBuildUp = Math.abs(parseChangeNumber(displayData?.call_buildup));
                 const absUnwinding = Math.abs(parseChangeNumber(displayData?.call_unwinding));
-                const maxVal = Math.max(100000, Math.ceil(Math.max(absBuildUp, absUnwinding) * 1.35 / 100000) * 100000);
+                const axis = symmetricAxis(Math.max(absBuildUp, absUnwinding));
 
                 const callBarData = [
                   {
@@ -1085,8 +1121,8 @@ export function OiDistribution({
                     name: "Call Unwinding",
                     label: "Call Unwinding (▼ DOWN)",
                     val: -absUnwinding,
-                    rawVal: displayData?.call_unwinding,
-                    pct: displayData?.call_unwinding_pct,
+                    rawVal: negAbs(displayData?.call_unwinding),
+                    pct: negAbs(displayData?.call_unwinding_pct),
                     isBuildup: false,
                   },
                 ];
@@ -1113,8 +1149,10 @@ export function OiDistribution({
                             tick={{ fill: "#EF4444", fontSize: 10, fontWeight: "bold" }}
                           />
                           <YAxis
-                            domain={[-maxVal, maxVal]}
-                            tickFormatter={(v) => formatLakhsCr(v, true)}
+                            domain={axis.domain}
+                            ticks={axis.ticks}
+                            interval={0}
+                            tickFormatter={axis.format}
                             tick={{ fill: "rgba(148, 163, 184, 0.8)", fontSize: 9, fontFamily: "monospace" }}
                             tickLine={false}
                             axisLine={false}

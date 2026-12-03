@@ -54,9 +54,11 @@ class OIAnalytics(BaseModel):
     total_bears_oi: float = 0.0
     atm_strike: float
     strikes: list[StrikeRow]
+    # "exchange": *_change is the exchange's own change vs prev close (WS feed).
     # "prev_close": every *_change is vs the previous trading day's closing OI.
     # "unavailable": baseline not loaded yet, changes are 0 and must not be shown.
     change_basis: str = "unavailable"
+    prev_close_date: str | None = None  # ISO date the baseline closed on
     as_of: str | None = None  # when the underlying chain data was observed
 
 
