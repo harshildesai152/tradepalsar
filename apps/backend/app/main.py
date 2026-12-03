@@ -1319,6 +1319,7 @@ _cors = get_settings().cors_origin_list
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors,
+    allow_origin_regex=get_settings().cors_origin_regex or None,
     allow_credentials="*" not in _cors,  # cannot use credentials with wildcard
     allow_methods=["*"],
     allow_headers=["*"],

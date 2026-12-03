@@ -229,6 +229,12 @@ class Settings(BaseSettings):
         "http://localhost:5173"
     )
 
+    # This project's Vercel deployment / preview URLs (team-scoped, so another
+    # account's "tradepalsar-*" project cannot match). Full-match regex.
+    cors_origin_regex: str = (
+        r"https://tradepalsar-[a-z0-9-]+-harshildesai152-gmailcoms-projects\.vercel\.app"
+    )
+
     @property
     def cors_origin_list(self) -> list[str]:
         out = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
