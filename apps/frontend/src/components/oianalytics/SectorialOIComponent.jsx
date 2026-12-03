@@ -433,9 +433,11 @@ const istNowMin = () => {
 // Newest bucket that can exist now: 09:15-anchored 3-min grid, never past 15:30.
 const bucketNow = () => Math.min(CLOSE_MIN, Math.max(OPEN_MIN, OPEN_MIN + Math.floor((istNowMin() - OPEN_MIN) / BUCKET_MIN) * BUCKET_MIN));
 // Default trading date: today (IST), or the last weekday when the market is closed.
+// Before the 09:15 open today has no data yet, so the last session is shown in full.
 // (Exchange holidays are not known here; the date picker lets the user override.)
 const latestTradingDate = () => {
   const d = new Date(`${todayISO()}T12:00:00Z`);
+  if (istNowMin() < OPEN_MIN) d.setUTCDate(d.getUTCDate() - 1);
   while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
 };
@@ -1608,8 +1610,8 @@ const getCurrentMarketRange = (selectedDate) => {
 export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_API_URL, intradayApiUrl = INTRADAY_API_URL } = {}) {
   const [date, setDate] = useState(latestTradingDate);
   const [range, setRange] = useState(() => getCurrentMarketRange(date));
-  const [expList, setExpList] = useState(ALL_EXP); // expiries offered; replaced by the live list
-  const [expiries, setExpiries] = useState(ALL_EXP); // ids of the expiries included
+  const [expList, setExpList] = useState([]); // expiries offered: only the live stored list, never placeholders
+  const [expiries, setExpiries] = useState([]); // ids of the expiries included (none = all)
   const [order, setOrder] = useState("ranked");
   const [view, setView] = useState("bull"); // "bull": LONG SECTOR | "bear": SHORT SECTOR | "mix": LONG + SHORT
   const [selected, setSelected] = useState(null); // { sector, entry: "put" | "call" } -> Step 2
@@ -1678,8 +1680,14 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
 
   useEffect(() => {
     let live = true;
-    setLoading(true);
     setError(null);
+    // Today before 09:15 the window is empty (from = to): nothing stored yet, and the API rejects it.
+    if (toMin(queryRange.to) <= toMin(queryRange.from)) {
+      setRaw([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     fetchSectorOI({ ...queryRange, date, expiries: expKey.split(",") }, apiUrl)
       .then((d) => live && setRaw(d))
       .catch((e) => live && setError(e.message))
@@ -1742,7 +1750,7 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
           {asOf && <span className="tp-asof num">Data as of {new Date(asOf).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true })} IST{isLive ? "" : ` · ${date}`}</span>}
         </div>
         <div className="tp-controls">
-          <DateField value={date} onChange={setDate} />
+          <DateField value={date} onChange={(v) => { setDate(v); setRange(getCurrentMarketRange(v)); }} />
         </div>
       </div>
 

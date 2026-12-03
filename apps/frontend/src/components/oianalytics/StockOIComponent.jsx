@@ -91,8 +91,10 @@ function getInitialMarketRange() {
 // Trading date as YYYY-MM-DD in IST.
 const istISO = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(d);
 // Default date: today, stepping back over Saturday / Sunday (exchange holidays are not known here).
+// Before the 09:15 open today has no data yet, so the last session is shown in full.
 function latestTradingDate() {
   const d = new Date(`${istISO()}T12:00:00Z`);
+  if (istMinutes(new Date()) < OPEN_MIN) d.setUTCDate(d.getUTCDate() - 1);
   while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
   return d.toISOString().slice(0, 10);
 }
