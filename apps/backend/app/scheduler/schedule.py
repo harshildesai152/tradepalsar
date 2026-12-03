@@ -501,7 +501,10 @@ def build_scheduler(
         from app.core.config import get_settings
         if not get_settings().persistence_enabled:
             return
-        from app.db.repository import cleanup_stock_option_oi
+        from app.db.repository import cleanup_stock_option_oi, ensure_stock_option_oi_baseline
+        # Capture yesterday's per-strike close as the baseline BEFORE its rows go
+        # (covers an EOD job missed while the instance was asleep).
+        await ensure_stock_option_oi_baseline()
         await cleanup_stock_option_oi()
 
     scheduler.add_job(

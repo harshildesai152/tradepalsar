@@ -831,116 +831,136 @@ class AngelOneDataSource:
         logger.info("Loaded OPTSTK chains for %d stocks.", len(self._stk_opt_chains))
 
     async def fetch_stock_option_oi(
-        self, spots: dict[str, float], strikes_around: int = 5
+        self, spots: dict[str, float] | None = None, strikes_around: int | None = None
     ) -> dict[str, dict]:
-        """Total Call/Put OI per F&O stock, summed over ATM +/- N strikes.
+        """Total Call/Put OI per F&O stock for its nearest OPTSTK expiry.
 
-        `spots` is symbol -> last-known price (futures/equity LTP) used only to
-        centre the strike window; deep-OTM OI is thin so ATM +/- 5 captures ~95%
-        of the chain while keeping the sweep under Angel's rate limit. Collects
-        near-ATM OPTSTK tokens across ALL stocks and batches getMarketData FULL
-        50/call GLOBALLY (not per stock), so a full sweep is ~80 calls, not ~180.
+        Units: `call_oi` / `put_oi` are SHARES (Angel `opnInterest` is a
+        quantity -- the unit Sensibull shows). Never multiplied by lot or price.
+        `call_val` / `put_val` are the ₹ premium value sum(oi * ltp), shown
+        separately as "OI value ₹".
 
-        Returns symbol -> {call_oi, put_oi, call_val, put_val, expiry, spot}.
-        `call_val` / `put_val` are INR: sum(oi * lot_size * ltp) per side.
+        `strikes_around` 0/None = the FULL chain (default, matches Sensibull and
+        keeps the strike set fixed all day). N > 0 = ATM +/- N strikes around
+        `spots[symbol]`.
+
+        Every quote batch is independent: a failed / throttled batch only makes
+        the symbols it covered incomplete, and incomplete symbols are DROPPED
+        (see stock_oi_ingest.complete_only) instead of being saved low or as 0.
+
+        Spot (NSE equity) and futures (nearest FUTSTK) prices come from their own
+        tokens, each with its own previous close (`close` in Angel's FULL quote).
+
+        Returns symbol -> {call_oi, put_oi, call_val, put_val, strikes, expiry,
+        spot, spot_prev, fut, fut_prev, expected, received}.
         """
-        await self._ensure_stock_option_index()
+        from datetime import datetime as _dt
 
-        # Collect near-ATM tokens across every stock into one flat list (needed
-        # both for the strike window and as the REST fallback token list), plus
-        # the keep-strikes set per symbol used to filter WS snap-quote data.
-        tok_meta: dict[str, dict] = {}   # token -> {symbol, type, lot}
-        keep_by_symbol: dict[str, set[float]] = {}
+        from app.services.stock_oi_ingest import aggregate_quotes, complete_only
+
+        await self._ensure_stock_option_index()
+        settings = get_settings()
+        if strikes_around is None:
+            strikes_around = settings.stock_oi_strikes_around
+        spots = spots or {}
+
+        tok_meta: dict[str, dict] = {}  # token -> {symbol, strike, type, lot}
         for symbol, chain in self._stk_opt_chains.items():
-            spot = spots.get(symbol, 0.0)
-            if not spot or not chain["rows"]:
+            rows = chain.get("rows") or []
+            if not rows:
                 continue
-            all_strikes = sorted({r["strike"] for r in chain["rows"]})
-            atm = min(all_strikes, key=lambda k: abs(k - spot))
-            i = all_strikes.index(atm)
-            lo, hi = max(0, i - strikes_around), i + strikes_around + 1
-            keep = set(all_strikes[lo:hi])
-            keep_by_symbol[symbol] = keep
-            for r in chain["rows"]:
-                if r["strike"] in keep:
-                    tok_meta[r["token"]] = {
-                        "symbol": symbol, "type": r["type"], "lot": int(r.get("lot") or 1),
-                    }
+            keep = None
+            if strikes_around and strikes_around > 0:
+                spot = spots.get(symbol, 0.0)
+                if not spot:
+                    continue
+                all_strikes = sorted({r["strike"] for r in rows})
+                atm = min(all_strikes, key=lambda k: abs(k - spot))
+                i = all_strikes.index(atm)
+                keep = set(all_strikes[max(0, i - strikes_around): i + strikes_around + 1])
+            for r in rows:
+                if keep is not None and r["strike"] not in keep:
+                    continue
+                tok_meta[str(r["token"])] = {
+                    "symbol": symbol, "strike": r["strike"], "type": r["type"],
+                    "lot": int(r.get("lot") or 1),
+                }
+
+        quotes: list[dict] = []
+        tokens = list(tok_meta)
+        failed_batches = 0
+        for i in range(0, len(tokens), 50):
+            batch = tokens[i:i + 50]
+            try:
+                # General pool: this sweep must not drain the OI key that the
+                # 3-min index-OI buckets depend on.
+                md = await self._general_pool.execute(
+                    "getMarketData:OI",
+                    lambda c, toks=batch: c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
+                    retry_on_rate_limit=False,
+                )
+            except Exception as exc:  # one bad batch must not sink the sweep
+                failed_batches += 1
+                logger.warning("stock-OI batch %d failed: %r", i // 50, exc)
+                continue
+            fetched = ((md or {}).get("data") or {}).get("fetched") or []
+            if not fetched:
+                failed_batches += 1
+            quotes.extend(fetched)
+
+        agg = aggregate_quotes(tok_meta, quotes, settings.angel_oi_unit)
+        kept, dropped = complete_only(agg, settings.stock_oi_min_coverage)
+        if dropped:
+            logger.warning(
+                "stock-OI: %d symbol(s) incomplete this sweep (%d failed batches), not saved: %s",
+                len(dropped), failed_batches, ",".join(sorted(dropped)[:15]),
+            )
+
+        prices = await self._spot_and_futures_quotes()
 
         def _expiry_date(chain: dict):
             try:
-                from datetime import datetime
-                return datetime.strptime(str(chain.get("expiry", "")).upper(), "%d%b%Y").date()
+                return _dt.strptime(str(chain.get("expiry", "")).upper(), "%d%b%Y").date()
             except (ValueError, TypeError):
                 return None
 
-        result: dict[str, dict] = {
-            s: {
-                "call_oi": 0.0, "put_oi": 0.0,
-                "call_val": 0.0, "put_val": 0.0,
-                "expiry": _expiry_date(chain),
-                "spot": spots.get(s, 0.0),
-            }
-            for s, chain in self._stk_opt_chains.items()
-        }
+        for sym, rec in kept.items():
+            rec["expiry"] = _expiry_date(self._stk_opt_chains.get(sym, {}))
+            p = prices.get(sym, {})
+            rec["spot"] = p.get("spot", 0.0)
+            rec["spot_prev"] = p.get("spot_prev", 0.0)
+            rec["fut"] = p.get("fut", 0.0)
+            rec["fut_prev"] = p.get("fut_prev", 0.0)
+        return kept
 
-        # ---- Pass 1: WS snap-quote cache (free, no REST rate limit) ---------
-        rest_symbols: list[str] = []
-        for symbol, chain in self._stk_opt_chains.items():
-            spot = spots.get(symbol, 0.0)
-            if not spot or not chain["rows"]:
-                continue
-            live = self.get_live_stock_option_chain(symbol)
-            if live is None:
-                # WS data missing/stale -> fall back to REST for this symbol.
-                rest_symbols.append(symbol)
-                continue
-            row = result[symbol]
-            row["expiry"] = _expiry_date(chain) or row["expiry"]
-            keep = keep_by_symbol.get(symbol, set())
-            for s in live["strikes"]:
-                if s["strike"] not in keep:
+    async def _spot_and_futures_quotes(self) -> dict[str, dict]:
+        """symbol -> {spot, spot_prev, fut, fut_prev} from the equity and futures tokens.
+
+        ~10 FULL calls for ~210 stocks. A failure leaves the prices at 0 (the
+        API then reports them as unavailable) -- it never substitutes one
+        instrument's price for the other's.
+        """
+        if not self._instruments:
+            await self.load_instruments()
+        out: dict[str, dict] = {}
+        eq = {i.token: i.symbol for i in self._instruments if i.token}
+        fut = {i.fut_token: i.symbol for i in self._instruments if i.fut_token}
+        for exchange, tok_map, k, kp in (("NSE", eq, "spot", "spot_prev"), ("NFO", fut, "fut", "fut_prev")):
+            toks = list(tok_map)
+            for i in range(0, len(toks), 50):
+                try:
+                    md = await self._market_data(mode="FULL", exchange_tokens={exchange: toks[i:i + 50]})
+                except Exception as exc:
+                    logger.warning("stock-OI %s price batch failed: %r", exchange, exc)
                     continue
-                lot = int(s.get("lot") or 1)
-                call_oi = float(s.get("call_oi", 0) or 0)
-                put_oi = float(s.get("put_oi", 0) or 0)
-                call_ltp = float(s.get("call_ltp", 0) or 0)
-                put_ltp = float(s.get("put_ltp", 0) or 0)
-                row["call_oi"] += call_oi
-                row["put_oi"] += put_oi
-                row["call_val"] += call_oi * lot * call_ltp
-                row["put_val"] += put_oi * lot * put_ltp
-
-        # ---- Pass 2: REST fallback only for symbols WS couldn't cover -------
-        rest_tokens = [t for t, m in tok_meta.items() if m["symbol"] in rest_symbols]
-        if rest_tokens:
-            for i in range(0, len(rest_tokens), 50):
-                # General pool: this ~80-call sweep every minute must not drain
-                # the OI key that the 3-min index-OI buckets depend on.
-                md = await self._general_pool.execute(
-                    "getMarketData:OI",
-                    lambda c, toks=rest_tokens[i:i + 50]:
-                        c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
-                    retry_on_rate_limit=False,
-                )
-                for d in ((md.get("data") or {}).get("fetched") or []):
-                    meta = tok_meta.get(str(d.get("symbolToken")))
-                    if not meta or meta["symbol"] not in rest_symbols:
+                for d in (((md or {}).get("data") or {}).get("fetched") or []):
+                    sym = tok_map.get(str(d.get("symbolToken")))
+                    if not sym:
                         continue
-                    oi = float(d.get("opnInterest", 0) or 0)
-                    ltp = float(d.get("ltp", 0) or 0)
-                    val = oi * meta["lot"] * ltp
-                    row = result[meta["symbol"]]
-                    if meta["type"] == "CE":
-                        row["call_oi"] += oi
-                        row["call_val"] += val
-                    else:
-                        row["put_oi"] += oi
-                        row["put_val"] += val
-
-        # Drop stocks we never got a spot for (no tokens queried).
-        return {s: r for s, r in result.items()
-                if r["call_oi"] or r["put_oi"]}
+                    rec = out.setdefault(sym, {})
+                    rec[k] = float(d.get("ltp", 0) or 0)
+                    rec[kp] = float(d.get("close", 0) or 0)  # previous session close
+        return out
 
     async def fetch_indices(self) -> dict[str, dict]:
         """Fetch live index data (NIFTY 50, BANK NIFTY, FINNIFTY, MIDCPNIFTY,

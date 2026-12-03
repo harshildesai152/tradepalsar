@@ -98,6 +98,28 @@ class Settings(BaseSettings):
     # stock chart the trader compares against. OI always uses futures tokens.
     use_futures_prices: bool = False
 
+    # --- Stock option OI (Stock OI + Sectorial OI pages) ----------------------
+    # 0 = sum the FULL nearest-expiry chain (matches Sensibull / NSE totals and
+    # keeps the strike set fixed through the day). N > 0 = only ATM +/- N strikes
+    # (cheaper, but totals then cover only part of the chain).
+    stock_oi_strikes_around: int = 0
+    # Snapshot bucket size in minutes (buckets anchored at 09:15 IST).
+    stock_oi_bucket_minutes: int = 3
+    # Unit of Angel's `opnInterest` for NFO options. Angel reports quantity
+    # (shares), the same unit Sensibull shows. Set "contracts" only if a raw
+    # dump (scripts/dump_stock_oi.py) proves otherwise; values are then x lot.
+    angel_oi_unit: str = "shares"
+    # A symbol whose total OI moves more than this % between two consecutive
+    # snapshots is held back until the next sweep confirms it.
+    stock_oi_jump_pct: float = 25.0
+    # A symbol is saved only when at least this share of its option tokens
+    # came back in the sweep (a partial fetch must never look like an OI drop).
+    stock_oi_min_coverage: float = 0.98
+    # The legacy 5-min per-contract `sectorial_oi_snapshots` collector repeats
+    # the same Angel sweep. The sector endpoints read `stock_option_oi`, so it
+    # is off by default to give the REST budget to the full-chain sweep.
+    sectorial_snapshot_collector: bool = False
+
     # Persistence (Neon Postgres in production; SQLite for local/tests).
     # Neon example: postgresql+asyncpg://user:pass@ep-xxx.region.aws.neon.tech/db
     database_url: str = "sqlite+aiosqlite:///./doge.db"

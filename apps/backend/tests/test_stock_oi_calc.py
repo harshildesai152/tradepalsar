@@ -1,60 +1,66 @@
-"""Stock OI page API: build-up / unwinding are counted only inside [from, to]."""
-import asyncio
-from datetime import date, datetime, timedelta
+"""Stock-level OI math: per strike vs ONE reference, never summed bucket by bucket."""
+from datetime import date, datetime, time
 
-from app.api.routes import stock_oi_analytics as api
-from app.core.timeframes import IST
+from app.engine.stock_oi_calc import IST, range_summary, resolve_baseline, strike_changes
+from app.services.stock_oi_ingest import strikes_json
 
-D = date(2026, 12, 2)
-
-
-def _row(hh, mm, call, put, exp=date(2026, 12, 29)):
-    b = IST.localize(datetime(2026, 12, 2, hh, mm))
-    return {"bucket": b, "call_oi": call, "put_oi": put, "call_val": 0, "put_val": 0, "expiry": exp}
+EXP = date(2026, 12, 29)
 
 
-ROWS = [_row(9, 15, 110, 200), _row(10, 0, 150, 190), _row(11, 0, 120, 210), _row(12, 0, 130, 205)]
+def _row(hh, mm, strikes, exp=EXP):
+    return {
+        "bucket": datetime(2026, 12, 2, hh, mm, tzinfo=IST),
+        "call_oi": sum(v[0] for v in strikes.values()),
+        "put_oi": sum(v[1] for v in strikes.values()),
+        "strikes": strikes_json(strikes), "expiry": exp,
+    }
 
 
-def _run(monkeypatch, frm, to, baseline):
-    async def day(sym, td, exps):
-        return ROWS
-
-    async def base(sym, before=None):
-        return baseline
-
-    monkeypatch.setattr(api, "load_stock_option_oi_day", day)
-    monkeypatch.setattr(api, "load_stock_option_oi_baseline", base)
-    return asyncio.run(api.get_stock_oi(None, symbol="X", date=D.isoformat(), from_time=frm, to=to, expiries=None))
+BASE = {"strikes": strikes_json({"100": [60, 100, 0, 0], "110": [40, 100, 0, 0]}), "expiry": EXP}
+ROWS = [
+    _row(9, 15, {"100": [70, 100, 0, 0], "110": [40, 100, 0, 0]}),
+    _row(10, 0, {"100": [90, 100, 0, 0], "110": [60, 90, 0, 0]}),
+    _row(11, 0, {"100": [60, 120, 0, 0], "110": [40, 90, 0, 0]}),   # intraday noise reverts
+    _row(12, 0, {"100": [80, 110, 0, 0], "110": [30, 95, 0, 0]}),
+]
 
 
-def test_full_day_counts_opening_gap(monkeypatch):
-    r = _run(monkeypatch, "09:15", "15:40", {"call_oi": 100, "put_oi": 200, "expiry": date(2026, 12, 29)})
-    c = r["call"]
-    assert c["prevTotalOI"] == 100 and c["totalOI"] == 130
-    assert c["buildUp"] + c["unwinding"] == 130 - 100  # net = end - previous close
-    assert c["buildUp"] == 10 + 40 + 10 and c["unwinding"] == -30
+def test_full_day_per_strike_vs_previous_close():
+    s = range_summary(ROWS, BASE, time(9, 15), time(15, 30))
+    c = s["call"]
+    assert c["prevTotalOI"] == 100 and c["totalOI"] == 110
+    assert c["buildUp"] == 20 and c["unwinding"] == -10       # strike 100 +20, strike 110 -10
+    assert c["net"] == c["buildUp"] + c["unwinding"] == c["totalOI"] - c["prevTotalOI"]
+    assert abs(c["changePct"] - 10.0) < 1e-9
+    assert s["baseline_source"] == "prev_close"
+    assert s["as_of"].strftime("%H:%M") == "12:00"
 
 
-def test_sub_range_counts_only_inside_range(monkeypatch):
-    r = _run(monkeypatch, "10:30", "12:00", {"call_oi": 100, "put_oi": 200, "expiry": date(2026, 12, 29)})
-    c = r["call"]
-    # starts from the 10:00 observation (150), not from the previous close (100)
-    assert c["buildUp"] == 10 and c["unwinding"] == -30
-    assert c["prevTotalOI"] == 100  # % base stays the previous close
+def test_noise_is_not_counted_as_buildup():
+    # Bucket-by-bucket summing would report call build-up 20+20+... ; per strike it is 20.
+    s = range_summary(ROWS, BASE, time(9, 15), time(15, 30))
+    assert s["call"]["buildUp"] == 20
 
 
-def test_empty_range_is_zero_change_not_whole_day(monkeypatch):
-    r = _run(monkeypatch, "13:00", "13:30", {"call_oi": 100, "put_oi": 200, "expiry": date(2026, 12, 29)})
-    assert r["call"]["buildUp"] == 0 and r["call"]["unwinding"] == 0
-    assert r["call"]["totalOI"] == 130  # OI still as of the last observation
+def test_sub_range_starts_from_last_snapshot_before_it():
+    s = range_summary(ROWS, BASE, time(10, 30), time(12, 0))
+    c = s["call"]  # from 10:00 (90, 60) to 12:00 (80, 30)
+    assert c["buildUp"] == 0 and c["unwinding"] == -40
+    assert c["prevTotalOI"] == 100
 
 
-def test_baseline_of_expired_series_is_ignored(monkeypatch):
-    r = _run(monkeypatch, "09:15", "15:40", {"call_oi": 9999, "put_oi": 9999, "expiry": date(2026, 11, 24)})
-    assert r["call"]["prevTotalOI"] == 110  # day's first observation, not the expired month
+def test_empty_range_returns_none():
+    assert range_summary(ROWS, BASE, time(13, 0), time(13, 30)) is None
 
 
-def test_fut_prev_close_from_day_change():
-    assert abs(api._fut_prev_close([{"ltp": 0}, {"ltp": 110.0, "price_change_pct": 10.0}]) - 100.0) < 1e-9
-    assert api._fut_prev_close([]) == 0.0
+def test_expired_series_baseline_is_ignored():
+    stale = {"strikes": BASE["strikes"], "expiry": date(2026, 11, 24)}
+    prev, source = resolve_baseline(stale, ROWS)
+    assert source == "first_snapshot" and prev["100"][0] == 70
+
+
+def test_pcr_and_new_strike_counts_as_buildup():
+    b, u = strike_changes({"100": [5, 0], "120": [7, 0]}, {"100": [5, 0]}, "call")
+    assert (b, u) == (7, 0)
+    s = range_summary(ROWS, BASE, time(9, 15), time(15, 30))
+    assert abs(s["pcr"] - 205 / 110) < 1e-9

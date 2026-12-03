@@ -54,10 +54,12 @@ export const EXPIRIES = [{ id: "2026-10-27" }, { id: "2026-11-23" }];
 const ALL_EXP = EXPIRIES.map((e) => e.id);
 
 const MARKET_OPEN = "09:15";
-const MARKET_CLOSE = "15:40";
+const MARKET_CLOSE = "15:30"; // exchange close: the timeline never goes past it
+const BUCKET_MIN = 3;          // backend OI snapshot bucket, anchored at 09:15
 const BAR_MAX_PX = 176; // pixel height of the largest bar on either side
 const LAB_PX = 52;      // room for the sector name + percentage pill at each bar tip
 const GUTTER_PX = 54;   // left gutter for the % axis
+const NAME_ROW_PX = 24; // row under the plot that holds every sector name (same position for all)
 
 const toMin = (t) => {
   const [h, m] = t.split(":").map(Number);
@@ -422,13 +424,20 @@ export function fmtINR(v, { sign = false } = {}) {
 
 const toISO = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-const todayISO = () => toISO(new Date());
-// Default trading date: today, or the last weekday when the market is closed.
+// Market dates are IST whatever the viewer's (or server's) time zone is.
+const todayISO = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
+const istNowMin = () => {
+  const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  return Number(p.find((x) => x.type === "hour").value) * 60 + Number(p.find((x) => x.type === "minute").value);
+};
+// Newest bucket that can exist now: 09:15-anchored 3-min grid, never past 15:30.
+const bucketNow = () => Math.min(CLOSE_MIN, Math.max(OPEN_MIN, OPEN_MIN + Math.floor((istNowMin() - OPEN_MIN) / BUCKET_MIN) * BUCKET_MIN));
+// Default trading date: today (IST), or the last weekday when the market is closed.
 // (Exchange holidays are not known here; the date picker lets the user override.)
 const latestTradingDate = () => {
-  const d = new Date();
-  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() - 1);
-  return toISO(d);
+  const d = new Date(`${todayISO()}T12:00:00Z`);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
 };
 const daysTo = (expIso, dateIso) => {
   const [a, b, c] = expIso.split("-").map(Number);
@@ -517,10 +526,10 @@ const CSS = `
 .tp-col{position:relative;flex:1 1 0;min-width:64px;padding:0 6px;border-radius:10px;transition:background .15s}
 .tp-slots{display:flex;gap:6px}
 .tp-slot{flex:1 1 0;min-width:0}
-.tp-pair .tp-slots{justify-content:center;gap:6px}
-.tp-pair .tp-slot{flex:0 0 58px}
-.tp-pair .tp-bar{width:52px;max-width:none}
-.tp-pair .tp-pill{padding:2px 6px;font-size:12px}
+.tp-pair .tp-slots{justify-content:center;gap:4px}
+.tp-pair .tp-slot{flex:1 1 0;min-width:0}
+.tp-pair .tp-bar{width:80%;max-width:30px}
+.tp-pair .tp-pill{padding:2px 4px;font-size:10.5px}
 .tp-gname{position:absolute;left:0;right:0;text-align:center;font-size:10.5px;font-weight:700;letter-spacing:.05em;color:${COLORS.ink};white-space:nowrap;pointer-events:none;transition:opacity .15s}
 .tp-gname.tp-dim{opacity:.45}
 .tp-chart-h{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px 24px;margin-bottom:4px}
@@ -543,7 +552,7 @@ const CSS = `
 .tp-track.down{top:0;border-radius:0 0 12px 12px}
 .tp-track.put{background:${S1.putTrack}}
 .tp-track.call{background:${S1.callTrack}}
-.tp-pair .tp-track{width:52px;max-width:none}
+.tp-pair .tp-track{width:80%;max-width:30px}
 .tp-bar{position:relative;z-index:1;width:62%;max-width:52px;min-height:5px;transition:height .35s ease,filter .15s;animation:tpgrow .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,0s)}
 .tp-bar.up{border-radius:12px 12px 0 0;transform-origin:50% 100%}
 .tp-bar.down{border-radius:0 0 12px 12px;transform-origin:50% 0}
@@ -583,6 +592,8 @@ const CSS = `
 .tp-tl-track{position:relative;flex:1;height:30px;cursor:pointer;touch-action:manipulation}
 .tp-tl-rail{position:absolute;left:0;right:0;top:12px;height:6px;border-radius:3px;background:#D6E2F7}
 .tp-tl-fill{position:absolute;top:12px;height:6px;border-radius:3px;background:${TL_BLUE}}
+.tp-tl-future{position:absolute;top:12px;height:6px;border-radius:3px;background:repeating-linear-gradient(45deg,#EEF1F6 0 4px,#fff 4px 8px);pointer-events:none}
+.tp-asof{font-size:12px;font-weight:600;color:${COLORS.mute}}
 .tp-tl-hl{position:absolute;top:5px;width:2px;height:20px;margin-left:-1px;border-radius:1px;background:rgba(20,33,61,.3);pointer-events:none}
 .tp-tl-hv{position:absolute;top:-27px;transform:translateX(-50%);padding:3px 9px;border-radius:6px;background:${COLORS.ink};color:#fff;font-size:11.5px;font-weight:600;white-space:nowrap;pointer-events:none}
 .tp-tl-track input{position:absolute;left:-12px;width:calc(100% + 24px);top:0;height:30px;margin:0;background:none;pointer-events:none;-webkit-appearance:none;appearance:none}
@@ -774,7 +785,7 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   return (
     <div className="tp-scroll">
       <div className="tp-plot" ref={plotRef}
-        style={{ height: half * 2, minWidth: Math.max(720, slotCount * 68 + GUTTER_PX), "--lab": `${LAB_PX}px` }}
+        style={{ height: half * 2 + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${LAB_PX}px` }}
         onMouseLeave={leave}>
         <div className="tp-zone up" style={{ height: half, "--z": zone(kinds.up) }} />
         <div className="tp-zone down" style={{ top: half, height: half, "--z": zone(kinds.down) }} />
@@ -788,12 +799,10 @@ function MirrorChart({ columns, view, onSelect, selected }) {
         <div className="tp-cols">
           {columns.map((c, i) => {
             const slots = grouped ? c.slots : [c];
-            const maxUp = Math.max(0, ...slots.map((x) => (x.up ? barH(x.up) : 0)));
-            const maxDn = Math.max(0, ...slots.map((x) => (x.down ? barH(x.down) : 0)));
-            const hasUp = slots.some((x) => x.up);
             const dim = selected && c.sector && selected.sector !== c.sector ? " tp-dim" : "";
             return (
-              <div className={`tp-col${grouped && slots.length === 2 ? " tp-pair" : ""}`} key={i} style={grouped ? { flex: `${slots.length} 1 0`, minWidth: 64 * slots.length } : undefined}>
+              // Every sector is ONE column of the same width; a sector with two same-sign bars draws them side by side inside it.
+              <div className={`tp-col${grouped && slots.length === 2 ? " tp-pair" : ""}`} key={i} style={grouped ? { minWidth: 72 } : undefined}>
                 <div className="tp-slots">
                   {slots.map((x, j) => (
                     <div className="tp-slot" key={j}>
@@ -811,7 +820,8 @@ function MirrorChart({ columns, view, onSelect, selected }) {
                   ))}
                 </div>
                 {grouped && c.sector && (
-                  <div className={`tp-gname${dim}`} style={{ top: hasUp ? half - maxUp - 44 : half + maxDn + 32 }}>{c.sector}</div>
+                  // the sector name always sits in the same row, under the plot, for every sector
+                  <div className={`tp-gname${dim}`} style={{ top: half * 2 + 6 }}>{c.sector}</div>
                 )}
               </div>
             );
@@ -828,6 +838,9 @@ function MirrorChart({ columns, view, onSelect, selected }) {
             <div className="num">Previous day <b style={{ display: "inline" }}>{fmtINR(prev)}</b></div>
             <div className="num">Current <b style={{ display: "inline" }}>{fmtINR(cur)}</b></div>
             <div className="num">Net change <b style={{ display: "inline" }}>{fmtINR(cur - prev, { sign: true })}</b></div>
+            {tr.priceChgPct != null && <div className="num">Sector price <b style={{ display: "inline" }}>{fmtPct(tr.priceChgPct)}</b></div>}
+            {tr.bias && <div>Bias <b style={{ display: "inline" }}>{tr.bias}</b></div>}
+            <div style={{ fontSize: 11, opacity: 0.8 }}>Values: OI (shares) x spot, summed over the sector&apos;s stocks</div>
             <hr />
             <div>Click to open sector analytics</div>
           </div>
@@ -837,7 +850,7 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   );
 }
 
-const MIN_GAP = 5;
+const MIN_GAP = BUCKET_MIN;
 const QUICK = [
   ["Last 5 mins", 5], ["Last 10 mins", 10], ["Last 15 mins", 15], ["Last 30 mins", 30],
   ["Last 1 Hr", 60], ["Last 2 Hrs", 120], ["Last 3 Hrs", 180], ["Full Day", null],
@@ -847,9 +860,9 @@ const shortLabel = (m) => toLabel(minToTime(m)).replace(/^0/, "");
 /* Timeline. Tap or click ANYWHERE on the track and the END point jumps straight to that
    time (the start stays where it is; if you tap before the start, the start returns to the open). Drag either handle for fine control. The quick
    buttons set a window that ends at the current end point; Full Day resets it. */
-function Timeline({ range, onChange }) {
+function Timeline({ range, onChange, maxMin = CLOSE_MIN }) {
   const a = toMin(range.from);
-  const b = toMin(range.to);
+  const b = Math.min(toMin(range.to), maxMin); // never show a time with no data yet (or after 15:30)
   const span = CLOSE_MIN - OPEN_MIN;
   const trackRef = useRef(null);
   const [hover, setHover] = useState(null); // minutes under the cursor
@@ -858,18 +871,18 @@ function Timeline({ range, onChange }) {
   const minAt = (e) => {
     const r = trackRef.current.getBoundingClientRect();
     const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-    return Math.round((OPEN_MIN + f * span) / 5) * 5;
+    return OPEN_MIN + Math.round((f * span) / BUCKET_MIN) * BUCKET_MIN;
   };
   const setEnd = (m) => {
-    const end = Math.max(OPEN_MIN + MIN_GAP, Math.min(CLOSE_MIN, m));
+    const end = Math.max(OPEN_MIN + MIN_GAP, Math.min(maxMin, m));
     const start = a <= end - MIN_GAP ? a : OPEN_MIN; // tapping before the start reads the day so far
     onChange({ from: minToTime(start), to: minToTime(end) });
   };
   const quick = (n) =>
     n == null
-      ? onChange({ from: MARKET_OPEN, to: MARKET_CLOSE })
+      ? onChange({ from: MARKET_OPEN, to: minToTime(maxMin) })
       : onChange({ from: minToTime(Math.max(OPEN_MIN, b - n)), to: range.to });
-  const isActive = (n) => (n == null ? a === OPEN_MIN && b === CLOSE_MIN : b - a === n);
+  const isActive = (n) => (n == null ? a === OPEN_MIN && b === maxMin : b - a === n);
 
   return (
     <div className="tp-card tp-tl">
@@ -884,6 +897,7 @@ function Timeline({ range, onChange }) {
         >
           <div className="tp-tl-rail" />
           <div className="tp-tl-fill" style={{ left: pos(a), width: `${((b - a) / span) * 100}%` }} />
+          {maxMin < CLOSE_MIN && <div className="tp-tl-future" style={{ left: pos(maxMin), right: 0 }} title="No data yet" />}
           {hover != null && (
             <>
               <div className="tp-tl-hl" style={{ left: pos(hover) }} />
@@ -892,13 +906,13 @@ function Timeline({ range, onChange }) {
           )}
           <input
             type="range" aria-label="Start time"
-            min={OPEN_MIN} max={CLOSE_MIN} step={5} value={a}
+            min={OPEN_MIN} max={CLOSE_MIN} step={BUCKET_MIN} value={a}
             onChange={(e) => onChange({ from: minToTime(Math.min(+e.target.value, b - MIN_GAP)), to: range.to })}
           />
           <input
             type="range" aria-label="End time"
-            min={OPEN_MIN} max={CLOSE_MIN} step={5} value={b}
-            onChange={(e) => onChange({ from: range.from, to: minToTime(Math.max(+e.target.value, a + MIN_GAP)) })}
+            min={OPEN_MIN} max={CLOSE_MIN} step={BUCKET_MIN} value={b}
+            onChange={(e) => onChange({ from: range.from, to: minToTime(Math.min(maxMin, Math.max(+e.target.value, a + MIN_GAP))) })}
           />
         </div>
         <span className="tp-tl-lab end num">{shortLabel(b)}</span>
@@ -1353,9 +1367,10 @@ function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
   }, [sector, range, date, expKey, intradayApiUrl]);
 
   const W = measured || 640;
-  const ML = 68, MR = W < 560 ? 74 : 94, MT = 16, MB = 32;
-  const plotW = W - ML - MR, plotH = IH - MT - MB;
-  const pts = data ? data.points : [];
+  const MR = W < 560 ? 78 : 96, MT = 16, MB = 32;
+  const plotH = IH - MT - MB;
+  // Buckets the backend had no snapshot for come as null: they are left out and the line breaks there (no interpolation).
+  const pts = data ? data.points.filter((p) => p.put != null && p.call != null) : [];
   const n = pts.length;
   const hover = hoverRaw && hoverRaw.i < n ? hoverRaw : null;
   const t0 = toMin(range.from), t1 = toMin(range.to);
@@ -1369,10 +1384,24 @@ function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
   let hi = Math.max(0, ...put, ...call), lo = Math.min(0, ...put, ...call);
   const sp = hi - lo || 1;
   hi += sp * 0.08; lo -= sp * 0.08;
+  const ML = Math.max(56, 16 + 7 * Math.max(fmtAx(hi).length, fmtAx(lo).length)); // y labels never clipped
+  const plotW = W - ML - MR;
   const yy = (v) => MT + ((hi - v) / (hi - lo)) * plotH;
   const xx = (i) => ML + ((toMin(pts[i].t) - t0) / Math.max(1, t1 - t0)) * plotW;
-  const line = (arr) => arr.map((v, i) => `${i ? "L" : "M"}${xx(i).toFixed(1)},${yy(v).toFixed(1)}`).join("");
-  const area = (arr) => `${line(arr)}L${xx(n - 1).toFixed(1)},${yy(0).toFixed(1)}L${xx(0).toFixed(1)},${yy(0).toFixed(1)}Z`;
+  const brk = (i) => i === 0 || toMin(pts[i].t) - toMin(pts[i - 1].t) > BUCKET_MIN * 1.5;
+  const line = (arr) => arr.map((v, i) => `${brk(i) ? "M" : "L"}${xx(i).toFixed(1)},${yy(v).toFixed(1)}`).join("");
+  const area = (arr) => {
+    let d = "", s0 = 0;
+    for (let i = 0; i <= n; i++) {
+      if (i === n || (i > 0 && brk(i))) {
+        d += `M${xx(s0).toFixed(1)},${yy(0).toFixed(1)}`;
+        for (let k = s0; k < i; k++) d += `L${xx(k).toFixed(1)},${yy(arr[k]).toFixed(1)}`;
+        d += `L${xx(i - 1).toFixed(1)},${yy(0).toFixed(1)}Z`;
+        s0 = i;
+      }
+    }
+    return n ? d : "";
+  };
 
   const step = niceStep((hi - lo) / 4);
   const yTicks = [];
@@ -1424,7 +1453,7 @@ function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
         </div>
         <div className="tp-seg" role="group" aria-label="Chart unit">
           <button aria-pressed={mode === "pct"} onClick={() => setMode("pct")}>Change %</button>
-          <button aria-pressed={mode === "val"} onClick={() => setMode("val")}>OI value</button>
+          <button aria-pressed={mode === "val"} onClick={() => setMode("val")} title="OI change x spot, in ₹">OI value ₹</button>
         </div>
       </div>
       <div className="tp-ix-legend">
@@ -1569,24 +1598,11 @@ function SectorDetail({ sector, entry, range, date, expiries, detailApiUrl, intr
 
 /* ---------- PAGE --------------------------------------------------------- */
 
+// Live: 09:15 -> the newest bucket that can exist (the response's asOf then trims it to the newest stored one).
+// Past day: the full session 09:15 -> 15:30.
 const getCurrentMarketRange = (selectedDate) => {
-  const todayStr = todayISO();
-  if (selectedDate !== todayStr) {
-    return { from: MARKET_OPEN, to: MARKET_CLOSE };
-  }
-  const now = new Date();
-  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
-  const ist = new Date(utc + (3600000 * 5.5));
-  const h = ist.getHours();
-  const m = ist.getMinutes();
-  const curMin = h * 60 + m;
-  const openMin = toMin(MARKET_OPEN);
-  const closeMin = toMin(MARKET_CLOSE);
-
-  if (curMin < openMin) return { from: MARKET_OPEN, to: MARKET_OPEN };
-  if (curMin >= closeMin) return { from: MARKET_OPEN, to: MARKET_CLOSE };
-  const rounded = Math.floor(curMin / 5) * 5;
-  return { from: MARKET_OPEN, to: minToTime(rounded) };
+  if (selectedDate !== todayISO()) return { from: MARKET_OPEN, to: MARKET_CLOSE };
+  return { from: MARKET_OPEN, to: minToTime(Math.max(OPEN_MIN + BUCKET_MIN, bucketNow())) };
 };
 
 export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_API_URL, intradayApiUrl = INTRADAY_API_URL } = {}) {
@@ -1672,6 +1688,11 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   }, [queryRange, date, expKey, apiUrl]);
 
   const rows = useMemo(() => computeSectors(raw), [raw]);
+  // "Data as of" = the snapshot the backend actually used. Live: the timeline's right end stops there.
+  const asOf = raw && raw.length ? raw[0].asOf : null;
+  const isLive = date === todayISO();
+  const asOfMin = asOf ? toMin(new Date(asOf).toLocaleTimeString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })) : null;
+  const maxMin = isLive ? Math.min(bucketNow(), asOfMin ?? bucketNow()) : CLOSE_MIN;
   const columns = useMemo(() => buildColumns(rows, order, view), [rows, order, view]);
   const green = useMemo(() => buildGreen([...rows]), [rows]);
   const red = useMemo(() => buildRed([...rows]), [rows]);
@@ -1689,23 +1710,24 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   const tileOf = (l, it) => ({ l, r: it && it.row, v: it && pctOfItem(it), c: it ? textOf(it.kind) : COLORS.mute, tag: it ? nameOf(it.kind) : "" });
   const tiles = view === "bull"
     ? [
-        { l: "LONG BUILD UP SECTOR", n: green.length, c: S1.putText },
-        { l: "SHORT UNWINDING SECTORS", n: red.length, c: S1.callText },
+        { l: "PUT OI RISING SECTORS", n: green.length, c: S1.putText },
+        { l: "CALL OI FALLING SECTORS", n: red.length, c: S1.callText },
         { l: "Largest PUT OI rise", r: green[0], v: green[0]?.putPct, c: S1.putText },
         { l: "Largest CALL OI drop", r: red[0], v: red[0]?.callPct, c: S1.callText },
       ]
     : view === "bear"
     ? [
-        { l: "SHORT BUILD UP SECTOR", n: callUp.length, c: S1.callText },
-        { l: "LONG UNWINDING SECTOR", n: putDown.length, c: S1.putText },
+        { l: "CALL OI RISING SECTORS", n: callUp.length, c: S1.callText },
+        { l: "PUT OI FALLING SECTORS", n: putDown.length, c: S1.putText },
         { l: "Largest CALL OI rise", r: callUp[0], v: callUp[0]?.callPct, c: S1.callText },
         { l: "Largest PUT OI drop", r: putDown[0], v: putDown[0]?.putPct, c: S1.putText },
       ]
     : [
-        { l: "LONG SECTORS (PUT +)", n: rows.filter((r) => r.putPct > 0).length, c: S1.putText },
-        { l: "SHORT SECTORS (CALL +)", n: rows.filter((r) => r.callPct > 0).length, c: S1.callText },
+        // Bias from the backend: OI gap (put% - call%) AND the sector's price move must agree; otherwise Neutral.
+        { l: "LONG SECTORS (PUT > CALL, PRICE \u2191)", n: rows.filter((r) => r.bias === "LONG").length, c: S1.putText },
+        { l: "SHORT SECTORS (CALL > PUT, PRICE \u2193)", n: rows.filter((r) => r.bias === "SHORT").length, c: S1.callText },
+        { l: "NEUTRAL / MIXED", n: rows.filter((r) => r.stocks > 0 && r.bias !== "LONG" && r.bias !== "SHORT").length, c: COLORS.mute },
         tileOf("Strongest build-up", best),
-        tileOf("Deepest unwinding", deep),
       ];
   const hasBars = flat.some((c) => c.up || c.down);
   const chartTitle = { bull: "Long sectors", bear: "Short sectors", mix: "Long + Short combined" }[view];
@@ -1717,13 +1739,14 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
       <div className="tp-head">
         <div>
           <h1 className="tp-title">Sectorial OI</h1>
+          {asOf && <span className="tp-asof num">Data as of {new Date(asOf).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true })} IST{isLive ? "" : ` · ${date}`}</span>}
         </div>
         <div className="tp-controls">
           <DateField value={date} onChange={setDate} />
         </div>
       </div>
 
-      <Timeline range={range} onChange={(n) => setRange((r) => (r.from === n.from && r.to === n.to ? r : n))} />
+      <Timeline range={range} maxMin={maxMin} onChange={(n) => setRange((r) => (r.from === n.from && r.to === n.to ? r : n))} />
 
       <div className="tp-viewbar">
         <div className="tp-vtabs" role="group" aria-label="OI scenario">

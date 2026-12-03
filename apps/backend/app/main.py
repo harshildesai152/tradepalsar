@@ -1034,31 +1034,51 @@ async def _consume_feed(app: FastAPI) -> None:
         except Exception:
             logger.exception("failed to warm OI valid-expiry cache")
 
-    # Per-stock option-chain OI (Total Call/Put OI per F&O stock, ATM +/- 5).
-    # Sampled every ~60s and persisted on 1-min bucket rollover so the timed
-    # snapshot module can read each stock's OI at 09:15/09:30/... and at its
-    # breakout / CZ-breakout minute. Spots come from the futures-OI loop's last
-    # fetch (orch._latest_oi_raw) -- no extra futures call.
+    # Per-stock option-chain OI (Total Call/Put OI per F&O stock, FULL nearest
+    # expiry chain, in SHARES) + per-strike detail + own spot/futures prices.
+    # One snapshot per 3-min bucket anchored at 09:15 IST (STOCK_OI_BUCKET_MINUTES).
+    # Write-time checks: incomplete symbols are dropped inside the fetch, and a
+    # total that jumps > STOCK_OI_JUMP_PCT vs the last saved bucket is held back
+    # until the next sweep confirms it (stock_oi_ingest.screen_jumps).
     if hasattr(source, "fetch_stock_option_oi"):
 
         async def refresh_stock_option_oi():
             import time as _t
             from datetime import datetime as _dts
+            from datetime import time as _tm
             from app.core.timeframes import IST as _ISTs
-            from app.core.timeframes import MARKET_CLOSE as _MCs
             from app.core.timeframes import MARKET_OPEN as _MOs
             from app.db import repository as _repo_s
+            from app.services.stock_oi_ingest import bucket_of, screen_jumps
+
+            step = max(1, settings.stock_oi_bucket_minutes)
+            if settings.persistence_enabled:
+                try:
+                    await _repo_s.purge_legacy_stock_option_oi()
+                    await _repo_s.ensure_stock_option_oi_baseline()
+                except Exception:
+                    logger.exception("stock-OI: startup purge / baseline backfill failed")
 
             # Jitter so the heaviest sweep doesn't phase-align with the others.
             await asyncio.sleep(40 + random.uniform(0, 10))  # let refresh_oi populate spots first
             last_bucket = None
+            last_saved: dict[str, float] = {}
+            pending: dict[str, float] = {}
             while True:
                 started = _t.monotonic()
-                # Heaviest, lowest-priority sweep (~90 calls). Skip a cycle when
-                # the REST budget is nearly spent so critical calls keep headroom.
+                now = _dts.now(_ISTs)
+                # The final 15:30 bucket is still taken until 15:33 so the close is captured.
+                in_session = now.weekday() < 5 and _MOs <= now.time() <= _tm(15, 30 + step)
+                bucket = bucket_of(now, step) if in_session else None
+                if not in_session or bucket == last_bucket:
+                    await asyncio.sleep(10)
+                    continue
+                if last_bucket is None or last_bucket.date() != now.date():
+                    last_saved.clear()
+                    pending.clear()
                 if hasattr(source, "rest_budget_low") and await source.rest_budget_low():
-                    logger.warning("stock-OI: REST budget low; skipping cycle")
-                    await asyncio.sleep(60)
+                    logger.warning("stock-OI: REST budget low; skipping bucket %s", bucket.strftime("%H:%M"))
+                    await asyncio.sleep(20)
                     continue
                 try:
                     spots = {
@@ -1066,42 +1086,43 @@ async def _consume_feed(app: FastAPI) -> None:
                         for s, r in (getattr(orch, "_latest_oi_raw", {}) or {}).items()
                         if r.get("ltp")
                     }
-                    if spots:
-                        data = await source.fetch_stock_option_oi(spots, strikes_around=5)
-                        if data and settings.persistence_enabled and settings.persist_candles:
-                            now = _dts.now(_ISTs)
-                            in_session = now.weekday() < 5 and _MOs <= now.time() <= _MCs
-                            bucket = now.replace(second=0, microsecond=0)  # 1-min bucket
-                            if in_session and bucket != last_bucket:
-                                try:
-                                    n = await _repo_s.save_stock_option_oi(bucket, data)
-                                    last_bucket = bucket
-                                    logger.info(
-                                        "Persisted %d stock-OI rows @ %s",
-                                        n,
-                                        bucket.strftime("%H:%M"),
-                                    )
-                                except Exception:
-                                    logger.exception("stock-OI persist failed")
+                    data = await source.fetch_stock_option_oi(spots)
+                    accepted, flagged = screen_jumps(data or {}, last_saved, pending, settings.stock_oi_jump_pct)
+                    if flagged:
+                        logger.warning(
+                            "stock-OI %s: total OI jump > %.0f%% held for confirmation: %s",
+                            bucket.strftime("%H:%M"), settings.stock_oi_jump_pct, ",".join(flagged[:15]),
+                        )
+                    if accepted and settings.persistence_enabled and settings.persist_candles:
+                        n = await _repo_s.save_stock_option_oi(bucket, accepted)
+                        for sym, rec in accepted.items():
+                            last_saved[sym] = float(rec["call_oi"]) + float(rec["put_oi"])
+                        logger.info(
+                            "Persisted %d stock-OI rows @ %s (%.0fs)",
+                            n, bucket.strftime("%H:%M"), _t.monotonic() - started,
+                        )
+                    last_bucket = bucket
                 except Exception as e:
                     if is_rate_limited(e):
                         logger.warning("stock-OI refresh rate-limited; backing off")
                     else:
                         logger.exception("stock-OI refresh failed: %r", e)
-                # Aim for one sweep per minute; the sweep itself takes ~50s.
-                await asyncio.sleep(max(2.0, 60.0 - (_t.monotonic() - started)))
+                    await asyncio.sleep(15)
 
         app.state.tasks.append(asyncio.create_task(refresh_stock_option_oi()))
 
         # Sectorial OI (15 sector aggregates): independent 5-min per-contract
         # snapshots for /api/sectorial-oi. Reuses the stock-OI OPTSTK chain cache.
-        from app.services.sectorial_oi_service import sectorial_service as _sectorial_svc
+        # Off by default: the sector endpoints aggregate `stock_option_oi`, so
+        # this second sweep of the same contracts only spent REST budget.
+        if settings.sectorial_snapshot_collector:
+            from app.services.sectorial_oi_service import sectorial_service as _sectorial_svc
 
-        app.state.tasks.append(asyncio.create_task(
-            _sectorial_svc.run_collector(
-                source, lambda: getattr(orch, "_latest_oi_raw", {})
-            )
-        ))
+            app.state.tasks.append(asyncio.create_task(
+                _sectorial_svc.run_collector(
+                    source, lambda: getattr(orch, "_latest_oi_raw", {})
+                )
+            ))
 
     # Candle persistence is BUFFERED and flushed in batches -- one DB connection
     # per flush, not one per candle. A task-per-candle exhausted the Neon pool

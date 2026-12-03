@@ -258,13 +258,21 @@ class IndexOISummary5m(Base):
 
 
 class StockOptionOI(Base):
-    """Intraday per-stock option-chain OI totals, one row per (symbol, 1-min bucket).
+    """Intraday per-stock option-chain OI, one row per (symbol, snapshot bucket).
 
-    Total Call OI / Put OI summed over ATM +/- 5 strikes of each F&O stock's
-    nearest-expiry OPTSTK chain, sampled every minute so the timed snapshot
-    module (09:15, 09:30, ... plus each stock's breakout / CZ-breakout candle)
-    can read the exact minute. TTL table like oi_5m -- pruned after
-    CANDLE_RETENTION_DAYS. ~180 stocks x 375 min ~= 67k rows/day.
+    UNIT: call_oi / put_oi are SHARES (Angel `opnInterest` = quantity, the
+    unit Sensibull shows), summed over the FULL nearest-expiry OPTSTK chain
+    (STOCK_OI_STRIKES_AROUND=0). They are never multiplied by lot or price.
+
+    `strikes` holds the per-strike detail of the same snapshot as JSON
+    {strike: [ce_oi, pe_oi, ce_ltp, pe_ltp]}: one entry per (strike, CE/PE)
+    by construction, so a retry or duplicate quote can never double a strike,
+    and (symbol, bucket) is unique so a retried write replaces, never adds.
+    Build-up / unwinding are computed per strike from it.
+
+    spot / fut are the equity and futures LTPs from their OWN tokens, with
+    their own previous closes. Bucket = 3 min anchored at 09:15 IST.
+    ~210 stocks x 126 buckets ~= 26k rows/day; pruned to the last trading day.
     """
     __tablename__ = "stock_option_oi"
 
@@ -278,6 +286,11 @@ class StockOptionOI(Base):
     call_val: Mapped[float] = mapped_column(Float, default=0.0)
     put_val: Mapped[float] = mapped_column(Float, default=0.0)
     expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
+    strikes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    spot: Mapped[float] = mapped_column(Float, default=0.0)
+    spot_prev: Mapped[float] = mapped_column(Float, default=0.0)
+    fut: Mapped[float] = mapped_column(Float, default=0.0)
+    fut_prev: Mapped[float] = mapped_column(Float, default=0.0)
 
     __table_args__ = (
         UniqueConstraint("symbol", "bucket", name="uq_stockoi_symbol_bucket"),
@@ -301,6 +314,11 @@ class StockOptionOIBaseline(Base):
     call_val: Mapped[float] = mapped_column(Float, default=0.0)
     put_val: Mapped[float] = mapped_column(Float, default=0.0)
     expiry: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Per-strike closing OI {strike: [ce_oi, pe_oi, ce_ltp, pe_ltp]} -- the
+    # previous-day baseline every per-strike change is measured against.
+    strikes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Bucket the baseline was taken from (15:30 when the session ran to the end).
+    source_bucket: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (

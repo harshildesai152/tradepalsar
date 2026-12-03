@@ -45,7 +45,10 @@ STOCK_SECTOR_MAP: dict[str, str] = {
     "LTIM": "IT", "MPHASIS": "IT", "COFORGE": "IT", "PERSISTENT": "IT", "LTTS": "IT",
     # INFRA
     "LT": "INFRA", "ADANIPORTS": "INFRA", "GMRINFRA": "INFRA", "IRB": "INFRA",
-    "NCC": "INFRA", "POWERGRID": "INFRA", "NTPC": "INFRA",
+    "NCC": "INFRA",
+    # NTPC / POWERGRID are power utilities (NSE sector: Power); they were filed
+    # under INFRA, which left POWER without its two largest names.
+    "POWERGRID": "POWER", "NTPC": "POWER",
     # POWER
     "TATAPOWER": "POWER", "ADANIPOWER": "POWER", "ADANIGREEN": "POWER",
     "NHPC": "POWER", "SJVN": "POWER", "TORNTPOWER": "POWER", "JSWENERGY": "POWER",
