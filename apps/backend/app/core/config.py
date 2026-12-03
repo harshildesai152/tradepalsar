@@ -8,7 +8,7 @@ from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
-LIVE_FRONTEND_ORIGIN = "https://tradepalsar.vercel.app"
+LIVE_FRONTEND_ORIGINS = ("https://tradepalsar-theta.vercel.app", "https://tradepalsar.vercel.app")
 
 
 class Settings(BaseSettings):
@@ -222,6 +222,7 @@ class Settings(BaseSettings):
     # Defaults cover the deployed Vercel frontend + local dev. Override with the
     # CORS_ORIGINS env var (use "*" to allow any origin during early dev).
     cors_origins: str = (
+        "https://tradepalsar-theta.vercel.app,"
         "https://tradepalsar.vercel.app,"
         "https://stockmarket-tau.vercel.app,"
         "https://tradepalsarfrontend.vercel.app,"
@@ -240,8 +241,8 @@ class Settings(BaseSettings):
         out = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
         # The live frontend stays allowed even when CORS_ORIGINS overrides the
         # defaults: a list without it blocks login with a CORS error.
-        if "*" not in out and LIVE_FRONTEND_ORIGIN not in out:
-            out.append(LIVE_FRONTEND_ORIGIN)
+        if "*" not in out:
+            out += [o for o in LIVE_FRONTEND_ORIGINS if o not in out]
         return out
 
     # --- Auth ---------------------------------------------------------------
