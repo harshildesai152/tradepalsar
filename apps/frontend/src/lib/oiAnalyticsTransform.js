@@ -206,16 +206,15 @@ function resolveWindowIndices(labels, startIndex, endIndex, intradayTimes) {
   return { s, e };
 }
 
-// Range-filtered totals / changes / PCR / max-pain for the selected window.
-// Changes are the engine's period-over-period value at `endIndex` minus the one
-// at `startIndex`, which is exactly the OI added/unwound across the window.
+// Totals / changes / PCR / max-pain at the window's END bucket. Changes are
+// always vs the previous trading day's close: that baseline never moves with the
+// slider, so only the end handle (Current Total) changes the numbers.
 // Supports multi-expiry: if multiple expiries exist, we sum across all of them.
 export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
   const { labels, summaryByTime, strikesByTime, expiries, expiry } = normalized;
   if (labels.length === 0) return null;
 
-  const { s, e } = resolveWindowIndices(labels, startIndex, endIndex, intradayTimes);
-  const startRow = summaryByTime[labels[s]];
+  const { e } = resolveWindowIndices(labels, startIndex, endIndex, intradayTimes);
 
   let effectiveSummaryE = e;
   while (
@@ -230,35 +229,22 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
   const endRow = summaryByTime[labels[effectiveSummaryE]] || summaryByTime[labels[e]];
   if (!endRow) return null;
 
-  // Window starting at the open = "vs previous day": use the backend's change,
-  // which is current OI minus the previous trading day's closing OI.
-  const sameBucket = s === e || startIndex === 0;
-
   const totalCall = endRow.total_call_oi ?? 0;
   const totalPut = endRow.total_put_oi ?? 0;
   const totalOi = totalCall + totalPut;
 
   // Both summary changes 0 = no prev-close baseline: prev unknown, show 0.
   const summaryKnown = (endRow.total_call_oi_change ?? 0) !== 0 || (endRow.total_put_oi_change ?? 0) !== 0;
-  const prevTotalCall = sameBucket
-    ? (summaryKnown ? Math.max(0, totalCall - (endRow.total_call_oi_change ?? 0)) : 0)
-    : (startRow?.total_call_oi ?? Math.max(0, totalCall - (endRow.total_call_oi_change ?? 0)));
-  const prevTotalPut = sameBucket
-    ? (summaryKnown ? Math.max(0, totalPut - (endRow.total_put_oi_change ?? 0)) : 0)
-    : (startRow?.total_put_oi ?? Math.max(0, totalPut - (endRow.total_put_oi_change ?? 0)));
-
-  const callChange = sameBucket
-    ? (endRow.total_call_oi_change ?? 0)
-    : (totalCall - prevTotalCall);
-  const putChange = sameBucket
-    ? (endRow.total_put_oi_change ?? 0)
-    : (totalPut - prevTotalPut);
+  const prevTotalCall = summaryKnown ? Math.max(0, totalCall - (endRow.total_call_oi_change ?? 0)) : 0;
+  const prevTotalPut = summaryKnown ? Math.max(0, totalPut - (endRow.total_put_oi_change ?? 0)) : 0;
+  const callChange = endRow.total_call_oi_change ?? 0;
+  const putChange = endRow.total_put_oi_change ?? 0;
 
   const oiChangePct = totalOi > 0
     ? Math.round(((callChange ?? 0) + (putChange ?? 0)) / totalOi * 10000) / 100
     : null;
 
-  // Calculate Build Up and Unwinding per strike across window
+  // Build Up / Unwinding per strike vs the previous day's close
   let callBuildUp = 0;
   let callUnwinding = 0;
   let putBuildUp = 0;
@@ -275,55 +261,15 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
     }
   }
 
-  let effectiveS = s;
-  if (effectiveS > effectiveE) effectiveS = effectiveE;
-  while (effectiveS < effectiveE && (!strikesByTime[labels[effectiveS]] || strikesByTime[labels[effectiveS]].length === 0)) {
-    effectiveS++;
-  }
-
-  const startRows = effectiveS >= 0 && effectiveS < labels.length ? (strikesByTime[labels[effectiveS]] || []) : [];
   const endRows = effectiveE >= 0 && effectiveE < labels.length ? (strikesByTime[labels[effectiveE]] || []) : [];
 
   if (endRows.length > 0) {
-    if (sameBucket) {
-      changesVsPrevClose(labels, strikesByTime, effectiveE).byStrike.forEach(({ call: cChg, put: pChg }) => {
-        if (cChg > 0) callBuildUp += cChg;
-        else callUnwinding += cChg;
-        if (pChg > 0) putBuildUp += pChg;
-        else putUnwinding += pChg;
-      });
-    } else {
-      const startMap = new Map();
-      startRows.forEach((r) => {
-        const existing = startMap.get(r.strike) || { call_oi: 0, put_oi: 0 };
-        startMap.set(r.strike, {
-          call_oi: existing.call_oi + (r.call_oi || 0),
-          put_oi: existing.put_oi + (r.put_oi || 0),
-        });
-      });
-      const endMap = new Map();
-      endRows.forEach((r) => {
-        const existing = endMap.get(r.strike) || { call_oi: 0, put_oi: 0 };
-        endMap.set(r.strike, {
-          call_oi: existing.call_oi + (r.call_oi || 0),
-          put_oi: existing.put_oi + (r.put_oi || 0),
-        });
-      });
-
-      const allStrikes = new Set([...startMap.keys(), ...endMap.keys()]);
-      allStrikes.forEach((strike) => {
-        const sv = startMap.get(strike) || { call_oi: 0, put_oi: 0 };
-        const ev = endMap.get(strike) || { call_oi: 0, put_oi: 0 };
-        const cChg = ev.call_oi - sv.call_oi;
-        const pChg = ev.put_oi - sv.put_oi;
-
-        if (cChg > 0) callBuildUp += cChg;
-        else callUnwinding += cChg;
-
-        if (pChg > 0) putBuildUp += pChg;
-        else putUnwinding += pChg;
-      });
-    }
+    changesVsPrevClose(labels, strikesByTime, effectiveE).byStrike.forEach(({ call: cChg, put: pChg }) => {
+      if (cChg > 0) callBuildUp += cChg;
+      else callUnwinding += cChg;
+      if (pChg > 0) putBuildUp += pChg;
+      else putUnwinding += pChg;
+    });
   } else {
     // Fallback if strike-wise data is not loaded yet
     callBuildUp = callChange > 0 ? callChange : 0;
@@ -347,7 +293,7 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
     expiry,
     expiries,
     // null start = baseline is the previous day's close, not a bucket.
-    startTime: sameBucket ? null : labels[s],
+    startTime: null,
     endTime: labels[e],
     spot: endRow.spot,
     atm_strike: endRow.atm_strike,
@@ -547,7 +493,8 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
   const { labels, summaryByTime, strikesByTime } = normalized;
   if (!labels || labels.length === 0) return null;
 
-  const { s, e } = resolveWindowIndices(labels, startIndex, endIndex, intradayTimes);
+  // Only the end handle matters: every change is vs the previous day's close.
+  const { e } = resolveWindowIndices(labels, startIndex, endIndex, intradayTimes);
   let effectiveE = e;
   while (effectiveE >= 0 && (!strikesByTime[labels[effectiveE]] || strikesByTime[labels[effectiveE]].length === 0)) {
     effectiveE--;
@@ -562,22 +509,6 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
 
   const endRows = strikesByTime[labels[effectiveE]] || [];
 
-  let effectiveS = s;
-  if (effectiveS > effectiveE) effectiveS = effectiveE;
-  while (effectiveS < effectiveE && (!strikesByTime[labels[effectiveS]] || strikesByTime[labels[effectiveS]].length === 0)) {
-    effectiveS++;
-  }
-  const startRows = strikesByTime[labels[effectiveS]] || [];
-
-  const startMap = new Map();
-  startRows.forEach((r) => {
-    const existing = startMap.get(r.strike) || { call_oi: 0, put_oi: 0 };
-    startMap.set(r.strike, {
-      call_oi: existing.call_oi + (r.call_oi || 0),
-      put_oi: existing.put_oi + (r.put_oi || 0),
-    });
-  });
-
   const endMap = new Map();
   endRows.forEach((r) => {
     const existing = endMap.get(r.strike) || { call_oi: 0, put_oi: 0 };
@@ -587,7 +518,7 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
     });
   });
 
-  let strikes = Array.from(new Set([...startMap.keys(), ...endMap.keys()])).sort((a, b) => a - b);
+  let strikes = Array.from(endMap.keys()).sort((a, b) => a - b);
   const strikeCountStr = String(strikeCount);
 
   if (strikeCountStr !== "Show All") {
@@ -604,11 +535,8 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
     }
   }
 
-  const sameBucket = s === e || startIndex === 0;
   let callOiSum = 0;
   let putOiSum = 0;
-  let startCallSum = 0;
-  let startPutSum = 0;
   let callChgSum = 0;
   let putChgSum = 0;
   let callBuildUpSum = 0;
@@ -616,23 +544,15 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
   let putBuildUpSum = 0;
   let putUnwindSum = 0;
 
-  const prevCloseChg = sameBucket ? changesVsPrevClose(labels, strikesByTime, effectiveE) : null;
+  const prevCloseChg = changesVsPrevClose(labels, strikesByTime, effectiveE);
 
   strikes.forEach((k) => {
     const ev = endMap.get(k) || { call_oi: 0, put_oi: 0 };
-    const sv = startMap.get(k) || { call_oi: 0, put_oi: 0 };
-    const endCall = ev.call_oi;
-    const endPut = ev.put_oi;
-    const startCall = sv.call_oi;
-    const startPut = sv.put_oi;
+    const callChg = prevCloseChg.byStrike.get(k)?.call ?? 0;
+    const putChg = prevCloseChg.byStrike.get(k)?.put ?? 0;
 
-    const callChg = sameBucket ? (prevCloseChg.byStrike.get(k)?.call ?? 0) : endCall - startCall;
-    const putChg = sameBucket ? (prevCloseChg.byStrike.get(k)?.put ?? 0) : endPut - startPut;
-
-    callOiSum += endCall;
-    putOiSum += endPut;
-    startCallSum += startCall;
-    startPutSum += startPut;
+    callOiSum += ev.call_oi;
+    putOiSum += ev.put_oi;
     callChgSum += callChg;
     putChgSum += putChg;
 
@@ -667,8 +587,8 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
   }
 
   // No baseline today -> prev unknown: 0, never a copy of the current total.
-  const prevCall = sameBucket ? (prevCloseChg.known ? Math.max(0, callOiSum - callChgSum) : 0) : startCallSum;
-  const prevPut = sameBucket ? (prevCloseChg.known ? Math.max(0, putOiSum - putChgSum) : 0) : startPutSum;
+  const prevCall = prevCloseChg.known ? Math.max(0, callOiSum - callChgSum) : 0;
+  const prevPut = prevCloseChg.known ? Math.max(0, putOiSum - putChgSum) : 0;
 
   const totalBullsOi = putBuildUpSum + Math.abs(callUnwindSum);
   const totalBearsOi = callBuildUpSum + Math.abs(putUnwindSum);
