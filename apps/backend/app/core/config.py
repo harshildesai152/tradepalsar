@@ -8,6 +8,9 @@ from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+LIVE_FRONTEND_ORIGIN = "https://tradepalsar.vercel.app"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
@@ -219,6 +222,7 @@ class Settings(BaseSettings):
     # Defaults cover the deployed Vercel frontend + local dev. Override with the
     # CORS_ORIGINS env var (use "*" to allow any origin during early dev).
     cors_origins: str = (
+        "https://tradepalsar.vercel.app,"
         "https://stockmarket-tau.vercel.app,"
         "https://tradepalsarfrontend.vercel.app,"
         "http://localhost:3000,"
@@ -227,7 +231,12 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        out = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        # The live frontend stays allowed even when CORS_ORIGINS overrides the
+        # defaults: a list without it blocks login with a CORS error.
+        if "*" not in out and LIVE_FRONTEND_ORIGIN not in out:
+            out.append(LIVE_FRONTEND_ORIGIN)
+        return out
 
     # --- Auth ---------------------------------------------------------------
     # Secret for signing JWTs. MUST be overridden in prod via JWT_SECRET.
