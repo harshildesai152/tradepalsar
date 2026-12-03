@@ -126,6 +126,42 @@ function getHHMM(val) {
   return (p.length > 1 ? p[1] : p[0]).substring(0, 5);
 }
 
+// Per-strike OI change vs the previous day's close at bucket `endIdx`, summed
+// across expiries: strike -> { call, put }. Buckets stored while the backend had
+// no prev-close baseline carry all-zero changes; the baseline is constant for
+// the day, so it is recovered from the latest earlier bucket that has one
+// (prev = oi - change) instead of reporting a flat zero.
+function changesVsPrevClose(labels, strikesByTime, endIdx) {
+  const sumByStrike = (rows, fn) => {
+    const m = new Map();
+    rows.forEach((r) => {
+      const [c, p] = fn(r);
+      const cur = m.get(r.strike) || { call: 0, put: 0 };
+      m.set(r.strike, { call: cur.call + c, put: cur.put + p });
+    });
+    return m;
+  };
+  const hasChange = (rows) => rows.some((r) => (r.call_oi_change || 0) !== 0 || (r.put_oi_change || 0) !== 0);
+  const endRows = strikesByTime[labels[endIdx]] || [];
+  if (endRows.length === 0 || hasChange(endRows)) {
+    return sumByStrike(endRows, (r) => [r.call_oi_change || 0, r.put_oi_change || 0]);
+  }
+  for (let i = endIdx - 1; i >= 0; i--) {
+    const rows = strikesByTime[labels[i]] || [];
+    if (!hasChange(rows)) continue;
+    const prev = sumByStrike(rows, (r) => [(r.call_oi || 0) - (r.call_oi_change || 0), (r.put_oi || 0) - (r.put_oi_change || 0)]);
+    const end = sumByStrike(endRows, (r) => [r.call_oi || 0, r.put_oi || 0]);
+    const out = new Map();
+    // A strike missing from the baseline bucket has no known prev: change 0.
+    end.forEach((v, k) => {
+      const b = prev.get(k);
+      out.set(k, b ? { call: v.call - b.call, put: v.put - b.put } : { call: 0, put: 0 });
+    });
+    return out;
+  }
+  return sumByStrike(endRows, () => [0, 0]); // no baseline anywhere today
+}
+
 function resolveWindowIndices(labels, startIndex, endIndex, intradayTimes) {
   if (!labels || labels.length === 0) return { s: 0, e: 0 };
 
@@ -247,9 +283,7 @@ export function windowSummary(normalized, startIndex, endIndex, intradayTimes) {
 
   if (endRows.length > 0) {
     if (sameBucket) {
-      endRows.forEach((r) => {
-        const cChg = r.call_oi_change || 0;
-        const pChg = r.put_oi_change || 0;
+      changesVsPrevClose(labels, strikesByTime, effectiveE).forEach(({ call: cChg, put: pChg }) => {
         if (cChg > 0) callBuildUp += cChg;
         else callUnwinding += cChg;
         if (pChg > 0) putBuildUp += pChg;
@@ -465,6 +499,7 @@ export function strikeDistribution(normalized, startIndex, endIndex, viewBy, cen
   const strikes = Array.from(new Set([...startMap.keys(), ...endMap.keys()])).sort((a, b) => a - b);
   const sameBucket = s === e || startIndex === 0;
   const isChange = viewBy === "Change in OI";
+  const prevCloseChg = sameBucket ? changesVsPrevClose(labels, strikesByTime, effectiveE) : null;
 
   let rows = strikes.map((strike) => {
     const sv = startMap.get(strike);
@@ -474,8 +509,8 @@ export function strikeDistribution(normalized, startIndex, endIndex, viewBy, cen
     const startCall = sv?.call_oi ?? 0;
     const startPut = sv?.put_oi ?? 0;
 
-    const callChange = sameBucket ? (ev?.call_oi_change ?? 0) : endCall - startCall;
-    const putChange = sameBucket ? (ev?.put_oi_change ?? 0) : endPut - startPut;
+    const callChange = sameBucket ? (prevCloseChg.get(strike)?.call ?? 0) : endCall - startCall;
+    const putChange = sameBucket ? (prevCloseChg.get(strike)?.put ?? 0) : endPut - startPut;
 
     return {
       strike,
@@ -578,7 +613,7 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
   let putBuildUpSum = 0;
   let putUnwindSum = 0;
 
-  const endRowStrikeMap = new Map((endRows || []).map(r => [r.strike, r]));
+  const prevCloseChg = sameBucket ? changesVsPrevClose(labels, strikesByTime, effectiveE) : null;
 
   strikes.forEach((k) => {
     const ev = endMap.get(k) || { call_oi: 0, put_oi: 0 };
@@ -588,9 +623,8 @@ export function getFilteredStrikeStats(normalized, startIndex, endIndex, strikeC
     const startCall = sv.call_oi;
     const startPut = sv.put_oi;
 
-    const rEv = endRowStrikeMap.get(k);
-    const callChg = sameBucket ? (rEv?.call_oi_change || 0) : endCall - startCall;
-    const putChg = sameBucket ? (rEv?.put_oi_change || 0) : endPut - startPut;
+    const callChg = sameBucket ? (prevCloseChg.get(k)?.call ?? 0) : endCall - startCall;
+    const putChg = sameBucket ? (prevCloseChg.get(k)?.put ?? 0) : endPut - startPut;
 
     callOiSum += endCall;
     putOiSum += endPut;

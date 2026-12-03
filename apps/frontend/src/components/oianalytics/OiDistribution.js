@@ -353,11 +353,6 @@ export function OiDistribution({
     if (onRangeChangeRef.current && (currentStart !== dragStartRef.current || currentEnd !== dragEndRef.current)) {
       onRangeChangeRef.current(currentStart, currentEnd);
     }
-    // Absolute OI is the end-time level and ignores the start, so a moved start
-    // handle would look like it filters nothing: show the window's change instead.
-    if (currentStart !== dragStartRef.current && currentStart > 0 && setViewByDistribution) {
-      setViewByDistribution("Change in OI");
-    }
   });
 
   // Track dragging state in a ref for the mouseMove handler
