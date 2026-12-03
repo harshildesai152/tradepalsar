@@ -32,6 +32,9 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     cols.push({ a: s, b: Math.min(s + n - 1, t) });
   }
 
+  // A column with no stored bucket is "no data", not "no change".
+  const missing = (c) => !c.base && D.real && !D.real.slice(c.a, c.b + 1).some(Boolean);
+
   const ai = atmIdx(D, t);
   const range = S.range || 10;
   const lo = Math.max(0, ai - range);
@@ -302,6 +305,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                   {timeOf(c.b, D.timestamps)}
                   {c.base && <span className="bh">OI</span>}
                   {!c.base && c.b === D.liveSlot && <span className="bh">live</span>}
+                  {missing(c) && <span className="bh" title="No bucket stored for this time (collector gap)">no data</span>}
                 </th>
               ))}
             </tr>
@@ -449,8 +453,8 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                                   className={`${tone(v, q ? 'p' : 'c')}${dark(v)}`}
                                   style={{ '--a': al(v).toFixed(2) }}
                                 >
-                                  {v === 0 ? '·' : fmt(v, true)}
-                                  {pctVal != null && (
+                                  {missing(c) ? '—' : v === 0 ? '·' : fmt(v, true)}
+                                  {pctVal != null && !missing(c) && (
                                     <span className="pct">
                                       {pctVal >= 0 ? '+' : '−'}
                                       {Math.abs(pctVal).toFixed(1)}%
@@ -480,8 +484,8 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                         }}
                         onMouseMove={(e) => handleCellMouseMove(i, c, e)}
                       >
-                        <span dangerouslySetInnerHTML={{ __html: lab(v) }} />
-                        {pctVal != null && (
+                        <span dangerouslySetInnerHTML={{ __html: missing(c) ? '—' : lab(v) }} />
+                        {pctVal != null && !missing(c) && (
                           <span className="pct">
                             {pctVal >= 0 ? '+' : '−'}
                             {Math.abs(pctVal).toFixed(1)}%

@@ -648,7 +648,8 @@ class AngelOneDataSource:
         return sorted(expiries, key=ek)
 
     async def fetch_option_chain_multi(
-        self, index: str, expiries: list[str], strikes_around: int | None = None, spot: float | None = None
+        self, index: str, expiries: list[str], strikes_around: int | None = None, spot: float | None = None,
+        retry_on_rate_limit: bool = False,
     ) -> dict:
         """Fetch the strike-wise Call/Put OI chain for an index for MULTIPLE expiries.
 
@@ -727,7 +728,7 @@ class AngelOneDataSource:
                 "getMarketData:OI",
                 lambda c, ex=exchange, toks=all_tokens[i:i + 50]:
                     c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
-                retry_on_rate_limit=False,
+                retry_on_rate_limit=retry_on_rate_limit,
             )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 fetched[str(d.get("symbolToken"))] = d
@@ -1309,6 +1310,12 @@ class AngelOneDataSource:
         end = today.strftime("%Y-%m-%d 15:30")
         out: dict[float, dict] = {}
         last_day = None
+        # Per-contract results survive a failed attempt, so a retry only asks
+        # for the contracts still missing (a full restart re-spent ~300 calls
+        # every 10 min and starved every other REST user).
+        memo = getattr(self, "_prev_oi_memo", None)
+        if memo is None or memo.get("day") != today:
+            memo = self._prev_oi_memo = {"day": today}
         for s in scrips:
             if (s.get("exch_seg") != exchange or s.get("instrumenttype") != "OPTIDX"
                     or s.get("name") != underlying or s.get("expiry", "").upper() != expiry.upper()):
@@ -1316,23 +1323,31 @@ class AngelOneDataSource:
             side = "call_oi" if s["symbol"].endswith("CE") else "put_oi" if s["symbol"].endswith("PE") else None
             if side is None:
                 continue
-            # General pool: ~300 calls here must not eat the OI pool's budget,
-            # whose 3-min collection calls don't retry on rate limit.
-            resp = await self._general_pool.execute(
-                "getOIData",
-                lambda c, tok=str(s["token"]): c.getOIData({
-                    "exchange": exchange, "symboltoken": tok,
-                    "interval": "ONE_DAY", "fromdate": start, "todate": end,
-                }),
-            )
-            # A failed call must not become "prev OI = 0" (change = full OI):
-            # fail the whole baseline so the caller retries later.
-            if not isinstance(resp, dict) or resp.get("status") is False:
-                raise RuntimeError(f"getOIData failed for {s['symbol']}: {resp!r:.200}")
-            prior = [
-                r for r in (resp.get("data") or [])
-                if datetime.fromisoformat(r["time"]).date() < today
-            ]
+            tok = str(s["token"])
+            key = f"{exchange}:{tok}"
+            if key in memo:
+                prior = memo[key]
+            else:
+                # General pool: ~300 calls here must not eat the OI pool's budget.
+                resp = await self._general_pool.execute(
+                    "getOIData",
+                    lambda c, tok=tok: c.getOIData({
+                        "exchange": exchange, "symboltoken": tok,
+                        "interval": "ONE_DAY", "fromdate": start, "todate": end,
+                    }),
+                )
+                # AB1012 is Angel's answer for a contract with no OI rows in the
+                # range (listed later / never traded): same as an empty answer.
+                no_rows = isinstance(resp, dict) and resp.get("errorcode") == "AB1012"
+                # Any other failure must not become "prev OI = 0" (change = full
+                # OI): fail the baseline so the caller retries the rest later.
+                if not no_rows and (not isinstance(resp, dict) or resp.get("status") is False):
+                    raise RuntimeError(f"getOIData failed for {s['symbol']}: {resp!r:.200}")
+                prior = [
+                    r for r in ((resp.get("data") or []) if not no_rows else [])
+                    if datetime.fromisoformat(r["time"]).date() < today
+                ][-1:]
+                memo[key] = prior
             strike = float(s["strike"]) / 100.0
             out.setdefault(strike, {"call_oi": 0.0, "put_oi": 0.0})[side] = (
                 float(prior[-1]["oi"]) if prior else 0.0
@@ -1348,6 +1363,7 @@ class AngelOneDataSource:
     # Returns None when the symbol has no WS option data or it's stale (> STALE_SECONDS),
     # so the caller falls back to REST for that symbol.
     STALE_SECONDS = 120
+    WS_TOKEN_LIMIT = 1000  # Angel SmartWebSocketV2: max tokens per connection
 
     def get_live_stock_option_chain(self, symbol: str) -> dict | None:
         """Aggregate per-strike Call/Put OI from the WS snap-quote cache for one stock.
@@ -1496,9 +1512,8 @@ class AngelOneDataSource:
                 if tokens:
                     payloads.append({"exchangeType": exchange_type, "tokens": tokens})
 
-                # Option contract tokens grouped by exchange segment (NFO=2, BFO=4)
-                nfo_opts = [t for t, meta in self._opt_token_map.items() if meta.get("exchange") == "NFO"]
-                bfo_opts = [t for t, meta in self._opt_token_map.items() if meta.get("exchange") == "BFO"]
+                nfo_opts, bfo_opts, on_ws = self._ws_option_tokens(self.WS_TOKEN_LIMIT - len(tokens))
+                logger.info("WS option chains: %s (others via REST)", ", ".join(on_ws) or "none")
 
                 if nfo_opts:
                     payloads.append({"exchangeType": 2, "tokens": nfo_opts})
@@ -1527,6 +1542,38 @@ class AngelOneDataSource:
             logger.warning("WS disconnected; reconnecting in %ss", backoff)
             _time.sleep(backoff)
             backoff = min(backoff * 2, 60)
+
+    def _ws_option_tokens(self, room: int) -> tuple[list[str], list[str], list[str]]:
+        """Option tokens to subscribe within `room` WS slots: (nfo, bfo, indices).
+
+        Angel WS 2.0 takes at most WS_TOKEN_LIMIT tokens per connection;
+        subscribing ~3.8k made the feed go silent ("WS stalled"). WHOLE index
+        chains only, in priority order (a partial chain would be stored as if
+        complete); indices that do not fit are collected via REST.
+        """
+        by_index: dict[str, list[tuple[str, str]]] = {}
+        for t, meta in self._opt_token_map.items():
+            by_index.setdefault(meta.get("index", ""), []).append((t, meta.get("exchange", "")))
+        nfo, bfo, on_ws = [], [], []
+        for idx in self._OPT_UNDERLYING:
+            toks = by_index.get(idx, [])
+            if not toks or len(toks) > room:
+                continue
+            room -= len(toks)
+            on_ws.append(idx)
+            for t, ex in toks:
+                (bfo if ex == "BFO" else nfo).append(t)
+        return nfo, bfo, on_ws
+
+    def restart_ws(self) -> None:
+        """Drop the socket so `_run_ws_forever` re-logs-in and resubscribes.
+
+        A silently stalled socket never fires on_close, so it never reconnected.
+        """
+        ws = getattr(self, "_ws", None)
+        if ws is not None:
+            logger.warning("WS stalled; forcing reconnect")
+            ws.close_connection()
 
     async def index_pct_changes(self) -> dict[str, float]:
         return dict(self._index_pct)

@@ -175,3 +175,56 @@ def test_index_futures_uses_own_contract_not_spot():
     assert out["ltp"] == 59210.0 and out["prev_close"] == 59000.0  # futures' own quote
     assert out["spot_ltp"] == 59050.0 and out["spot_prev_close"] == 58900.0
     assert out["series"] == [{"t": "09:15", "ltp": 59100.0}]
+
+
+def test_prev_day_oi_ab1012_is_no_rows_and_retry_resumes():
+    import asyncio
+    import pytest
+
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    mk = lambda tok, k, t: {"exch_seg": "NFO", "instrumenttype": "OPTIDX", "name": "NIFTY",
+                           "expiry": "08DEC2026", "symbol": f"NIFTY08DEC26{k}{t}",
+                           "token": tok, "strike": f"{k * 100}.0"}
+
+    async def scrips():
+        return [mk("1", 25600, "CE"), mk("2", 25600, "PE"), mk("3", 31000, "CE")]
+
+    calls = []
+
+    class Pool:
+        def __init__(self, fail_on):
+            self.fail_on = fail_on
+
+        async def execute(self, op, fn, retry_on_rate_limit=True):
+            class C:
+                def getOIData(_, p):
+                    calls.append(p["symboltoken"])
+                    if p["symboltoken"] == self.fail_on:
+                        return {"status": False, "message": "rate"}
+                    if p["symboltoken"] == "3":  # far OTM, no history
+                        return {"status": False, "errorcode": "AB1012", "message": "Invalid Bad Request"}
+                    return {"status": True, "data": [{"time": "2026-12-02T00:00:00+05:30", "oi": 7}]}
+            return fn(C())
+
+    src._get_scrip_master = scrips
+    src.prev_oi_date = {}
+    src._general_pool = Pool(fail_on="2")
+    with pytest.raises(RuntimeError):  # a real failure still fails the baseline
+        asyncio.run(src.prev_day_oi("NIFTY 50", "08DEC2026"))
+    src._general_pool = Pool(fail_on=None)
+    calls.clear()
+    out = asyncio.run(src.prev_day_oi("NIFTY 50", "08DEC2026"))
+    assert calls == ["2", "3"]  # contract 1 came from the first attempt
+    assert out[25600.0] == {"call_oi": 7.0, "put_oi": 7.0}
+    assert out[31000.0]["call_oi"] == 0.0  # AB1012: no rows, not a failure
+
+
+def test_ws_subscribes_whole_chains_within_token_limit():
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    src._opt_token_map = {}
+    for idx, ex, n in (("NIFTY 50", "NFO", 3), ("BANK NIFTY", "NFO", 5), ("FIN NIFTY", "NFO", 2), ("SENSEX", "BFO", 1)):
+        for k in range(n):
+            src._opt_token_map[f"{idx}{k}"] = {"index": idx, "exchange": ex}
+    nfo, bfo, on_ws = src._ws_option_tokens(7)
+    assert on_ws == ["NIFTY 50", "FIN NIFTY", "SENSEX"]  # BANK NIFTY (5) does not fit whole
+    assert len(nfo) + len(bfo) <= 7 and bfo == ["SENSEX0"]

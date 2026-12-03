@@ -584,6 +584,7 @@ async def _consume_feed(app: FastAPI) -> None:
         async def feed_watchdog():
             # Poll every 15s so, once stalled, REST snapshots arrive frequently
             # enough to build usable 1-min candles for SP/CZ/breakout.
+            last_restart = 0.0
             while True:
                 await asyncio.sleep(15)
                 try:
@@ -591,6 +592,11 @@ async def _consume_feed(app: FastAPI) -> None:
                         continue
                     age = orch.feed_health()["seconds_since_last_candle"]
                     if age is None or age > STALL_SECONDS:
+                        # Reconnect the socket too (at most every 5 min); REST
+                        # alone kept a dead feed dead for the whole session.
+                        if hasattr(source, "restart_ws") and _time.monotonic() - last_restart > 300:
+                            last_restart = _time.monotonic()
+                            source.restart_ws()
                         snap = await source.fetch_ltp_snapshot()
                         if snap:
                             orch.ingest_ltp_snapshot(snap)
@@ -925,63 +931,59 @@ async def _consume_feed(app: FastAPI) -> None:
                             continue
 
                     fetched_analytics_this_bucket: dict[str, dict] = {}
-                    budget_ok = is_1540_bucket or not (
-                        hasattr(source, "rest_budget_low")
-                        and await source.rest_budget_low(priority="HIGH")
-                    )
-                    if budget_ok:
-                        _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
-                        for index in _col_opt_indices:
-                            if index in done or tries.get(index, 0) >= _MAX_TRIES:
+                    _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
+                    for index in _col_opt_indices:
+                        if index in done or tries.get(index, 0) >= _MAX_TRIES:
+                            continue
+                        # The WS snap-quote chain costs no REST budget: a low
+                        # budget used to skip the whole bucket even when the
+                        # chain was already in memory (gaps in the heatmap).
+                        ws_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
+                        has_ws = bool(ws_chain and ws_chain.get("strikes"))
+                        tries[index] = tries.get(index, 0) + 1
+                        try:
+                            if has_ws:
+                                chain = {
+                                    "index": index,
+                                    "expiries": [ws_chain.get("expiry", "")],
+                                    "spot": orch.indices.get(index, {}).get("ltp") or ws_chain.get("spot", 0.0),
+                                    "strikes_by_expiry": {ws_chain.get("expiry", ""): ws_chain.get("strikes", [])},
+                                    "as_of": ws_chain.get("as_of"),
+                                }
+                                orch.update_oi_analytics(index, chain)
+                                fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
                                 continue
-                            if not is_1540_bucket and hasattr(source, "rest_budget_low") and await source.rest_budget_low(priority="HIGH"):
-                                logger.info("OI history collector: budget low; pausing before %s", index)
-                                break
-                            tries[index] = tries.get(index, 0) + 1
-                            try:
-                                if (
-                                    _col_expiry_cache.get(index)
-                                    and _col_expiry_cache_date.get(index) == today
-                                ):
-                                    all_expiries = _col_expiry_cache[index]
-                                else:
-                                    all_expiries = await source.get_available_expiries(index)
-                                    _col_expiry_cache[index] = all_expiries
-                                    _col_expiry_cache_date[index] = today
-                                target_expiries = await resolve_target_expiries(source, index, all_expiries)
-                                if not target_expiries:
-                                    done.add(index)  # nothing to fetch for this index
-                                    continue
-                                spot = orch.indices.get(index, {}).get("ltp", 0.0)
-                                # Prefer the WS snap-quote cache (free, no REST cost)
-                                # for the nearest expiry; fall back to REST only when
-                                # the WS has no live option data for this index.
-                                chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
-                                if not chain or not chain.get("strikes"):
-                                    chain = await source.fetch_option_chain_multi(
-                                        index, target_expiries, strikes_around=None, spot=spot
-                                    )
-                                else:
-                                    # WS payload -> strikes_by_expiry format expected downstream
-                                    chain = {
-                                        "index": index,
-                                        "expiries": [chain.get("expiry", "")],
-                                        "spot": chain.get("spot", 0.0),
-                                        "strikes_by_expiry": {chain.get("expiry", ""): chain.get("strikes", [])},
-                                        "as_of": chain.get("as_of"),
-                                    }
-                                if chain.get("strikes_by_expiry"):
-                                    orch.update_oi_analytics(index, chain)
-                                    fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
-                            except Exception as e:
-                                if is_rate_limited(e):
-                                    logger.warning(
-                                        "OI history collector rate-limited for %s; backing off", index
-                                    )
-                                else:
-                                    logger.exception("OI history collector failed for %s", index)
-                    else:
-                        logger.info("OI history collector: REST budget low; skipping fetch")
+                            if (
+                                _col_expiry_cache.get(index)
+                                and _col_expiry_cache_date.get(index) == today
+                            ):
+                                all_expiries = _col_expiry_cache[index]
+                            else:
+                                all_expiries = await source.get_available_expiries(index)
+                                _col_expiry_cache[index] = all_expiries
+                                _col_expiry_cache_date[index] = today
+                            target_expiries = await resolve_target_expiries(source, index, all_expiries)
+                            if not target_expiries:
+                                done.add(index)  # nothing to fetch for this index
+                                continue
+                            spot = orch.indices.get(index, {}).get("ltp", 0.0)
+                            # WS had no live option data for this index: REST. The
+                            # bucket is never skipped for budget: the pool paces the
+                            # calls and waits out a throttle instead of dropping it.
+                            chain = await source.fetch_option_chain_multi(
+                                index, target_expiries, strikes_around=None, spot=spot,
+                                retry_on_rate_limit=True,
+                            )
+                            if chain.get("strikes_by_expiry"):
+                                orch.update_oi_analytics(index, chain)
+                                fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
+                        except Exception as e:
+                            if is_rate_limited(e):
+                                logger.warning(
+                                    "OI history collector rate-limited for %s; backing off", index
+                                )
+                            else:
+                                logger.exception("OI history collector failed for %s", index)
 
                     snapshot_col = {}
                     for index in _col_opt_indices:
