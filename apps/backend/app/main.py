@@ -120,8 +120,13 @@ async def _consume_feed(app: FastAPI) -> None:
         # previous session's CZ/SP/breakout/prices instead of blank.
         try:
             session_date, recovered = await repository.load_latest_session_candles()
-            for c in recovered:
-                orch.ingest_minute(c)
+            # Off the event loop: tens of thousands of candles on a 0.1-CPU
+            # instance blocked /api/health past Render's 5s check -> restart loop.
+            def _ingest_all():
+                for c in recovered:
+                    orch.ingest_minute(c)
+
+            await asyncio.to_thread(_ingest_all)
             if recovered:
                 logger.info(
                     "Rehydrated %d candles from DB (session %s)", len(recovered), session_date
@@ -189,12 +194,16 @@ async def _consume_feed(app: FastAPI) -> None:
                 try:
                     from app.db.persistence import repersist_sp
 
-                    orch.run_sector_scope()
-                    orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
-                    orch.run_breakout_filter()
-                    orch.run_cz()
-                    orch.run_mpi()
-                    orch.run_dmpe()
+                    def _recompute():
+                        orch.run_sector_scope()
+                        orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
+                        orch.run_breakout_filter()
+                        orch.run_cz()
+                        orch.run_mpi()
+                        orch.run_dmpe()
+
+                    # Same reason as _ingest_all: keep the loop free for health checks.
+                    await asyncio.to_thread(_recompute)
                     await repersist_sp(orch)
                     logger.info(
                         "Pipeline recomputed from rehydrated candles "
