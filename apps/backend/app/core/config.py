@@ -106,8 +106,34 @@ class Settings(BaseSettings):
     # keeps the strike set fixed through the day). N > 0 = only ATM +/- N strikes
     # (cheaper, but totals then cover only part of the chain).
     stock_oi_strikes_around: int = 0
-    # Snapshot bucket size in minutes (buckets anchored at 09:15 IST).
+    # Legacy name, no longer read by the collector (the old 3-min full-chain
+    # sweep could not fit Angel's 5000 quotes/hour cap). Kept so an existing
+    # STOCK_OI_BUCKET_MINUTES env var does not break settings parsing.
     stock_oi_bucket_minutes: int = 3
+    # Two-tier collector (Dec 2026), sized for Angel's getMarketData limits
+    # (10/s, 500/min, 5000/hour PER ACCOUNT):
+    #  * ALL-STOCKS SWEEP: full chain of every F&O stock (~400 calls). A new
+    #    sweep starts at most every `stock_oi_sweep_minutes`; if a sweep takes
+    #    longer, the next one starts as soon as it ends. More Angel accounts in
+    #    the pool -> faster sweeps -> fresher sector data, with no code change.
+    #  * FOCUS: the stock(s) open on the Stock OI page (+ the fixed list below),
+    #    full chain every `stock_oi_focus_interval_seconds` (~3 calls each).
+    # Every row is stamped with the IST minute its quotes actually arrived.
+    stock_oi_sweep_minutes: int = 15
+    stock_oi_focus_interval_seconds: int = 60
+    # Max stocks refreshed per focus cycle (each ~2-3 calls). Raise it as
+    # Angel accounts are added.
+    stock_oi_focus_max: int = 5
+    # A stock stays "focused" this long after the page last asked for it.
+    stock_oi_focus_ttl_seconds: int = 600
+    # Comma-separated symbols always refreshed every focus cycle (a watchlist
+    # that keeps a full 1-min history even when nobody has the page open).
+    stock_oi_focus_symbols: str = ""
+    # Sweep results are saved every N completed symbols, so the page fills in
+    # while a sweep is running and a restart loses at most one chunk.
+    stock_oi_save_chunk: int = 20
+    # Grid (minutes) of the sector intraday chart; values are forward-filled.
+    sector_oi_chart_step_minutes: int = 5
     # Unit of Angel's `opnInterest` for NFO options. Angel reports quantity
     # (shares), the same unit Sensibull shows. Set "contracts" only if a raw
     # dump (scripts/dump_stock_oi.py) proves otherwise; values are then x lot.

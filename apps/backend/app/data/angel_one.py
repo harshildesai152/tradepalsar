@@ -831,7 +831,13 @@ class AngelOneDataSource:
         logger.info("Loaded OPTSTK chains for %d stocks.", len(self._stk_opt_chains))
 
     async def fetch_stock_option_oi(
-        self, spots: dict[str, float] | None = None, strikes_around: int | None = None
+        self,
+        spots: dict[str, float] | None = None,
+        strikes_around: int | None = None,
+        symbols: set[str] | list[str] | None = None,
+        on_chunk=None,
+        chunk_size: int = 20,
+        retry_on_rate_limit: bool = True,
     ) -> dict[str, dict]:
         """Total Call/Put OI per F&O stock for its nearest OPTSTK expiry.
 
@@ -844,15 +850,26 @@ class AngelOneDataSource:
         keeps the strike set fixed all day). N > 0 = ATM +/- N strikes around
         `spots[symbol]`.
 
-        Every quote batch is independent: a failed / throttled batch only makes
-        the symbols it covered incomplete, and incomplete symbols are DROPPED
-        (see stock_oi_ingest.complete_only) instead of being saved low or as 0.
+        `symbols` limits the fetch to those stocks (the 1-minute focus tier);
+        None = every F&O stock (the sweep). Angel has no "total OI per stock"
+        field: the total is the sum over every strike, so the cost is one quote
+        per contract (50 per call) whatever is stored afterwards.
+
+        `on_chunk(kept, dropped)` (async) is awaited every time `chunk_size`
+        more symbols have ALL their batches back, so a long sweep saves as it
+        goes and each chunk can be stamped with the minute it actually arrived.
+
+        Every quote batch is independent: a failed batch only makes the symbols
+        it covered incomplete, and incomplete symbols are DROPPED (see
+        stock_oi_ingest.complete_only) instead of being saved low or as 0.
+        `retry_on_rate_limit=True` lets the account pool wait out a throttle
+        and retry the batch, so a throttle delays a symbol instead of dropping it.
 
         Spot (NSE equity) and futures (nearest FUTSTK) prices come from their own
         tokens, each with its own previous close (`close` in Angel's FULL quote).
 
         Returns symbol -> {call_oi, put_oi, call_val, put_val, strikes, expiry,
-        spot, spot_prev, fut, fut_prev, expected, received}.
+        spot, spot_prev, fut, fut_prev, expected, received} for every kept symbol.
         """
         from datetime import datetime as _dt
 
@@ -863,9 +880,15 @@ class AngelOneDataSource:
         if strikes_around is None:
             strikes_around = settings.stock_oi_strikes_around
         spots = spots or {}
+        wanted = {s.upper() for s in symbols} if symbols is not None else None
 
-        tok_meta: dict[str, dict] = {}  # token -> {symbol, strike, type, lot}
+        # token -> {symbol, strike, type, lot}; tokens stay grouped by symbol so a
+        # symbol completes as soon as its own batches are back.
+        tok_meta: dict[str, dict] = {}
+        last_tok_index: dict[str, int] = {}
         for symbol, chain in self._stk_opt_chains.items():
+            if wanted is not None and symbol not in wanted:
+                continue
             rows = chain.get("rows") or []
             if not rows:
                 continue
@@ -885,10 +908,45 @@ class AngelOneDataSource:
                     "symbol": symbol, "strike": r["strike"], "type": r["type"],
                     "lot": int(r.get("lot") or 1),
                 }
+                last_tok_index[symbol] = len(tok_meta) - 1
 
-        quotes: list[dict] = []
+        def _expiry_date(chain: dict):
+            try:
+                return _dt.strptime(str(chain.get("expiry", "")).upper(), "%d%b%Y").date()
+            except (ValueError, TypeError):
+                return None
+
         tokens = list(tok_meta)
+        quotes: dict[str, dict] = {}  # token -> quote (a retried token counts once)
         failed_batches = 0
+        result: dict[str, dict] = {}
+        all_dropped: list[str] = []
+        ready: list[str] = []
+        done: set[str] = set()
+
+        async def _flush(syms: list[str]) -> None:
+            if not syms:
+                return
+            sub_meta = {t: m for t, m in tok_meta.items() if m["symbol"] in set(syms)}
+            agg = aggregate_quotes(sub_meta, [quotes[t] for t in sub_meta if t in quotes], settings.angel_oi_unit)
+            kept, dropped = complete_only(agg, settings.stock_oi_min_coverage)
+            all_dropped.extend(dropped)
+            if kept:
+                prices = await self._spot_and_futures_quotes(set(kept))
+                for sym, rec in kept.items():
+                    rec["expiry"] = _expiry_date(self._stk_opt_chains.get(sym, {}))
+                    p = prices.get(sym, {})
+                    rec["spot"] = p.get("spot", 0.0)
+                    rec["spot_prev"] = p.get("spot_prev", 0.0)
+                    rec["fut"] = p.get("fut", 0.0)
+                    rec["fut_prev"] = p.get("fut_prev", 0.0)
+                result.update(kept)
+            if on_chunk is not None:
+                try:
+                    await on_chunk(kept, dropped)
+                except Exception:  # a failed save must not abort the sweep
+                    logger.exception("stock-OI: chunk callback failed")
+
         for i in range(0, len(tokens), 50):
             batch = tokens[i:i + 50]
             try:
@@ -897,54 +955,48 @@ class AngelOneDataSource:
                 md = await self._general_pool.execute(
                     "getMarketData:OI",
                     lambda c, toks=batch: c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
-                    retry_on_rate_limit=False,
+                    retry_on_rate_limit=retry_on_rate_limit,
                 )
+                fetched = ((md or {}).get("data") or {}).get("fetched") or []
+                if not fetched:
+                    failed_batches += 1
+                for q in fetched:
+                    tok = str(q.get("symbolToken") or "")
+                    if tok in tok_meta:
+                        quotes[tok] = q
             except Exception as exc:  # one bad batch must not sink the sweep
                 failed_batches += 1
                 logger.warning("stock-OI batch %d failed: %r", i // 50, exc)
-                continue
-            fetched = ((md or {}).get("data") or {}).get("fetched") or []
-            if not fetched:
-                failed_batches += 1
-            quotes.extend(fetched)
+            processed = i + len(batch)
+            for sym, last in last_tok_index.items():
+                if sym not in done and last < processed:
+                    done.add(sym)
+                    ready.append(sym)
+            if len(ready) >= max(1, chunk_size):
+                chunk, ready = ready, []
+                await _flush(chunk)
+        await _flush(ready)
 
-        agg = aggregate_quotes(tok_meta, quotes, settings.angel_oi_unit)
-        kept, dropped = complete_only(agg, settings.stock_oi_min_coverage)
-        if dropped:
+        if all_dropped:
             logger.warning(
-                "stock-OI: %d symbol(s) incomplete this sweep (%d failed batches), not saved: %s",
-                len(dropped), failed_batches, ",".join(sorted(dropped)[:15]),
+                "stock-OI: %d symbol(s) incomplete this pass (%d failed batches), not saved: %s",
+                len(all_dropped), failed_batches, ",".join(sorted(all_dropped)[:15]),
             )
+        return result
 
-        prices = await self._spot_and_futures_quotes()
-
-        def _expiry_date(chain: dict):
-            try:
-                return _dt.strptime(str(chain.get("expiry", "")).upper(), "%d%b%Y").date()
-            except (ValueError, TypeError):
-                return None
-
-        for sym, rec in kept.items():
-            rec["expiry"] = _expiry_date(self._stk_opt_chains.get(sym, {}))
-            p = prices.get(sym, {})
-            rec["spot"] = p.get("spot", 0.0)
-            rec["spot_prev"] = p.get("spot_prev", 0.0)
-            rec["fut"] = p.get("fut", 0.0)
-            rec["fut_prev"] = p.get("fut_prev", 0.0)
-        return kept
-
-    async def _spot_and_futures_quotes(self) -> dict[str, dict]:
+    async def _spot_and_futures_quotes(self, symbols: set[str] | None = None) -> dict[str, dict]:
         """symbol -> {spot, spot_prev, fut, fut_prev} from the equity and futures tokens.
 
-        ~10 FULL calls for ~210 stocks. A failure leaves the prices at 0 (the
-        API then reports them as unavailable) -- it never substitutes one
-        instrument's price for the other's.
+        ~10 FULL calls for all ~210 stocks, 2 for a small subset. A failure
+        leaves the prices at 0 (the API then reports them as unavailable) -- it
+        never substitutes one instrument's price for the other's.
         """
         if not self._instruments:
             await self.load_instruments()
         out: dict[str, dict] = {}
-        eq = {i.token: i.symbol for i in self._instruments if i.token}
-        fut = {i.fut_token: i.symbol for i in self._instruments if i.fut_token}
+        insts = [i for i in self._instruments if symbols is None or i.symbol in symbols]
+        eq = {i.token: i.symbol for i in insts if i.token}
+        fut = {i.fut_token: i.symbol for i in insts if i.fut_token}
         for exchange, tok_map, k, kp in (("NSE", eq, "spot", "spot_prev"), ("NFO", fut, "fut", "fut_prev")):
             toks = list(tok_map)
             for i in range(0, len(toks), 50):
@@ -1336,6 +1388,14 @@ class AngelOneDataSource:
         memo = getattr(self, "_prev_oi_memo", None)
         if memo is None or memo.get("day") != today:
             memo = self._prev_oi_memo = {"day": today}
+        # Angel answers getOIData for BFO (SENSEX) options with AB1012 for every
+        # contract, so a full pass spent ~300 calls of the shared general-pool
+        # budget per expiry for nothing (and starved the stock-OI sweep). Probe a
+        # few contracts first; if none has rows, give up for the day.
+        unsupported_key = f"unsupported:{exchange}:{index}:{expiry}"
+        if memo.get(unsupported_key):
+            return {}
+        probed = with_rows = 0
         for s in scrips:
             if (s.get("exch_seg") != exchange or s.get("instrumenttype") != "OPTIDX"
                     or s.get("name") != underlying or s.get("expiry", "").upper() != expiry.upper()):
@@ -1368,6 +1428,15 @@ class AngelOneDataSource:
                     if datetime.fromisoformat(r["time"]).date() < today
                 ][-1:]
                 memo[key] = prior
+                probed += 1
+                with_rows += 0 if no_rows else 1
+                if exchange == "BFO" and probed >= 5 and with_rows == 0:
+                    memo[unsupported_key] = True
+                    logger.warning(
+                        "getOIData returns no rows for %s %s (BFO); skipping prev-day OI for today",
+                        index, expiry,
+                    )
+                    return {}
             strike = float(s["strike"]) / 100.0
             out.setdefault(strike, {"call_oi": 0.0, "put_oi": 0.0})[side] = (
                 float(prior[-1]["oi"]) if prior else 0.0

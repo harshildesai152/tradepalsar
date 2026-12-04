@@ -37,13 +37,13 @@ export const FNO_STOCKS = [
 ].map(([symbol, name]) => ({ symbol, name }));
 const STOCK_OI_API_URL = "/api/stock-oi"; // e.g. "/api/stock-oi" -> GET ?symbol=RELIANCE
 const OPEN_MIN = 9 * 60 + 15, CLOSE_MIN = 15 * 60 + 30; // OI session 09:15 - 15:30 (exchange close; never later)
-const BUCKET_MIN = 3; // backend snapshot bucket (STOCK_OI_BUCKET_MINUTES), anchored at 09:15
+const BUCKET_MIN = 1; // rows are stamped with the IST minute their quotes arrived (focused stock: every minute)
 const PRESETS = [[5, "Last 5 mins"], [10, "Last 10 mins"], [15, "Last 15 mins"], [30, "Last 30 mins"], [60, "Last 1 Hr"], [120, "Last 2 Hrs"], [180, "Last 3 Hrs"]];
 const FULL = { preset: "full" };
 // Logo for each symbol, e.g. "https://your-cdn.com/logos/{symbol}.png". Leave null to show the coloured symbol badge.
 const STOCK_LOGO_URL = null;
 const stockLogo = (symbol) => (STOCK_LOGO_URL ? STOCK_LOGO_URL.replace("{symbol}", encodeURIComponent(symbol)) : null);
-const POLL_MS = 30_000;        // check for a new 3-min snapshot twice a minute
+const POLL_MS = 30_000;        // the stock open here is refreshed every minute by the backend; check twice a minute
 const DEMO_AUTO_ANALYSE = true; // preview only: loads RELIANCE on open. Set false for production (loads only after ANALYSE).
 
 /* ---------- DATA LAYER --------------------------------------------------- */
@@ -135,7 +135,10 @@ async function fetchStockOI(symbol, signal, { from, to }, expiries, date) {
     // The API answers "no stored data" with all zeros (200, not 404): that is unavailable, not real zero OI.
     if (call && put && !call.totalOI && !put.totalOI && !call.prevTotalOI && !put.prevTotalOI) return null;
     // asOf = the snapshot bucket the numbers come from (never the browser / server clock)
-    return call && put ? { selectedStock: symbol, call, put, tradeDate: raw?.tradeDate ?? null, asOf: raw?.asOf ?? null, pcr: raw?.pcr ?? null, baselineSource: raw?.baselineSource ?? null } : null;
+    return call && put ? {
+      selectedStock: symbol, call, put, tradeDate: raw?.tradeDate ?? null, asOf: raw?.asOf ?? null, pcr: raw?.pcr ?? null,
+      baselineSource: raw?.baselineSource ?? null, snapshots: Number(raw?.snapshots) || 0, updateMode: raw?.updateMode ?? null,
+    } : null;
   } catch (e) {
     if (e.response?.status === 404) return null;
     throw e;
@@ -243,6 +246,7 @@ async function fetchStockSeries(symbol, signal, since, expiries, date) {
       bucket: Number(raw.bucketMinutes) > 0 ? Number(raw.bucketMinutes) : BUCKET_MIN,
       tradeDate: raw.tradeDate ?? null, // differs from the requested date when the backend fell back to the last session
       baselineSource: raw.baselineSource ?? null,
+      updateMode: raw.updateMode ?? null,
     };
   } catch (e) {
     if (e.response?.status === 404) return null;
@@ -318,7 +322,7 @@ function deriveRows(points, cfg) {
     if (!i) return { ...p, i, prevM: null, dPrice: null, dFut: null, dCall: null, dPut: null, phase: "NEUTRAL", sP: 0, sC: 0, sU: 0 };
     const q = points[i - 1];
     // a missing bucket between two observations is a gap: no phase is inferred across it
-    if (p.m - q.m > BUCKET_MIN * 1.5) return { ...p, i, prevM: q.m, gap: true, dPrice: null, dFut: null, dCall: null, dPut: null, phase: "NEUTRAL", sP: 0, sC: 0, sU: 0 };
+    if (p.m - q.m > Math.max(BUCKET_MIN * 1.5, MAX_JOIN_MIN)) return { ...p, i, prevM: q.m, gap: true, dPrice: null, dFut: null, dCall: null, dPut: null, phase: "NEUTRAL", sP: 0, sC: 0, sU: 0 };
     return { ...p, i, prevM: q.m, dPrice: p.price != null && q.price != null ? p.price - q.price : null, dFut: p.fut != null && q.fut != null ? p.fut - q.fut : null, dCall: p.call - q.call, dPut: p.put - q.put, ...classifyInterval(...(p.fut != null && q.fut != null ? [{ ...q, price: q.fut }, { ...p, price: p.fut }] : [q, p]), cfg) };
   });
 }
@@ -388,13 +392,16 @@ export function fmt(v, { sign = false } = {}) {
 const clockIST = (iso) => (iso ? new Date(iso).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true }) : "n/a");
 // Full value for tooltips: 1,23,45,678 shares
 const fullOI = (v) => (typeof v === "number" && Number.isFinite(v) ? `${v < 0 ? "-" : ""}${Math.abs(Math.round(v)).toLocaleString("en-IN")} shares` : "n/a");
-// SVG path through real observations only: straight segments, broken where a bucket is missing or a value is null.
+// SVG path through real observations only: straight segments, broken where the feed really stopped or a value is null.
+// A stock is refreshed every minute while it is open on this page and every ~15 min (the all-stocks sweep) otherwise,
+// so one series can mix both spacings: only a gap well beyond both (feed outage) breaks the line.
+const MAX_JOIN_MIN = 35;
 function gapPath(pts, x, y, step = BUCKET_MIN) {
   let d = "", prev = null;
   for (const p of pts) {
     const yv = y(p);
     if (yv == null || !Number.isFinite(yv)) { prev = null; continue; }
-    const jump = !prev || p.m - prev.m > step * 1.5;
+    const jump = !prev || p.m - prev.m > Math.max(step * 1.5, MAX_JOIN_MIN);
     d += `${jump ? "M" : "L"}${x(p.m).toFixed(1)},${yv.toFixed(1)}`;
     prev = p;
   }
@@ -427,13 +434,18 @@ const CSS = `
 .s3-list b{color:${BLUE}}
 .s3-btn{font:inherit;font-size:13px;font-weight:700;letter-spacing:.08em;color:#fff;background:${BLUE};border:0;border-radius:8px;padding:11px 22px;cursor:pointer}
 .s3-btn:disabled{opacity:.35;cursor:not-allowed}
-.s3-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;margin-bottom:14px}
+.s3-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 16px;margin-bottom:14px}
 .s3-title{margin:0;font-size:22px;font-weight:700;letter-spacing:-.01em}
 .s3-title span{color:${C.mute};font-weight:500;font-size:14px;margin-left:8px;letter-spacing:0}
 .s3-live{font-size:12px;color:${C.mute};display:inline-flex;align-items:center;gap:7px}
 .s3-live i{width:7px;height:7px;border-radius:50%;background:${C.green};animation:s3p 2s ease-in-out infinite}
 .s3-live.err{color:${C.red}}
 .s3-live.err i{background:${C.red};animation:none}
+.s3-live.warn{color:#B26A00}
+.s3-status{display:flex;flex-direction:column;align-items:flex-end;gap:4px;margin-left:auto;text-align:right}
+.s3-banner{margin:0 0 14px;padding:10px 14px;border-radius:10px;background:#FFF6E5;border:1px solid #F5D9A8;color:#7A4B00;font-size:13px;line-height:1.45}
+.tp2-empty{position:absolute;left:0;right:0;top:42%;text-align:center;font-size:13px;color:${C.mute};pointer-events:none}
+@media (max-width:640px){.s3-status{align-items:flex-start;margin-left:0;text-align:left}}
 @keyframes s3p{50%{opacity:.35}}
 .s3-card h2{margin:0 0 14px;font-size:13px;font-weight:700;letter-spacing:.1em}
 .s3-tl{font-size:11px;font-weight:700;letter-spacing:.08em;color:${C.mute}}
@@ -804,11 +816,14 @@ function Waterfall({ side, d, stock }) {
   const [wrapRef, measured, boxH] = useBox();
   const [tip, setTip] = useState(null);
   const W = measured || 460, MR = 10, plotTop = 6, plotH = Math.max(232, Math.round((boxH || 0) - 40)), plotBot = plotTop + plotH, topPad = 60, botPad = 58;
-  const hi = Math.max(0, d.buildup, d.net), lo = Math.min(0, d.unwinding, d.net), span = hi - lo || 1;
+  // No change at all (e.g. only one snapshot so far): keep the zero line in the middle instead of pinning it to the
+  // top with an empty grey area below, and say so on the chart.
+  const flat = !d.buildup && !d.unwinding && !d.net;
+  const hi = flat ? 1 : Math.max(0, d.buildup, d.net), lo = flat ? -1 : Math.min(0, d.unwinding, d.net), span = hi - lo || 1;
   const k = (plotH - topPad - botPad) / span;
   const y = (v) => plotTop + topPad + (hi - v) * k, y0 = y(0);
   const step = niceStep(span / 4), ticks = [];
-  for (let i = Math.ceil(lo / step - 1e-9); i * step <= hi + 1e-9; i++) if (i) ticks.push(i * step);
+  if (!flat) for (let i = Math.ceil(lo / step - 1e-9); i * step <= hi + 1e-9; i++) if (i) ticks.push(i * step);
   const ML = Math.max(44, 14 + 7 * Math.max(1, ...ticks.map((t) => fmtOI(t).length))); // y labels never clipped
   const plotW = W - ML - MR, colW = plotW / 3, bw = Math.min(100, colW * 0.52);
   const pct = (v) => pcOf(v, d.prev);
@@ -879,9 +894,10 @@ function Waterfall({ side, d, stock }) {
           })}
           <line x1={ML} x2={ML + plotW} y1={y0} y2={y0} stroke={COLORS.ink} strokeWidth="2" />
           <text x={ML - 10} y={y0 + 4} textAnchor="end" fontSize="12" fontWeight="700" fill={COLORS.ink}>0</text>
-          {bars.map(label)}
+          {!flat && bars.map(label)}
           {bars.map((b) => <text key={`c-${b.key}`} x={b.cx} y={plotBot + 23} textAnchor="middle" fontSize="13.5" fontWeight="700" fill={COLORS.ink}>{b.cap}</text>)}
         </svg>
+        {flat && <div className="tp2-empty">No {kind} OI change in this range yet</div>}
         {tip && (
           <div className="tp2-tip" style={{ left: tip.x, top: tip.y, transform: `translate(${tip.x > tip.w * 0.55 ? "calc(-100% - 14px)" : "14px"}, 12px)` }}>
             <b>{tip.b.name}</b>
@@ -1081,6 +1097,8 @@ function IntradayChange({ st, range, prev }) {
   let body;
   if (!inR.length) {
     body = <div className="s3-note">{st.status === "na" ? "OI data unavailable for this stock." : st.status === "retry" ? "Unable to fetch OI data. Retrying..." : st.status === "ok" ? "No OI observations in this time range." : "Fetching OI data..."}</div>;
+  } else if (inR.length < 2 && !pts.some((p) => p.m < inR[0].m)) {
+    body = <div className="s3-note">One OI snapshot in this range ({hhmm(inR[0].m)}). The movement chart needs at least two; it draws itself as new snapshots arrive.</div>;
   } else {
     const before = pts.filter((p) => p.m < inR[0].m).pop();
     const baseOf = (k) => (range.from === OPEN_MIN && prev[k] > 0 ? prev[k] : before ? before[k] : inR[0][k]);
@@ -1104,7 +1122,7 @@ function IntradayChange({ st, range, prev }) {
     const line = (a) => gapPath(rows.map((r, i) => ({ m: r.m, v: a[i] })), xx, (q) => yy(q.v));
     const segs = (a) => { // contiguous runs, for the shaded areas
       const out = []; let cur = [];
-      rows.forEach((r, i) => { if (cur.length && r.m - rows[i - 1].m > BUCKET_MIN * 1.5) { out.push(cur); cur = []; } cur.push(i); });
+      rows.forEach((r, i) => { if (cur.length && r.m - rows[i - 1].m > Math.max(BUCKET_MIN * 1.5, MAX_JOIN_MIN)) { out.push(cur); cur = []; } cur.push(i); });
       if (cur.length) out.push(cur);
       return out.map((ix) => `M${xx(rows[ix[0]].m).toFixed(1)},${yy(0).toFixed(1)}${ix.map((i) => `L${xx(rows[i].m).toFixed(1)},${yy(a[i]).toFixed(1)}`).join("")}L${xx(rows[ix[ix.length - 1]].m).toFixed(1)},${yy(0).toFixed(1)}Z`).join("");
     };
@@ -1439,14 +1457,7 @@ export default function StockOI() {
   const [date, setDate] = useState(latestTradingDate);
   const live = date === istISO(); // only today's data changes and is polled
   const symRef = useRef(null);
-  const [exp, setExp] = useState({
-    symbol: "RELIANCE",
-    list: [
-      { date: "2026-10-31", days: 7 },
-      { date: "2026-11-28", days: 35 },
-    ],
-    chosen: ["2026-10-31", "2026-11-28"],
-  }); // { symbol, list, chosen } for the analysed stock
+  const [exp, setExp] = useState(null); // { symbol, list, chosen } for the analysed stock, from /api/expiries
 
   // Full Day and the quick ranges resolve against the newest stored snapshot (dataEnd), so they move forward by
   // themselves; a custom range the user dragged stays where it was put.
@@ -1547,6 +1558,21 @@ export default function StockOI() {
     call: { ...sideDetail(data.call), prev: data.call.prevTotalOI ?? prevFb?.call ?? null },
   } : null), [data, prevFb]);
 
+  // How often this stock is refreshed (backend: 1 min while it is open here, else the all-stocks sweep),
+  // and a plain message when there is not enough data yet or the feed is behind.
+  const um = data?.updateMode || series.series?.updateMode || null;
+  const upd = um ? (um.focus ? `Updates every ${Math.max(1, Math.round((um.focusSeconds || 60) / 60))} min` : `Updates every ~${um.sweepMinutes || 15} min`) : null;
+  const lagMin = viewLive && dataEnd != null ? Math.min(istMinutes(), CLOSE_MIN) - dataEnd : 0;
+  const nPts = series.series ? series.series.points.length : 0;
+  let notice = null;
+  if (status === "ok" && data && viewLive) {
+    if (Math.max(data.snapshots || 0, nPts) <= 1) {
+      notice = `Only one OI snapshot is stored so far (${t12(dataEnd ?? OPEN_MIN)} IST). Change values and charts fill in from the next snapshot${um?.focus ? " (about 1 minute)" : ""}.`;
+    } else if (lagMin > (um?.focus ? 5 : 2 * (um?.sweepMinutes || 15))) {
+      notice = `Latest OI snapshot is from ${t12(dataEnd)} IST (${lagMin} min ago). The data feed is running behind (Angel API rate limit); this page updates by itself when new data arrives.`;
+    }
+  }
+
   return (
     <div className="s3">
       <style>{CSS}</style>
@@ -1598,15 +1624,18 @@ export default function StockOI() {
           <Timeline sel={sel} onChange={setSel} live={viewLive} dataEnd={dataEnd} />
           <div className="s3-head">
             <h1 className="s3-title s3-titlelogo"><StockLogo symbol={req.symbol} size={34} />{req.symbol}{dayChg != null && <i className="s3-chg num" style={{ color: dayChg > 0 ? COLORS.green : dayChg < 0 ? COLORS.red : COLORS.mute }}>({dayChg > 0 ? "+" : ""}{dayChg.toFixed(2)}%)</i>}</h1>
-            {status === "retry" ? <span className="s3-live err" role="status">Unable to fetch OI data. Retrying...</span>
-              : status === "ok" && data && data.tradeDate && data.tradeDate !== date ? <span className="s3-live err num" role="status">No data for {date}. Showing {data.tradeDate}</span>
-              : status === "ok" && data && !live ? <span className="s3-live num" role="status">Data for {date} · as of {clockIST(data.asOf)}</span>
-              : status === "ok" && data ? <span className="s3-live num" role="status"><i />Live<span style={{ opacity: 0.5 }}>|</span>Data as of {clockIST(data.asOf)} IST</span>
-              : null}
-            {status === "ok" && data && data.baselineSource === "first_snapshot" && (
-              <span className="s3-live err num" role="status" title="The previous day's closing OI for this expiry was not captured, so changes are measured from today's first snapshot.">Changes vs today&apos;s first snapshot (prev close n/a)</span>
-            )}
+            <div className="s3-status">
+              {status === "retry" ? <span className="s3-live err" role="status">Unable to fetch OI data. Retrying...</span>
+                : status === "ok" && data && data.tradeDate && data.tradeDate !== date ? <span className="s3-live err num" role="status">No data for {date}. Showing {data.tradeDate}</span>
+                : status === "ok" && data && !live ? <span className="s3-live num" role="status">Data for {date} · as of {clockIST(data.asOf)}</span>
+                : status === "ok" && data ? <span className="s3-live num" role="status"><i />Live<span style={{ opacity: 0.5 }}>|</span>Data as of {clockIST(data.asOf)} IST{upd ? <><span style={{ opacity: 0.5 }}>|</span>{upd}</> : null}</span>
+                : null}
+              {status === "ok" && data && data.baselineSource === "first_snapshot" && (
+                <span className="s3-live warn num" role="status" title="The previous day's closing OI for this expiry was not captured, so changes are measured from today's first snapshot.">Changes vs today&apos;s first snapshot (prev close n/a)</span>
+              )}
+            </div>
           </div>
+          {notice && <div className="s3-banner" role="status">{notice}</div>}
           {status === "loading" || (status === "retry" && !data) ? (
             <div className="s3-card s3-note">{status === "loading" ? "Fetching OI data..." : "Unable to fetch OI data. Retrying..."}</div>
           ) : status === "na" ? (

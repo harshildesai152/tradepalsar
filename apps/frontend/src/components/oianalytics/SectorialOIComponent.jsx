@@ -55,7 +55,8 @@ const ALL_EXP = EXPIRIES.map((e) => e.id);
 
 const MARKET_OPEN = "09:15";
 const MARKET_CLOSE = "15:30"; // exchange close: the timeline never goes past it
-const BUCKET_MIN = 3;          // backend OI snapshot bucket, anchored at 09:15
+const BUCKET_MIN = 1;          // rows are stamped with the IST minute their quotes arrived (all-stocks sweep every ~15 min)
+const MAX_JOIN_MIN = 35;       // a longer gap between two chart points means the feed stopped: break the line
 const BAR_MAX_PX = 176; // pixel height of the largest bar on either side
 const LAB_PX = 52;      // room for the sector name + percentage pill at each bar tip
 const GUTTER_PX = 54;   // left gutter for the % axis
@@ -562,7 +563,8 @@ const CSS = `
 .tp-bar.put.down{background:linear-gradient(180deg,#00B377,#00DC96)}
 .tp-bar.call.up{background:linear-gradient(0deg,#FF1F4D,#FF6B87)}
 .tp-bar.call.down{background:linear-gradient(180deg,#FF1F4D,#FF6B87)}
-.tp-note{padding:40px 0;text-align:center;color:${COLORS.mute};font-size:13px}
+.tp-note{padding:40px 16px;text-align:center;color:${COLORS.mute};font-size:13px;line-height:1.5}
+.tp-banner{margin:0 0 14px;padding:10px 14px;border-radius:10px;background:#FFF6E5;border:1px solid #F5D9A8;color:#7A4B00;font-size:13px;line-height:1.45}
 .tp-err{color:${COLORS.red}}
 .tp-exp{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .tp-exp-l{font-size:12px;font-weight:700;color:${COLORS.mute}}
@@ -1390,7 +1392,7 @@ function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
   const plotW = W - ML - MR;
   const yy = (v) => MT + ((hi - v) / (hi - lo)) * plotH;
   const xx = (i) => ML + ((toMin(pts[i].t) - t0) / Math.max(1, t1 - t0)) * plotW;
-  const brk = (i) => i === 0 || toMin(pts[i].t) - toMin(pts[i - 1].t) > BUCKET_MIN * 1.5;
+  const brk = (i) => i === 0 || toMin(pts[i].t) - toMin(pts[i - 1].t) > MAX_JOIN_MIN;
   const line = (arr) => arr.map((v, i) => `${brk(i) ? "M" : "L"}${xx(i).toFixed(1)},${yy(v).toFixed(1)}`).join("");
   const area = (arr) => {
     let d = "", s0 = 0;
@@ -1738,6 +1740,14 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
         tileOf("Strongest build-up", best),
       ];
   const hasBars = flat.some((c) => c.up || c.down);
+  // Why the chart can be empty: no OI change yet (one snapshot so far) vs. a real "no sector fits".
+  const noChange = Array.isArray(raw) && raw.length > 0 && raw.every((r) => Number(r.putCur) === Number(r.putPrev) && Number(r.callCur) === Number(r.callPrev));
+  const lagMin = isLive && asOfMin != null ? Math.min(istNowMin(), CLOSE_MIN) - asOfMin : 0;
+  const emptyMsg = !Array.isArray(raw) || !raw.length
+    ? (isLive ? "No sector OI stored for today yet. The all-stocks sweep runs every ~15 minutes from 09:15; this chart fills in by itself." : "No sector OI stored for this date.")
+    : noChange
+      ? `No OI change yet in this range (data as of ${asOfMin != null ? minToTime(asOfMin) : "n/a"} IST). Sector changes appear after the next all-stocks sweep (~15 min).`
+      : "No sector matches this scenario in the selected time range.";
   const chartTitle = { bull: "Long sectors", bear: "Short sectors", mix: "Long + Short combined" }[view];
 
   return (
@@ -1755,6 +1765,12 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
       </div>
 
       <Timeline range={range} maxMin={maxMin} onChange={(n) => setRange((r) => (r.from === n.from && r.to === n.to ? r : n))} />
+
+      {lagMin > MAX_JOIN_MIN && (
+        <div className="tp-banner" role="status">
+          Sector data is from {minToTime(asOfMin)} IST ({lagMin} min ago). The all-stocks OI sweep is running behind (Angel API rate limit); this page updates by itself when new data arrives.
+        </div>
+      )}
 
       <div className="tp-viewbar">
         <div className="tp-vtabs" role="group" aria-label="OI scenario">
@@ -1809,7 +1825,7 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
         ) : loading && !raw.length ? (
           <div className="tp-note">Loading sector OI...</div>
         ) : !hasBars ? (
-          <div className="tp-note">No sector matches this scenario in the selected time range.</div>
+          <div className="tp-note">{emptyMsg}</div>
         ) : (
           <MirrorChart columns={columns} view={view} selected={selected} onSelect={(sector, entry) =>
             setSelected((cur) => (cur && cur.sector === sector && cur.entry === entry ? null : { sector, entry }))} />

@@ -25,8 +25,16 @@ services:
       - key: STOCK_OI_STRIKES_AROUND
         value: "0"             # 0 = full nearest-expiry chain (matches Sensibull totals);
                                # N = ATM +/- N strikes only, if the REST budget is tight.
-      - key: STOCK_OI_BUCKET_MINUTES
-        value: "3"             # stock-option OI snapshot every 3 min from 09:15 IST
+      - key: STOCK_OI_SWEEP_MINUTES
+        value: "15"            # all-stocks full-chain sweep at most every 15 min
+                               # (one sweep is ~400 getMarketData calls; Angel caps
+                               # quotes at 5000/hour per account)
+      - key: STOCK_OI_FOCUS_INTERVAL_SECONDS
+        value: "60"            # stock open on the Stock OI page: full chain every minute
+      - key: STOCK_OI_FOCUS_MAX
+        value: "5"             # stocks per focus cycle; raise as Angel accounts are added
+      - key: STOCK_OI_FOCUS_SYMBOLS
+        value: ""              # optional always-on 1-min watchlist, e.g. "RELIANCE,HDFCBANK"
       - key: SECTORIAL_SNAPSHOT_COLLECTOR
         value: "false"         # legacy duplicate sweep; sector pages read stock_option_oi
       - key: PERSISTENCE_ENABLED

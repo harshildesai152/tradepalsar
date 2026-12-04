@@ -1054,22 +1054,69 @@ async def _consume_feed(app: FastAPI) -> None:
 
     # Per-stock option-chain OI (Total Call/Put OI per F&O stock, FULL nearest
     # expiry chain, in SHARES) + per-strike detail + own spot/futures prices.
-    # One snapshot per 3-min bucket anchored at 09:15 IST (STOCK_OI_BUCKET_MINUTES).
+    #
+    # Two tiers, because Angel caps quotes at 5000 calls/hour per account and one
+    # full-chain pass over every F&O stock is ~240 calls (~12k contracts):
+    #   * SWEEP  -- every stock, a new pass at most every STOCK_OI_SWEEP_MINUTES
+    #               (back-to-back if a pass runs long). Saved in chunks as it goes.
+    #   * FOCUS  -- the stock(s) open on the Stock OI page (+ STOCK_OI_FOCUS_SYMBOLS),
+    #               full chain every STOCK_OI_FOCUS_INTERVAL_SECONDS (~3 calls each).
+    # Every row is stamped with the IST MINUTE its quotes actually arrived (never
+    # the minute a long pass started), so the timeline is honest.
     # Write-time checks: incomplete symbols are dropped inside the fetch, and a
-    # total that jumps > STOCK_OI_JUMP_PCT vs the last saved bucket is held back
-    # until the next sweep confirms it (stock_oi_ingest.screen_jumps).
+    # total that jumps > STOCK_OI_JUMP_PCT vs the last saved row is held back
+    # until the next pass confirms it (stock_oi_ingest.screen_jumps).
     if hasattr(source, "fetch_stock_option_oi"):
+        from datetime import datetime as _dts
+        from datetime import time as _tm
+
+        from app.core.timeframes import IST as _ISTs
+        from app.core.timeframes import MARKET_OPEN as _MOs
+        from app.db import repository as _repo_s
+        from app.services import stock_oi_focus as _focus
+        from app.services.stock_oi_ingest import bucket_of, screen_jumps
+
+        _soi_last_saved: dict[str, float] = {}
+        _soi_pending: dict[str, float] = {}
+        _soi_day: dict[str, object] = {"day": None}
+
+        def _soi_in_session(now) -> bool:
+            # OI stops changing at 15:30; a pass may finish a few minutes later
+            # and is then stamped 15:30 (bucket_of clamps), capturing the close.
+            return now.weekday() < 5 and _MOs <= now.time() <= _tm(15, 40)
+
+        def _soi_spots() -> dict[str, float]:
+            return {
+                s: r.get("ltp", 0.0)
+                for s, r in (getattr(orch, "_latest_oi_raw", {}) or {}).items()
+                if r.get("ltp")
+            }
+
+        async def _soi_save(data: dict, tier: str) -> int:
+            """Screen + persist rows stamped with the minute they arrived."""
+            now = _dts.now(_ISTs)
+            if _soi_day["day"] != now.date():
+                _soi_last_saved.clear()
+                _soi_pending.clear()
+                _soi_day["day"] = now.date()
+            bucket = bucket_of(now, 1)
+            accepted, flagged = screen_jumps(data or {}, _soi_last_saved, _soi_pending, settings.stock_oi_jump_pct)
+            if flagged:
+                logger.warning(
+                    "stock-OI %s %s: total OI jump > %.0f%% held for confirmation: %s",
+                    tier, bucket.strftime("%H:%M"), settings.stock_oi_jump_pct, ",".join(flagged[:15]),
+                )
+            if not (accepted and settings.persistence_enabled and settings.persist_candles):
+                return 0
+            n = await _repo_s.save_stock_option_oi(bucket, accepted)
+            for sym, rec in accepted.items():
+                _soi_last_saved[sym] = float(rec["call_oi"]) + float(rec["put_oi"])
+            return n
 
         async def refresh_stock_option_oi():
+            """SWEEP tier: every F&O stock's full chain."""
             import time as _t
-            from datetime import datetime as _dts
-            from datetime import time as _tm
-            from app.core.timeframes import IST as _ISTs
-            from app.core.timeframes import MARKET_OPEN as _MOs
-            from app.db import repository as _repo_s
-            from app.services.stock_oi_ingest import bucket_of, screen_jumps
 
-            step = max(1, settings.stock_oi_bucket_minutes)
             if settings.persistence_enabled:
                 try:
                     await _repo_s.purge_legacy_stock_option_oi()
@@ -1079,55 +1126,72 @@ async def _consume_feed(app: FastAPI) -> None:
 
             # Jitter so the heaviest sweep doesn't phase-align with the others.
             await asyncio.sleep(40 + random.uniform(0, 10))  # let refresh_oi populate spots first
-            last_bucket = None
-            last_saved: dict[str, float] = {}
-            pending: dict[str, float] = {}
+            interval = max(1, settings.stock_oi_sweep_minutes) * 60
+            last_start: float | None = None
+            last_day = None
+            while True:
+                now = _dts.now(_ISTs)
+                if last_day != now.date():
+                    last_start, last_day = None, now.date()
+                if not _soi_in_session(now) or (
+                    last_start is not None and _t.monotonic() - last_start < interval
+                ):
+                    await asyncio.sleep(10)
+                    continue
+                last_start = _t.monotonic()
+                saved = 0
+
+                async def _on_chunk(kept, dropped):
+                    nonlocal saved
+                    saved += await _soi_save(kept, "sweep")
+
+                try:
+                    data = await source.fetch_stock_option_oi(
+                        _soi_spots(), on_chunk=_on_chunk,
+                        chunk_size=max(1, settings.stock_oi_save_chunk),
+                    )
+                    logger.info(
+                        "stock-OI sweep: %d symbols complete, %d rows saved in %.0fs",
+                        len(data or {}), saved, _t.monotonic() - last_start,
+                    )
+                except Exception as e:
+                    if is_rate_limited(e):
+                        logger.warning("stock-OI sweep rate-limited; backing off")
+                    else:
+                        logger.exception("stock-OI sweep failed: %r", e)
+                    await asyncio.sleep(15)
+
+        async def refresh_focus_stock_oi():
+            """FOCUS tier: the stock(s) being viewed, full chain every minute."""
+            import time as _t
+
+            await asyncio.sleep(30 + random.uniform(0, 5))
+            period = max(15, settings.stock_oi_focus_interval_seconds)
+            fixed = _focus.fixed_symbols(settings.stock_oi_focus_symbols)
             while True:
                 started = _t.monotonic()
                 now = _dts.now(_ISTs)
-                # The final 15:30 bucket is still taken until 15:33 so the close is captured.
-                in_session = now.weekday() < 5 and _MOs <= now.time() <= _tm(15, 30 + step)
-                bucket = bucket_of(now, step) if in_session else None
-                if not in_session or bucket == last_bucket:
-                    await asyncio.sleep(10)
-                    continue
-                if last_bucket is None or last_bucket.date() != now.date():
-                    last_saved.clear()
-                    pending.clear()
-                if hasattr(source, "rest_budget_low") and await source.rest_budget_low():
-                    logger.warning("stock-OI: REST budget low; skipping bucket %s", bucket.strftime("%H:%M"))
-                    await asyncio.sleep(20)
-                    continue
-                try:
-                    spots = {
-                        s: r.get("ltp", 0.0)
-                        for s, r in (getattr(orch, "_latest_oi_raw", {}) or {}).items()
-                        if r.get("ltp")
-                    }
-                    data = await source.fetch_stock_option_oi(spots)
-                    accepted, flagged = screen_jumps(data or {}, last_saved, pending, settings.stock_oi_jump_pct)
-                    if flagged:
-                        logger.warning(
-                            "stock-OI %s: total OI jump > %.0f%% held for confirmation: %s",
-                            bucket.strftime("%H:%M"), settings.stock_oi_jump_pct, ",".join(flagged[:15]),
-                        )
-                    if accepted and settings.persistence_enabled and settings.persist_candles:
-                        n = await _repo_s.save_stock_option_oi(bucket, accepted)
-                        for sym, rec in accepted.items():
-                            last_saved[sym] = float(rec["call_oi"]) + float(rec["put_oi"])
+                syms = (
+                    _focus.active(settings.stock_oi_focus_ttl_seconds, settings.stock_oi_focus_max, fixed)
+                    if _soi_in_session(now) else []
+                )
+                if syms:
+                    try:
+                        data = await source.fetch_stock_option_oi(_soi_spots(), symbols=set(syms))
+                        n = await _soi_save(data, "focus")
                         logger.info(
-                            "Persisted %d stock-OI rows @ %s (%.0fs)",
-                            n, bucket.strftime("%H:%M"), _t.monotonic() - started,
+                            "stock-OI focus %s: %d/%d saved (%.1fs)",
+                            ",".join(syms), n, len(syms), _t.monotonic() - started,
                         )
-                    last_bucket = bucket
-                except Exception as e:
-                    if is_rate_limited(e):
-                        logger.warning("stock-OI refresh rate-limited; backing off")
-                    else:
-                        logger.exception("stock-OI refresh failed: %r", e)
-                    await asyncio.sleep(15)
+                    except Exception as e:
+                        if is_rate_limited(e):
+                            logger.warning("stock-OI focus rate-limited; retrying next cycle")
+                        else:
+                            logger.exception("stock-OI focus failed: %r", e)
+                await asyncio.sleep(max(5.0, period - (_t.monotonic() - started)))
 
         app.state.tasks.append(asyncio.create_task(refresh_stock_option_oi()))
+        app.state.tasks.append(asyncio.create_task(refresh_focus_stock_oi()))
 
         # Sectorial OI (15 sector aggregates): independent 5-min per-contract
         # snapshots for /api/sectorial-oi. Reuses the stock-OI OPTSTK chain cache.
