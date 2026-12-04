@@ -30,12 +30,40 @@ from app.engine.stock_oi_calc import (
     resolve_baseline,
     side_total,
 )
+from app.services import stock_oi_focus
 from app.services.stock_oi_ingest import parse_strikes
 
 router = APIRouter(tags=["Stock OI Analytics"])
 
 IST = timezone(timedelta(hours=5, minutes=30))
-BUCKET_MIN = get_settings().stock_oi_bucket_minutes
+
+
+def _focus(sym: str, trade_date: _date) -> dict:
+    """Register `sym` for the 1-minute tier (only when today's page is open)
+    and describe how often it is refreshed."""
+    s = get_settings()
+    fixed = stock_oi_focus.fixed_symbols(s.stock_oi_focus_symbols)
+    if trade_date == datetime.now(IST).date():
+        stock_oi_focus.touch(sym)
+    live = stock_oi_focus.is_focused(sym, s.stock_oi_focus_ttl_seconds, s.stock_oi_focus_max, fixed)
+    return {
+        "focus": live,
+        "focusSeconds": s.stock_oi_focus_interval_seconds,
+        "sweepMinutes": s.stock_oi_sweep_minutes,
+    }
+
+
+def _typical_step(rows: list[dict]) -> int:
+    """Median gap (minutes) between a stock's stored rows: 1 while it is in the
+    focus tier, ~sweep interval otherwise. The chart breaks the line only on
+    gaps clearly longer than this."""
+    ts = [r["bucket"].astimezone(IST) for r in rows]
+    gaps = sorted(
+        int((b - a).total_seconds() // 60) for a, b in zip(ts, ts[1:]) if b > a
+    )
+    if not gaps:
+        return 1
+    return max(1, gaps[len(gaps) // 2])
 
 
 def _parse_expiries(expiries: Optional[str]) -> list[_date]:
@@ -150,6 +178,7 @@ async def get_stock_oi(
     """
     sym = symbol.upper()
     trade_date = _parse_date(date)
+    update_mode = _focus(sym, trade_date)
     exp_list = _parse_expiries(expiries)
     t_from = _parse_t(from_time, SESSION_OPEN)
     t_to = min(_parse_t(to, SESSION_CLOSE), SESSION_CLOSE)
@@ -170,6 +199,7 @@ async def get_stock_oi(
             "selectedStock": sym, "tradeDate": trade_date.isoformat(), "unit": "shares",
             "asOf": None, "updatedAt": None,
             "call": empty_side, "put": empty_side, "pcr": None,
+            "snapshots": len(rows), "updateMode": update_mode,
         }
     last = [r for r in rows if r["bucket"] <= summ["as_of"]][-1]
     return {
@@ -187,6 +217,8 @@ async def get_stock_oi(
         "spotPrevClose": last.get("spot_prev") or None,
         "fut": last.get("fut") or None,
         "futPrevClose": last.get("fut_prev") or None,
+        "snapshots": len(rows),
+        "updateMode": update_mode,
     }
 
 
@@ -206,6 +238,7 @@ async def get_stock_series(
     """
     sym = symbol.upper()
     trade_date = _parse_date(date)
+    update_mode = _focus(sym, trade_date)
     exp_list = _parse_expiries(expiries)
 
     try:
@@ -219,7 +252,7 @@ async def get_stock_series(
     if not rows:
         return {
             "symbol": sym, "tradeDate": trade_date.isoformat(), "unit": "shares",
-            "bucketMinutes": BUCKET_MIN, "asOf": None, "futContract": None,
+            "bucketMinutes": 1, "asOf": None, "futContract": None, "updateMode": update_mode,
             "prevClose": {"callOI": None, "putOI": None, "price": None, "futPrice": None},
             "points": [], "phaseConfig": PHASE_CONFIG, "dayPhaseConfig": DAY_PHASE_CONFIG,
         }
@@ -247,7 +280,8 @@ async def get_stock_series(
         "symbol": sym,
         "tradeDate": trade_date.isoformat(),
         "unit": "shares",
-        "bucketMinutes": BUCKET_MIN,
+        "bucketMinutes": _typical_step(rows),
+        "updateMode": update_mode,
         "asOf": _iso(last["bucket"]),
         "futContract": last["expiry"].isoformat() if last.get("expiry") else None,
         "priceSource": "futures",

@@ -119,37 +119,49 @@ def build_metrics(
     return {"sectors": sectors, "series": series, "as_of": as_of, "excluded": excluded}
 
 
-def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, step: int = 3) -> list[dict]:
-    """Net change (notional) per snapshot bucket; a bucket no stock reported is null (gap)."""
+def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, step: int = 5) -> list[dict]:
+    """Net change (notional) on a `step`-minute grid, each stock forward-filled.
+
+    Rows are stamped with the minute their quotes arrived (a sweep spreads its
+    stocks over several minutes, focused stocks update every minute), so stocks
+    never share one bucket. A grid point is null only before ANY stock of the
+    sector has a row in the range; afterwards each stock contributes its latest
+    value at or before the point (its range-start value until its first row).
+    The final point is always the newest row, so it equals the detail figures.
+    """
     syms = m["series"].get(sector) or {}
-    have: set[datetime] = set()
-    for meta in syms.values():
-        have.update(b for b, _, _ in meta["pts"])
+    step = max(1, int(step))
+    pts_ist = {
+        sym: [(b.astimezone(IST), cv, pv) for b, cv, pv in meta["pts"]] for sym, meta in syms.items()
+    }
+    first = min((p[0][0] for p in pts_ist.values() if p), default=None)
     out = []
     cur = datetime.combine(d, t_from).replace(tzinfo=IST)
-    end = min(datetime.combine(d, t_to).replace(tzinfo=IST), m["as_of"] or cur)
-    # align to the 09:15-anchored bucket grid
+    end = min(datetime.combine(d, t_to).replace(tzinfo=IST), m["as_of"].astimezone(IST) if m["as_of"] else cur)
+    # align to the 09:15-anchored grid
     offset = ((cur.hour * 60 + cur.minute) - (9 * 60 + 15)) % step
     if offset:
         cur += timedelta(minutes=step - offset)
-    have_ist = {b.astimezone(IST) for b in have}
+    grid = []
     while cur <= end:
-        if cur not in have_ist:
-            out.append({"t": cur.strftime("%H:%M"), "put": None, "call": None})
-        else:
-            net_c = net_p = 0.0
-            for meta in syms.values():
-                c0, p0 = meta["start"]
-                c, p = c0, p0
-                for b, cv, pv in meta["pts"]:  # forward-fill this stock up to the bucket
-                    if b.astimezone(IST) <= cur:
-                        c, p = cv, pv
-                    else:
-                        break
-                net_c += meta["w"] * (c - c0)
-                net_p += meta["w"] * (p - p0)
-            out.append({"t": cur.strftime("%H:%M"), "put": round(net_p, 2), "call": round(net_c, 2)})
+        grid.append(cur)
         cur += timedelta(minutes=step)
+    if end not in grid and (not grid or end > grid[-1]):
+        grid.append(end)  # always finish on the newest data
+    for g in grid:
+        if first is None or g < first:
+            out.append({"t": g.strftime("%H:%M"), "put": None, "call": None})
+            continue
+        net_c = net_p = 0.0
+        for sym, meta in syms.items():
+            c0, p0 = meta["start"]
+            c, p = c0, p0
+            for b, cv, pv in pts_ist[sym]:
+                if b <= g:
+                    c, p = cv, pv
+                else:
+                    break
+            net_c += meta["w"] * (c - c0)
+            net_p += meta["w"] * (p - p0)
+        out.append({"t": g.strftime("%H:%M"), "put": round(net_p, 2), "call": round(net_c, 2)})
     return out
-
-

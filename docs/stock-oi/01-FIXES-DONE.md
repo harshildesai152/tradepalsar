@@ -1,0 +1,145 @@
+# Stock OI & Sectorial OI page — Kya fix kiya (4 Dec 2026)
+
+Page: `https://tradepalsar-theta.vercel.app/oianalytics/stock-oi`
+PR: https://github.com/harshildesai152/tradepalsar/pull/8 (branch `fix/stock-oi-two-tier-collector`)
+
+Ye file poori discussion ko top se bottom tak cover karti hai: problem kya thi, root cause kya nikla, kya decide hua, aur code me kya change hua.
+
+---
+
+## 1. Problem jo report hua tha (3 screenshots)
+
+1. **Sector OI (Image 1):** timeline 9:15 se aage nahi badh rahi thi. "No sector matches this scenario" dikh raha tha, aur saare KPI 0 / None the.
+2. **Stock OI (Image 2):** RELIANCE ke saare numbers 0.0% the, "Data as of 09:15" aur "Changes vs today's first snapshot (prev close n/a)" dikh raha tha. Bar chart me zero line upar chipki thi aur neeche bada khaali grey area tha (UI alignment kharab lag raha tha).
+3. **Intraday OI Movement (Image 3):** graph me sirf ek flat line thi, koi movement nahi.
+
+## 2. Root cause (Render logs + code se confirm kiya)
+
+**Teeno problems ki ek hi wajah thi: database me aaj ka sirf 1 snapshot save hua tha.**
+
+- 3 Dec raat ke commit `f504053` ne stock-OI collector ko ATM ±5 strikes se **poore option chain** par switch kar diya:
+  - ~210 stocks, ~12,000 option contracts
+  - ~240 `getMarketData` calls har pass
+- Ye pass **har 3 minute** chalne ke liye set tha, yaani ~4,800+ calls/hour.
+- Angel ki Market Quote limit **10/sec, 500/min aur 5000/hour per account** hai. Baaki app (candles, index OI, prices) bhi isi account pe chalta hai.
+- Natija:
+  - Angel account har ~60 sec me throttle ho raha tha ("All Angel accounts rate-limited; waiting 60s").
+  - Throttled batch ke stocks drop ho jaate the.
+  - Aaj ka pehla pass **7637 sec (~2 ghante)** me pura hua.
+  - 11:47 ke deploy ne chal raha pass bhi khatam kar diya, aur uske baad ek bhi pass complete nahi hua.
+- **Galat timestamp:** wo ek snapshot "09:15" label ke saath save hua, jabki data 09:15–11:22 ke beech fetch hua tha (label pass ke start time ka lagta tha).
+- **Faltu calls:** ek background job (index prev-day OI) SENSEX (BFO) ke har contract ke liye `getOIData` call kar raha tha. Ye call hamesha `AB1012 Bad Request` deti hai, aur har expiry pe ~300 calls same account ke budget se jaa rahi thi.
+- **"prev close n/a":** purane ATM±5 rows startup pe delete ho gaye the, aur full-chain wala kal ka closing baseline exist hi nahi karta tha.
+- Sector page bhi wahi `stock_option_oi` table padhta hai. Ek snapshot → change 0 → koi sector match nahi.
+
+## 3. Discussion me kya decide hua
+
+| Sawal | Jawab / decision |
+|---|---|
+| Saare stocks ka total CALL & PUT OI har 1 minute? | **Angel ke 1-2 accounts se possible nahi.** Angel "total OI per stock" nahi deta; total = har strike ka OI jodna. Isliye sirf total store karne pe bhi har minute ~12,000 contracts fetch karne padenge (~240 calls/min = ~14,400/hour, limit 5000/hour). WebSocket pe bhi limit 3 connections × 1000 = 3000 tokens per account hai. |
+| Angel ki PCR API? | Ek call me saare stocks ka sirf **ratio** deti hai, CALL/PUT totals nahi. Kaam ki nahi. |
+| Multiple Angel accounts? | Haan, limit per account (client code) hai. Full chain har minute ke liye ~5-7 alag Angel accounts chahiye (har ek alag KYC / client code). |
+| Dusre broker? | **Dhan sabse best:** 5 WebSocket × 5000 = 25,000 instruments ek account me, ₹499+GST/month (ya 25 F&O trades/month pe free). Zerodha (9,000/app, ₹500/app), Upstox (~2000-3000), Fyers (free me 100) fit nahi hote. |
+| Abhi kya karna hai? | Dhan account abhi nahi hai, isliye **abhi Angel ke saath best possible setup** banana hai. Code aisa ho ki naye accounts add karne pe data automatically better ho. |
+
+## 4. Kya change kiya (code)
+
+### 4.1 Backend — Two-tier collector (`apps/backend/app/main.py`)
+Purana single "har 3 min full chain" loop hata ke do loops banaye:
+
+- **SWEEP tier (saare stocks):**
+  - Har stock ka full chain, naya pass max har **15 min** (`STOCK_OI_SWEEP_MINUTES`).
+  - Agar pass slow hai to agla pass turant shuru hota hai. Isliye Angel accounts badhne pe pass fast hoga aur data apne aap fresh hoga, code change nahi chahiye.
+  - Har **20 stocks** complete hone pe save (`STOCK_OI_SAVE_CHUNK`). Pass chalte-chalte page bharta jaata hai, aur restart pe max ek chunk ka loss hota hai.
+- **FOCUS tier (page pe khula stock):**
+  - Jo stock Stock OI page pe khula hai, uska full chain **har 60 sec** (~3 calls) (`STOCK_OI_FOCUS_INTERVAL_SECONDS`).
+  - Max **5 stocks** ek saath (`STOCK_OI_FOCUS_MAX`). Last request ke 10 min tak stock focus me rehta hai.
+  - `STOCK_OI_FOCUS_SYMBOLS` se ek fixed watchlist hamesha 1-min pe track ho sakti hai (default khaali).
+- **Sahi timestamp:** har row pe wahi IST minute lagta hai jab uska data asal me aaya.
+- **Closing pass:** 15:30–16:30 ke beech ek full pass chalta hai:
+  - Asli closing OI 15:30 label ke saath save karta hai.
+  - Usi waqt next day ka per-strike baseline likh deta hai, taaki "vs previous close" sahi rahe.
+- **Throttle pe retry:** throttled batch ab wait karke retry hota hai (`retry_on_rate_limit=True`), stock drop nahi hota.
+
+### 4.2 Backend — Angel fetch (`apps/backend/app/data/angel_one.py`)
+- `fetch_stock_option_oi()` me naye options:
+  - `symbols` (sirf kuch stocks)
+  - `on_chunk` (chunk-wise save)
+  - `chunk_size`
+  - `retry_on_rate_limit`
+- Spot/futures prices ab sirf unhi stocks ke liye laaye jaate hain jo save ho rahe hain (`_spot_and_futures_quotes(symbols)`).
+- `prev_day_oi()`: BFO (SENSEX) ke pehle 5 contracts sab `AB1012` dein to us din ke liye ruk jaata hai. Har expiry ki ~300 faltu calls band.
+
+### 4.3 Backend — Baseline guard (`apps/backend/app/db/repository.py`)
+- `load_stock_option_oi_close()` ab sirf 15:00 ke baad wale row ko "close" maanta hai.
+- Aaj jaisa din (last row ~11:22) next day ka galat baseline nahi banayega. Baseline na ho to API "first snapshot" pe fallback karti hai aur label dikhati hai.
+
+### 4.4 Backend — API (`stock_oi_analytics.py`, `sectorial_oi.py`, `sector_oi_calc.py`)
+- `/api/stock-oi` aur `/api/stock-series` stock ko focus me register karte hain (sirf aaj ki date pe).
+- Response me naye fields:
+  - `updateMode` = `{focus, focusSeconds, sweepMinutes}`
+  - `snapshots` = kitne rows hain
+  - `bucketMinutes` = stock ki asli row spacing (median)
+- Sector intraday chart: har stock **forward-fill** hota hai 5-min grid pe (`SECTOR_OI_CHART_STEP_MINUTES`). Stocks ab alag minutes pe aate hain, isliye purana "same bucket" logic gaps dikhata. Last point hamesha newest row hota hai.
+- Naya module `app/services/stock_oi_focus.py`: focus registry.
+
+### 4.5 Config (`config.py`, `render.yaml`)
+**Extra Angel accounts:** general pool ab 5 accounts tak le sakta hai (`ANGEL_*_3`, `_4`, `_5`; chaaron fields zaroori). Pehle har pool me exactly 1 account fix tha, isliye naya account add karne se koi fayda nahi hota. Ab naya account Render env me daalte hi stock-OI sweep ko extra quote budget milta hai (details file 02 me).
+
+Naye env vars (defaults code me hain, Render pe set karne ki zaroorat nahi):
+
+| Env var | Default | Matlab |
+|---|---|---|
+| `STOCK_OI_SWEEP_MINUTES` | 15 | Saare stocks ka full-chain pass max kitni der me |
+| `STOCK_OI_FOCUS_INTERVAL_SECONDS` | 60 | Khule stock ka refresh |
+| `STOCK_OI_FOCUS_MAX` | 5 | Ek cycle me max focus stocks |
+| `STOCK_OI_FOCUS_TTL_SECONDS` | 600 | Page band hone ke baad kitni der focus rahe |
+| `STOCK_OI_FOCUS_SYMBOLS` | "" | Hamesha 1-min wali watchlist |
+| `STOCK_OI_SAVE_CHUNK` | 20 | Sweep me kitne stocks pe save |
+| `SECTOR_OI_CHART_STEP_MINUTES` | 5 | Sector intraday chart ka grid |
+
+`STOCK_OI_BUCKET_MINUTES` ab collector use nahi karta (purana env var rehne do, koi nuksaan nahi).
+
+### 4.6 Frontend
+**`StockOIComponent.jsx`:**
+- 1-minute grid. Line sirf asli feed gap (> 35 min) pe tootti hai, 1-min aur 15-min data mix ho tab bhi.
+- Header: status right side pe stack hota hai (alignment fix). "Updates every 1 min" ya "~15 min" dikhta hai.
+- Saaf messages, 0 / None ki jagah:
+  - "Only one OI snapshot is stored so far…"
+  - "Latest OI snapshot is from HH:MM (N min ago)… feed is behind"
+  - Intraday chart: "needs at least two snapshots"
+- Zero-change bar chart: zero line beech me, upar "No PUT/CALL OI change in this range yet" (grey khaali area wala alignment issue fix).
+- Pehli load pe hardcoded purani expiries (2026-10-31, 2026-11-28) hata di.
+
+**`SectorialOIComponent.jsx`:**
+- 1-minute grid, har minute refresh.
+- Empty chart ka sahi reason dikhata hai: "abhi data nahi", "abhi change nahi (next sweep ~15 min)", ya "koi sector match nahi".
+- Data 35 min se purana ho to banner dikhata hai.
+
+## 5. Testing
+- ✅ Pure Python tests pass:
+  - `test_sectorial_oi_range` (forward-fill ke hisaab se update + naya test)
+  - `test_stock_oi_calc`
+  - naya `test_stock_oi_focus`
+- ✅ Stub harness se `fetch_stock_option_oi` check kiya:
+  - chunk-wise emit
+  - sirf ek stock fetch karne pe sirf 1 OI call
+  - fail hua batch sirf apne stocks drop karta hai
+- ✅ Saari edited Python files compile hoti hain. JSX esbuild se parse hota hai, eslint `no-undef` me 0 errors.
+- ⚠️ Poora `pytest` suite aur `next build` yahan nahi chal paye, kyunki sandbox me packages install nahi ho sakte (network band). Merge ke baad Render/Vercel build hi asli check hai.
+
+## 6. Deploy aur verify kaise karein
+1. PR #8 merge karo → Render (backend) aur Vercel (frontend) auto-deploy honge.
+2. Render logs me ye lines dikhni chahiye:
+   - `stock-OI focus RELIANCE: 1/1 saved` — page khula ho tab har minute
+   - `stock-OI sweep: N symbols complete, N rows saved in Ns` — har pass ke baad
+   - closing ke baad `stock-OI sweep (closing)` aur `saved N closing baselines for tomorrow`
+3. Page pe:
+   - Stock OI ka "Data as of" har minute badhna chahiye.
+   - Timeline aage badhni chahiye.
+   - Sector chart ~15-30 min me bharna chahiye.
+
+## 7. Abhi bhi limitation (detail file 02 me)
+- Sector data har ~15 min (ya slower, jab Angel throttle kare). Har minute nahi.
+- 1-min data sirf khule stock (max 5) ka. Kisi stock ki 1-min history tabhi se shuru hoti hai jab wo pehli baar khola gaya.
+- Agar 4 Dec ka closing pass nahi chala (PR 16:30 ke baad merge hua), to Monday ke changes "today's first snapshot" se dikhेंगे, label ke saath.

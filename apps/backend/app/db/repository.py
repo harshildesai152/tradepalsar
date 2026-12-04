@@ -1674,7 +1674,18 @@ async def load_stock_option_oi_close(trade_date: date | None = None) -> dict[str
     out: dict[str, dict] = {}
     for r in rows:
         out[r.symbol] = _stock_oi_row(r)  # ascending order: last write wins
-    return out
+    # Only a row taken near the close is a "closing OI". When the collector fell
+    # behind (Dec 4: the last stored row was ~11:22), saving it as the close
+    # would make the next day's "change vs previous close" silently wrong; with
+    # no baseline the API falls back to the day's first snapshot and says so.
+    cutoff = time(15, 0)
+    late = {s: d for s, d in out.items() if d["bucket"].astimezone(IST).time() >= cutoff}
+    if len(late) < len(out):
+        logger.warning(
+            "stock-OI close %s: %d of %d stocks have no snapshot after %s; no baseline saved for them",
+            day, len(out) - len(late), len(out), cutoff.strftime("%H:%M"),
+        )
+    return late
 
 
 async def load_stock_option_oi_close_today() -> dict[str, dict]:

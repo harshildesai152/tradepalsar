@@ -51,13 +51,29 @@ def test_later_range_counts_only_change_inside_it():
     assert s["callPrev"] == 100 * 1000 + 1000 * 100  # % base stays the previous close
 
 
-def test_intraday_last_point_equals_net_and_gaps_are_null():
+def test_intraday_last_point_equals_net_and_stocks_forward_fill():
     m = build_metrics(ROWS, BASES, time(9, 15), time(15, 30), MAP)
     pts = intraday_points(m, "IT", D, time(9, 15), time(15, 30), step=3)
     s = m["sectors"]["IT"]
     assert pts[-1]["call"] == round(s["callBuildup"] + s["callUnwinding"], 2)
-    assert pts[1]["put"] is None  # 09:18: nobody reported -> gap, not interpolation
+    # 09:18: no new row -> each stock keeps its 09:15 value (rows are stamped at
+    # the minute they arrived, so stocks never share one bucket)
+    assert pts[1]["put"] == pts[0]["put"] and pts[1]["put"] is not None
     assert pts[-1]["t"] == "15:30"
+
+
+def test_intraday_null_only_before_first_row_and_ends_on_newest_row():
+    rows = [
+        _row("AAA", 9, 31, {"100": [1050, 500, 0, 0]}, 100),
+        _row("BBB", 9, 44, {"1000": [100, 150, 0, 0]}, 1000),
+    ]
+    m = build_metrics(rows, BASES, time(9, 15), time(15, 30), MAP)
+    pts = intraday_points(m, "IT", D, time(9, 15), time(15, 30), step=5)
+    by_t = {p["t"]: p for p in pts}
+    assert by_t["09:30"]["call"] is None          # nobody reported yet
+    assert by_t["09:35"]["call"] == 100 * 50       # AAA from 09:31, BBB still at start
+    assert pts[-1]["t"] == "09:44"                 # newest row, not a padded grid point
+    assert pts[-1]["put"] == 1000 * 50
 
 
 def test_bias_needs_price_agreement():

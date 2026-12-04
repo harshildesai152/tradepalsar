@@ -179,8 +179,10 @@ async def get_sectorial_oi_intraday(
     to: Optional[str] = None,
     expiries: Optional[str] = None,
 ):
-    """Net OI change per 3-min bucket from the range start; the last point equals
-    detail's build-up + unwinding. Buckets with no data are null (drawn as gaps)."""
+    """Net OI change on a SECTOR_OI_CHART_STEP_MINUTES grid from the range start;
+    each stock is forward-filled from its latest stored row (stocks are stamped
+    at the minute their quotes arrived, so they do not share one bucket). The
+    last point equals detail's build-up + unwinding."""
     if sector not in SECTORS:
         raise HTTPException(400, detail={"message": f"Invalid sector '{sector}'. Must be one of {SECTORS}"})
     d, t_from, t_to, exp_list = _parse_params(date, from_time, to, expiries)
@@ -189,7 +191,7 @@ async def get_sectorial_oi_intraday(
         return {"sector": sector, "points": [], "asOf": None}
     return {
         "sector": sector,
-        "points": intraday_points(m, sector, d, t_from, t_to, get_settings().stock_oi_bucket_minutes),
+        "points": intraday_points(m, sector, d, t_from, t_to, get_settings().sector_oi_chart_step_minutes),
         "asOf": _as_of(m),
     }
 

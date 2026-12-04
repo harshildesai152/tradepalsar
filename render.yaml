@@ -25,8 +25,16 @@ services:
       - key: STOCK_OI_STRIKES_AROUND
         value: "0"             # 0 = full nearest-expiry chain (matches Sensibull totals);
                                # N = ATM +/- N strikes only, if the REST budget is tight.
-      - key: STOCK_OI_BUCKET_MINUTES
-        value: "3"             # stock-option OI snapshot every 3 min from 09:15 IST
+      - key: STOCK_OI_SWEEP_MINUTES
+        value: "15"            # all-stocks full-chain sweep at most every 15 min
+                               # (one sweep is ~400 getMarketData calls; Angel caps
+                               # quotes at 5000/hour per account)
+      - key: STOCK_OI_FOCUS_INTERVAL_SECONDS
+        value: "60"            # stock open on the Stock OI page: full chain every minute
+      - key: STOCK_OI_FOCUS_MAX
+        value: "5"             # stocks per focus cycle; raise as Angel accounts are added
+      - key: STOCK_OI_FOCUS_SYMBOLS
+        value: ""              # optional always-on 1-min watchlist, e.g. "RELIANCE,HDFCBANK"
       - key: SECTORIAL_SNAPSHOT_COLLECTOR
         value: "false"         # legacy duplicate sweep; sector pages read stock_option_oi
       - key: PERSISTENCE_ENABLED
@@ -93,6 +101,32 @@ services:
       - key: ANGEL_PASSWORD_2
         sync: false
       - key: ANGEL_TOTP_SECRET_2
+        sync: false
+      # Optional 3rd-5th Angel accounts (all four fields each). They join the
+      # general pool after account 2 and add quote budget to the stock-OI sweep.
+      - key: ANGEL_API_KEY_3
+        sync: false
+      - key: ANGEL_CLIENT_ID_3
+        sync: false
+      - key: ANGEL_PASSWORD_3
+        sync: false
+      - key: ANGEL_TOTP_SECRET_3
+        sync: false
+      - key: ANGEL_API_KEY_4
+        sync: false
+      - key: ANGEL_CLIENT_ID_4
+        sync: false
+      - key: ANGEL_PASSWORD_4
+        sync: false
+      - key: ANGEL_TOTP_SECRET_4
+        sync: false
+      - key: ANGEL_API_KEY_5
+        sync: false
+      - key: ANGEL_CLIENT_ID_5
+        sync: false
+      - key: ANGEL_PASSWORD_5
+        sync: false
+      - key: ANGEL_TOTP_SECRET_5
         sync: false
       - key: ANGEL_ACCOUNT_COOLDOWN_SECONDS
         value: "60"
