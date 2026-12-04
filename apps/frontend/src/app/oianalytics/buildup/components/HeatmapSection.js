@@ -7,7 +7,8 @@ const SIDES = [
   ['call', 'Call'],
   ['put', 'Put'],
   ['split', 'Split'],
-  ['net', 'Net'],
+  ['net', 'Net', 'Net = Put − Call (green: put build-up leads, red: call build-up leads)'],
+  ['total', 'Total', 'Total = Put + Call (overall OI added or cut, no direction)'],
 ];
 
 export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
@@ -67,11 +68,14 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
         ? [P]
         : S.side === 'split'
         ? [C, P]
+        : S.side === 'total'
+        ? [P + C]
         : [P - C];
     }
     if (S.side === 'call') return [val('c', i, c)];
     if (S.side === 'put') return [val('p', i, c)];
     if (S.side === 'split') return [val('c', i, c), val('p', i, c)];
+    if (S.side === 'total') return [val('p', i, c) + val('c', i, c)];
     return [val('p', i, c) - val('c', i, c)];
   };
 
@@ -107,7 +111,13 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     return a < 1e5 ? 0.05 : 0.05 + 0.4 * Math.min(1, Math.log(a / 1e5) / Math.log(100));
   };
   const tone = (v, sd) =>
-    v === 0 ? 'z' : sd === 'c' ? (v > 0 ? 'cr' : 'cg') : v > 0 ? 'cg' : 'cr';
+    v === 0
+      ? 'z'
+      : sd === 't'
+      ? v > 0 ? 'ca' : 'cu'
+      : sd === 'c'
+      ? v > 0 ? 'cr' : 'cg'
+      : v > 0 ? 'cg' : 'cr';
   const dark = (v) => (v !== 0 && al(v) > 0.62 ? ' hi' : '');
   const lab = (v) =>
     v === 0 ? '·' : `<span class="ar">${v > 0 ? '▲' : '▼'}</span>${fmt(Math.abs(v))}`;
@@ -119,12 +129,20 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     ? ['c']
     : S.side === 'put'
     ? ['p']
+    : S.side === 'total'
+    ? ['t']
     : ['n'];
   const cpLabel =
-    S.side === 'call' ? 'Call' : S.side === 'put' ? 'Put' : 'Put − Call';
+    S.side === 'call'
+      ? 'Call'
+      : S.side === 'put'
+      ? 'Put'
+      : S.side === 'total'
+      ? 'Put + Call'
+      : 'Put − Call';
 
   /* Handlers for Tooltips */
-  const handleCellMouseMove = (rIdx, c, e) => {
+  const handleCellMouseMove = (rIdx, c, e, j) => {
     const strikePrice = D.K?.[rIdx];
     if (strikePrice === undefined) return;
 
@@ -218,10 +236,11 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
         </div>
         <div className="ctl">
           <div className="seg" id="sSide" role="group" aria-label="Side">
-            {SIDES.map(([v, l]) => (
+            {SIDES.map(([v, l, tip]) => (
               <button
                 key={v}
                 data-v={v}
+                title={tip}
                 aria-pressed={S.side === v}
                 onClick={() => setS((prev) => ({ ...prev, side: v }))}
               >
@@ -502,7 +521,16 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
       </div>
 
       <div className="legend" id="hmLegend">
-        {S.side === 'net' ? (
+        {S.side === 'total' ? (
+          <>
+            <span>
+              <i style={{ background: 'linear-gradient(90deg,rgba(var(--acc-rgb),.12),rgba(var(--acc-rgb),.9))' }}></i>OI added (put + call)
+            </span>
+            <span>
+              <i style={{ background: 'linear-gradient(90deg,rgba(var(--unw-rgb),.12),rgba(var(--unw-rgb),.9))' }}></i>OI cut (put + call)
+            </span>
+          </>
+        ) : S.side === 'net' ? (
           <>
             <span>
               <i style={{ background: grn }}></i>Put build-up leads
