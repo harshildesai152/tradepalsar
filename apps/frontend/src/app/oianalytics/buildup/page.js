@@ -402,6 +402,19 @@ export default function OIBuildupIntraday() {
             {D.liveSlot >= 0 ? ` · ${D.timestamps[D.liveSlot]} bucket still forming` : ""}
             {" · "}each time label is a 3-min bucket START
             {D.openKnown ? "" : " · 09:15 baseline unavailable, changes since open shown as —"}
+            {SView.t < D.NB - 1 && (
+              <>
+                {" · "}
+                <b>Viewing {D.timestamps[SView.t]}</b>{" "}
+                <button
+                  type="button"
+                  onClick={() => setS((prev) => ({ ...prev, t: D.NB - 1 }))}
+                  style={{ textDecoration: "underline", cursor: "pointer", background: "none", border: "none", padding: 0, color: "inherit", font: "inherit" }}
+                >
+                  Back to live
+                </button>
+              </>
+            )}
           </p>
           <HeroAndKpis A={A} D={D} S={SView} />
           <WallCards A={A} D={D} S={SView} />
