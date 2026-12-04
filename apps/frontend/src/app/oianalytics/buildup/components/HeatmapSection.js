@@ -35,6 +35,15 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
 
   // A column with no stored bucket is "no data", not "no change".
   const missing = (c) => !c.base && D.real && !D.real.slice(c.a, c.b + 1).some(Boolean);
+  // A per-bucket column right after a "no data" column also holds the change
+  // that happened during that gap (it is measured from the last stored value).
+  const afterGap = (j) =>
+    S.metric !== 'cum' && j > 1 && !missing(cols[j]) && missing(cols[j - 1]);
+  const gapStart = (j) => {
+    let k = j - 1;
+    while (k > 1 && missing(cols[k - 1])) k--;
+    return cols[k];
+  };
 
   const ai = atmIdx(D, t);
   const range = S.range || 10;
@@ -170,10 +179,13 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     const pPct = pctChange(D.oiP, safeB, safeI);
 
     const sp = (v) => `<span class="m">${v === 0 ? '0' : fmt(v, true)}</span>`;
+    const fromB = j !== undefined && afterGap(j) ? Math.max(0, gapStart(j).a - 1) : safeAPrev;
     const span =
       S.metric === 'cum'
         ? `${timeOf(0, D.timestamps)} to ${timeOf(safeB, D.timestamps)}`
-        : `${timeOf(safeAPrev, D.timestamps)} to ${timeOf(safeB, D.timestamps)}`;
+        : `${timeOf(fromB, D.timestamps)} to ${timeOf(safeB, D.timestamps)}${
+            fromB !== safeAPrev ? ' (includes a no-data gap)' : ''
+          }`;
 
     showTip(
       `<b>${num(
@@ -325,6 +337,14 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                   {c.base && <span className="bh">OI</span>}
                   {!c.base && c.b === D.liveSlot && <span className="bh">live</span>}
                   {missing(c) && <span className="bh" title="No bucket stored for this time (collector gap)">no data</span>}
+                  {afterGap(j) && (
+                    <span
+                      className="bh"
+                      title={`Includes the change from ${timeOf(Math.max(0, gapStart(j).a - 1), D.timestamps)}, because the previous column has no data`}
+                    >
+                      +gap
+                    </span>
+                  )}
                 </th>
               ))}
             </tr>
@@ -419,7 +439,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                             setActiveCol(j);
                             setActiveRow(i);
                           }}
-                          onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                          onMouseMove={(e) => handleCellMouseMove(i, c, e, j)}
                         >
                           <div className={vs.length === 1 ? 'one' : ''}>
                             {vs.map((v, q) => {
@@ -461,7 +481,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                             setActiveCol(j);
                             setActiveRow(i);
                           }}
-                          onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                          onMouseMove={(e) => handleCellMouseMove(i, c, e, j)}
                         >
                           <div>
                             {vs.map((v, q) => {
@@ -501,7 +521,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                           setActiveCol(j);
                           setActiveRow(i);
                         }}
-                        onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                        onMouseMove={(e) => handleCellMouseMove(i, c, e, j)}
                       >
                         <span dangerouslySetInnerHTML={{ __html: missing(c) ? '—' : lab(v) }} />
                         {pctVal != null && !missing(c) && (
