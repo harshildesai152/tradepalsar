@@ -151,6 +151,15 @@ class SymbolCandleBook:
     def all_first_candles(self) -> dict[Timeframe, Candle | None]:
         return {tf: self.first_candle(tf) for tf in Timeframe}
 
+    def first_hour_candles(self, minutes: int = 5) -> list[Candle]:
+        """The 09:15-10:15 window of the latest trading date, folded into
+        N-minute candles anchored at 09:15 (12 x 5M). Used by the SP Structure
+        board's per-candle view. A bucket that is still forming is included;
+        callers that need only finished candles must filter by time.
+        """
+        end_minute = MARKET_OPEN.hour * 60 + MARKET_OPEN.minute + 60
+        return aggregate_timeframe(self._slice(MARKET_OPEN, time(end_minute // 60, end_minute % 60)), minutes)
+
     # --- Parts 3 & 4: fixed hour candles ---------------------------------------
 
     def hour_candle(self, index: int) -> Candle | None:
