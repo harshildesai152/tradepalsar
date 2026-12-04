@@ -120,8 +120,16 @@ async def _consume_feed(app: FastAPI) -> None:
         # previous session's CZ/SP/breakout/prices instead of blank.
         try:
             session_date, recovered = await repository.load_latest_session_candles()
-            for c in recovered:
-                orch.ingest_minute(c)
+
+            # CPU-bound replay of a whole session (~63k candles late in the day)
+            # runs in a worker thread: on Render's 0.15-CPU free instance it took
+            # 40 s+ on the event loop, /api/health timed out, Render restarted
+            # the instance, and every restart repeated it (crash loop, Dec 4).
+            def _replay_candles() -> None:
+                for c in recovered:
+                    orch.ingest_minute(c)
+
+            await asyncio.to_thread(_replay_candles)
             if recovered:
                 logger.info(
                     "Rehydrated %d candles from DB (session %s)", len(recovered), session_date
@@ -189,12 +197,17 @@ async def _consume_feed(app: FastAPI) -> None:
                 try:
                     from app.db.persistence import repersist_sp
 
-                    orch.run_sector_scope()
-                    orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
-                    orch.run_breakout_filter()
-                    orch.run_cz()
-                    orch.run_mpi()
-                    orch.run_dmpe()
+                    def _recompute() -> None:
+                        orch.run_sector_scope()
+                        orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
+                        orch.run_breakout_filter()
+                        orch.run_cz()
+                        orch.run_mpi()
+                        orch.run_dmpe()
+
+                    # Same reason as the replay above: keep the event loop (and
+                    # the health check) responsive while the engines recompute.
+                    await asyncio.to_thread(_recompute)
                     await repersist_sp(orch)
                     logger.info(
                         "Pipeline recomputed from rehydrated candles "
