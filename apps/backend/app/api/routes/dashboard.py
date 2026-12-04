@@ -21,6 +21,7 @@ from sqlalchemy import select
 from app.api.payloads import (
     build_cz_payload,
     build_oi_payload,
+    build_sp_structure_payload,
     build_stocks_payload,
     sector_id,
 )
@@ -233,6 +234,15 @@ async def sp_sectors(request: Request):
             for s in orch.state.sector_strength
         ],
     }
+
+
+@router.get("/sp/structure", tags=["SP"])
+async def sp_structure(request: Request):
+    """SP Structure board: every F&O stock's SP per timeframe, its fixed bias,
+    and the first hour's twelve 5M candles with the SP of each, in one call.
+    Defined before /sp/{symbol} so the catch-all never captures "structure".
+    """
+    return build_sp_structure_payload(_orch(request))
 
 
 @router.get("/sp/{symbol}", tags=["SP"])
