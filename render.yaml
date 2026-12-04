@@ -102,5 +102,31 @@ services:
         sync: false
       - key: ANGEL_TOTP_SECRET_2
         sync: false
+      # Optional 3rd-5th Angel accounts (all four fields each). They join the
+      # general pool after account 2 and add quote budget to the stock-OI sweep.
+      - key: ANGEL_API_KEY_3
+        sync: false
+      - key: ANGEL_CLIENT_ID_3
+        sync: false
+      - key: ANGEL_PASSWORD_3
+        sync: false
+      - key: ANGEL_TOTP_SECRET_3
+        sync: false
+      - key: ANGEL_API_KEY_4
+        sync: false
+      - key: ANGEL_CLIENT_ID_4
+        sync: false
+      - key: ANGEL_PASSWORD_4
+        sync: false
+      - key: ANGEL_TOTP_SECRET_4
+        sync: false
+      - key: ANGEL_API_KEY_5
+        sync: false
+      - key: ANGEL_CLIENT_ID_5
+        sync: false
+      - key: ANGEL_PASSWORD_5
+        sync: false
+      - key: ANGEL_TOTP_SECRET_5
+        sync: false
       - key: ANGEL_ACCOUNT_COOLDOWN_SECONDS
         value: "60"

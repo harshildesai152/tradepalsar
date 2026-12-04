@@ -34,6 +34,24 @@ class Settings(BaseSettings):
     angel_password_2: str = ""
     angel_totp_secret_2: str = ""
 
+    # Extra Angel accounts (3rd-5th), all four fields each. They join the
+    # GENERAL pool (stock-OI sweep + focus, candles, quotes) after the
+    # secondary account: when one is throttled the pool fails over to the
+    # next, so every extra account adds a full independent quote budget
+    # (5000/hour) to the stock-OI collector with no code change.
+    angel_api_key_3: str = ""
+    angel_client_id_3: str = ""
+    angel_password_3: str = ""
+    angel_totp_secret_3: str = ""
+    angel_api_key_4: str = ""
+    angel_client_id_4: str = ""
+    angel_password_4: str = ""
+    angel_totp_secret_4: str = ""
+    angel_api_key_5: str = ""
+    angel_client_id_5: str = ""
+    angel_password_5: str = ""
+    angel_totp_secret_5: str = ""
+
     # How long a throttled account is parked before the pool retries it. Angel's
     # burst windows clear in well under a minute; 60s is deliberately
     # conservative so we don't flap back onto a still-limited account.
@@ -77,17 +95,26 @@ class Settings(BaseSettings):
 
     @property
     def angel_general_account(self) -> list[dict[str, str]]:
-        if all([self.angel_api_key_2, self.angel_client_id_2,
-                self.angel_password_2, self.angel_totp_secret_2]):
-            return [{
-                "name": "secondary-general",
-                "api_key": self.angel_api_key_2,
-                "client_id": self.angel_client_id_2,
-                "password": self.angel_password_2,
-                "totp_secret": self.angel_totp_secret_2,
-            }]
-        # Zero cross-failover: never fall back to OI pool.
-        return []
+        """General-pool accounts in failover order: secondary, then extras 3-5.
+
+        Zero cross-failover: never falls back to the OI pool's primary account.
+        Only fully specified accounts are used.
+        """
+        raw = [
+            ("secondary-general", self.angel_api_key_2, self.angel_client_id_2,
+             self.angel_password_2, self.angel_totp_secret_2),
+            ("extra-3", self.angel_api_key_3, self.angel_client_id_3,
+             self.angel_password_3, self.angel_totp_secret_3),
+            ("extra-4", self.angel_api_key_4, self.angel_client_id_4,
+             self.angel_password_4, self.angel_totp_secret_4),
+            ("extra-5", self.angel_api_key_5, self.angel_client_id_5,
+             self.angel_password_5, self.angel_totp_secret_5),
+        ]
+        return [
+            {"name": n, "api_key": k, "client_id": c, "password": p, "totp_secret": t}
+            for n, k, c, p, t in raw
+            if all([k, c, p, t])
+        ]
 
     # Market timings (IST). Stored as "HH:MM" strings, parsed in core.timeframes.
     market_open: str = "09:15"
