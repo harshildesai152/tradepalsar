@@ -370,42 +370,33 @@ class Orchestrator:
         return day.isoformat() if day is not None and basis != "unavailable" else None
 
     def _with_prev_close_change(self, index: str, expiry: str, raw_strikes: list[dict]):
-        """Attach call/put OI change = current OI - previous day's close OI.
+        """Attach call/put OI change = current OI - previous day's CLOSING OI, per strike.
 
-        Per strike and side the baseline is, in order:
-          1. `*_prev_oi` on the row: implied by the exchange's own OI change %
-             (WS snap quote), the figure NSE's option chain and Sensibull show;
-          2. the getOIData daily close loaded into `prev_close_oi`.
+        The baseline is `prev_close_oi[index:expiry]`: the previous session's
+        stored closing chain (loaded from our own DB), or Angel's getOIData daily
+        close when that is not stored. See app/engine/oi_prev_close.py.
 
-        Returns (rows, basis). basis is "exchange" when every side came from
-        (1), "prev_close" when (2) filled any gap, else "unavailable" with
-        every change 0 -- a wrong baseline is worse than none, so callers must
-        not present those zeros as real.
+        The WebSocket `open_interest_change_percentage` is NOT used: Angel does
+        not support OI change in its feeds, and that field produced prev ~=
+        current (changes ~0), which made "Prev Total" equal "Current Total".
+
+        Returns (rows, basis): basis "prev_close" when a baseline exists, else
+        "unavailable" with every change 0 -- a wrong baseline is worse than none,
+        so callers must not present those zeros as real.
         """
+        from app.engine.oi_prev_close import rebase_strikes
+
         base = self.prev_close_oi.get(f"{index}:{expiry}")
         rows = []
-        used_base = missing = False
         for r in raw_strikes:
-            p = (base or {}).get(float(r.get("strike", 0)), {})
             row = {**r}
-            for side in ("call", "put"):
-                oi = float(r.get(f"{side}_oi", 0) or 0)
-                prev = r.get(f"{side}_prev_oi")
-                if prev is None and base is not None:
-                    prev, used_base = p.get(f"{side}_oi", 0.0), True
-                if prev is None:
-                    # No usable baseline for a side with no OI is harmless.
-                    missing = missing or oi > 0
-                    prev = oi
-                row[f"{side}_oi_change"] = oi - float(prev)
             row.pop("call_prev_oi", None)
             row.pop("put_prev_oi", None)
+            row["call_oi_change"] = row["put_oi_change"] = 0.0
             rows.append(row)
-        if missing:
-            for row in rows:
-                row["call_oi_change"] = row["put_oi_change"] = 0.0
+        if not base:
             return rows, "unavailable"
-        return rows, ("prev_close" if used_base else "exchange")
+        return rebase_strikes(rows, base), "prev_close"
 
     def update_oi_analytics(self, index: str, chain: dict) -> None:
         """Fold a fresh option chain into PCR/MaxPain analytics + append a

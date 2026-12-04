@@ -173,6 +173,7 @@ async def resolve_snapshot(orch, index: str, expiry: str | None = None) -> Snaps
         cached = None
 
     if cached:
+        await _rebase_stored(index, cached)
         return _build(index, cached, SOURCE_CACHE, _parse_as_of(cached.get("bucket")))
 
     # Nothing live or cached: the process restarted, it is pre-open, or the
@@ -199,7 +200,33 @@ async def resolve_snapshot(orch, index: str, expiry: str | None = None) -> Snaps
     except Exception:
         logger.exception("snapshot cache write failed for %s", index)
 
+    await _rebase_stored(index, stored)
     return _build(index, stored, SOURCE_STORED, stored.get("bucket"))
+
+
+async def _rebase_stored(index: str, data: dict) -> None:
+    """Re-measure a stored chain's changes against the previous session's stored close.
+
+    Stored rows written before the Dec 2026 fix carry the old WebSocket-% baseline.
+    When no close is stored for that expiry the stored values are kept as-is.
+    """
+    from datetime import date as _d
+
+    from app.db.repository import load_index_prev_close_oi
+    from app.engine.oi_prev_close import rebase_strikes
+
+    try:
+        day = _d.fromisoformat(str(data.get("trade_date")))
+        expiry = str(data.get("expiry") or "")
+        pc = await load_index_prev_close_oi(index, expiry, day) if expiry else None
+    except Exception:
+        logger.exception("stored snapshot prev-close lookup failed for %s", index)
+        return
+    if not pc:
+        return
+    data["strikes"] = rebase_strikes([dict(r) for r in data.get("strikes") or []], pc["strikes"])
+    data["change_basis"] = "prev_close"
+    data["prev_close_date"] = pc["day"].isoformat()
 
 
 def to_response(snap: Snapshot) -> dict:

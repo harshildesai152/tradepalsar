@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from datetime import date as _date
 from datetime import datetime, time, timedelta
 
-from app.core.timeframes import IST, MARKET_OPEN, floor_to_bucket, to_ist
+from app.core.timeframes import IST, MARKET_OPEN, OI_BUCKET_MINUTES, floor_to_bucket, to_ist
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +207,25 @@ def fill_missing_buckets(result: dict, req: HistoryRequest, now_ist: datetime) -
 
 
 
+async def _rebase_on_prev_close(index: str, result: dict) -> None:
+    """Measure every change in `result` against the previous session's stored close."""
+    from app.db.repository import index_prev_close_bases
+    from app.engine.oi_prev_close import rebase_history
+
+    try:
+        day = _date.fromisoformat(str(result.get("trade_date")))
+    except (TypeError, ValueError):
+        return
+    summary, strikes = result.get("summary") or [], result.get("strikes") or []
+    try:
+        bases = await index_prev_close_bases(
+            index, {r.get("expiry") for r in summary} | {r.get("expiry") for r in strikes}, day
+        )
+        rebase_history(summary, strikes, bases)
+    except Exception:
+        logger.exception("oi history: prev-close rebase failed for %s", index)
+
+
 def _cache_key_now(req: HistoryRequest, now_ist: datetime) -> str:
     is_today = req.trade_date is None or req.trade_date == now_ist.date()
     current_bucket = (
@@ -254,6 +273,13 @@ async def load_history(app, orch, req: HistoryRequest, *, refresh: bool = False)
                 interval=req.interval,
             )
         result["cached"] = False
+
+    # Redis / bucket-cache payloads may predate the previous-close fix, so the
+    # changes are re-measured here too (idempotent; the Postgres path already
+    # did it before folding). Only at stored resolution: a folded row's change
+    # is a within-bucket delta and is already derived from corrected rows.
+    if req.interval <= OI_BUCKET_MINUTES and (result.get("summary") or result.get("strikes")):
+        await _rebase_on_prev_close(req.index, result)
 
     result = fill_missing_buckets(result, req, now_ist)
     result = enqueue_missing_expiries(app, result, req)

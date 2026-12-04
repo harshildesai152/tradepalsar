@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.timeframes import IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, to_ist
 from app.engine.oi_aggregate import fold_strikes, fold_summary
+from app.engine.oi_prev_close import rebase_history
 from app.db import models
 from app.db.session import get_engine, get_sessionmaker
 from app.models.domain import Candle
@@ -639,6 +640,90 @@ async def latest_index_oi_snapshot(index_name: str, expiry: str | None = None) -
     }
 
 
+# --- Previous-close OI baseline for index options --------------------------
+# (index, expiry, day) -> (expires_monotonic, result). A found baseline never
+# changes during the day; a miss is retried after 5 min (the close may still be
+# written by a late job / backfill).
+_PREV_CLOSE_CACHE: dict[tuple[str, str, date], tuple[float, dict | None]] = {}
+_PREV_CLOSE_MIN_BUCKET = time(15, 24)  # last stored bucket must be at/after this to count as "the close"
+
+
+async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -> dict | None:
+    """Previous session's CLOSING option chain for (index, expiry), from our own store.
+
+    Reads the LAST stored 3-min bucket of the newest trade_date < `before` for
+    this exact expiry. Returns {"day": date, "bucket": datetime,
+    "strikes": {strike: {"call_oi", "put_oi"}}} or None when that session was
+    not stored up to the close (last bucket earlier than 15:24 IST) -- a
+    mid-day chain is not a close and must not be used as one.
+    """
+    import time as _mono_t
+
+    key = (index_name, expiry, before)
+    hit = _PREV_CLOSE_CACHE.get(key)
+    if hit and hit[0] > _mono_t.monotonic():
+        return hit[1]
+
+    result = None
+    sm = get_sessionmaker()
+    async with sm() as session:
+        day = (
+            await session.execute(
+                select(func.max(models.IndexOISummary5m.trade_date)).where(
+                    models.IndexOISummary5m.index_name == index_name,
+                    models.IndexOISummary5m.expiry == expiry,
+                    models.IndexOISummary5m.trade_date < before,
+                )
+            )
+        ).scalar_one_or_none()
+        if day is not None:
+            last_bucket = (
+                await session.execute(
+                    select(func.max(models.IndexOIStrike5m.bucket)).where(
+                        models.IndexOIStrike5m.index_name == index_name,
+                        models.IndexOIStrike5m.expiry == expiry,
+                        models.IndexOIStrike5m.trade_date == day,
+                    )
+                )
+            ).scalar_one_or_none()
+            if last_bucket is not None and to_ist(last_bucket).time() >= _PREV_CLOSE_MIN_BUCKET:
+                rows = (
+                    await session.execute(
+                        select(models.IndexOIStrike5m).where(
+                            models.IndexOIStrike5m.index_name == index_name,
+                            models.IndexOIStrike5m.expiry == expiry,
+                            models.IndexOIStrike5m.bucket == last_bucket,
+                        )
+                    )
+                ).scalars().all()
+                strikes = {
+                    float(r.strike): {"call_oi": float(r.call_oi or 0), "put_oi": float(r.put_oi or 0)}
+                    for r in rows
+                }
+                if strikes:
+                    result = {"day": day, "bucket": to_ist(last_bucket), "strikes": strikes}
+
+    ttl = 6 * 3600 if result else 300
+    _PREV_CLOSE_CACHE[key] = (_mono_t.monotonic() + ttl, result)
+    if len(_PREV_CLOSE_CACHE) > 256:
+        _PREV_CLOSE_CACHE.pop(next(iter(_PREV_CLOSE_CACHE)))
+    return result
+
+
+async def index_prev_close_bases(index_name: str, expiries, day: date) -> dict[str, dict]:
+    """expiry -> per-strike previous close, for every expiry that has one stored."""
+    out: dict[str, dict] = {}
+    for exp in sorted({e for e in expiries if e}):
+        try:
+            pc = await load_index_prev_close_oi(index_name, exp, day)
+        except Exception:
+            logger.exception("prev-close OI lookup failed for %s %s", index_name, exp)
+            pc = None
+        if pc:
+            out[exp] = pc["strikes"]
+    return out
+
+
 async def load_index_oi_history(
     index_name: str,
     trade_date: date | None = None,
@@ -813,8 +898,19 @@ async def load_index_oi_history(
     # interval was asked for. Each field has one correct rule (levels take the
     # last value, deltas and volumes sum, ratios are recomputed) -- see
     # app/engine/oi_aggregate.py.
-    summary_rows = fold_summary([_sum(r) for r in summary], interval)
-    strike_rows = fold_strikes([_strk(r) for r in strikes], interval)
+    # Changes are re-measured against the previous session's stored CLOSE
+    # (yesterday's total, as Sensibull shows) before folding. Rows stored with
+    # the old WebSocket-% baseline are corrected on read; expiries with no
+    # stored close keep their stored values. See app/engine/oi_prev_close.py.
+    raw_summary = [_sum(r) for r in summary]
+    raw_strikes = [_strk(r) for r in strikes]
+    bases = await index_prev_close_bases(
+        index_name, {r["expiry"] for r in raw_summary} | {r["expiry"] for r in raw_strikes}, td
+    )
+    rebase_history(raw_summary, raw_strikes, bases)
+
+    summary_rows = fold_summary(raw_summary, interval)
+    strike_rows = fold_strikes(raw_strikes, interval)
 
     return {
         "index": index_name,

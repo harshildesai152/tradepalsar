@@ -712,6 +712,24 @@ async def _consume_feed(app: FastAPI) -> None:
             async def _load_prev_close(index: str, expiry: str) -> None:
                 key = f"{index}:{expiry}"
                 try:
+                    # 1. The previous session's closing chain we stored ourselves:
+                    #    one DB read, ready before 09:15, same totals Sensibull shows.
+                    if settings.persistence_enabled:
+                        try:
+                            pc = await _repo_oa.load_index_prev_close_oi(index, expiry, _dtoa.now(_IStoa).date())
+                        except Exception:
+                            logger.exception("Stored prev-close OI read failed for %s", key)
+                            pc = None
+                        if pc:
+                            orch.prev_close_oi[key] = pc["strikes"]
+                            orch.prev_close_date[key] = pc["day"]
+                            prev_close_failed_at.pop(key, None)
+                            logger.info(
+                                "Prev-close OI loaded for %s from stored close %s %s (%d strikes)",
+                                key, pc["day"], pc["bucket"].strftime("%H:%M"), len(pc["strikes"]),
+                            )
+                            return
+                    # 2. Not stored (new expiry / missed session): Angel getOIData daily close.
                     base = await source.prev_day_oi(index, expiry)
                     if base:
                         orch.prev_close_oi[key] = base

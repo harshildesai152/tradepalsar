@@ -102,16 +102,27 @@ def test_ws_oi_change_pct_is_decoded_from_double_bits():
     assert round(_prev_oi_from_pct(114.0, 14.0), 6) == 100.0
 
 
-def test_exchange_prev_oi_wins_over_stored_baseline():
+def test_stored_close_wins_and_ws_change_pct_is_ignored():
+    # Angel does not support OI change in its feeds: the WS-implied prev OI made
+    # prev ~= current. Only the stored previous close may set the change.
     orch = Orchestrator()
-    orch.prev_close_oi["NIFTY 50:08DEC2026"] = {25600.0: {"call_oi": 1.0, "put_oi": 1.0}}
+    orch.prev_close_oi["NIFTY 50:08DEC2026"] = {25600.0: {"call_oi": 1000.0, "put_oi": 1000.0}}
     chain = _chain(1140.0, 952.0)
-    chain["strikes"][0].update(call_prev_oi=1000.0, put_prev_oi=1000.0)
+    chain["strikes"][0].update(call_prev_oi=1139.0, put_prev_oi=951.0)  # bogus WS-implied prev
     orch.update_oi_analytics("NIFTY 50", chain)
     a = orch.state.oi_analytics["NIFTY 50"]
-    assert a["change_basis"] == "exchange"
+    assert a["change_basis"] == "prev_close"
     assert a["total_call_oi_change"] == 140.0 and a["prev_total_call_oi"] == 1000.0
     assert a["put_unwinding"] == -48.0 and a["put_unwinding_pct"] == -4.8
+
+
+def test_ws_prev_without_stored_close_is_unavailable():
+    orch = Orchestrator()
+    chain = _chain(150.0, 80.0)
+    chain["strikes"][0].update(call_prev_oi=100.0, put_prev_oi=90.0)
+    orch.update_oi_analytics("NIFTY 50", chain)
+    a = orch.state.oi_analytics["NIFTY 50"]
+    assert a["change_basis"] == "unavailable" and a["total_call_oi_change"] == 0.0
 
 
 def test_missing_exchange_prev_falls_back_to_stored_close():
@@ -123,7 +134,7 @@ def test_missing_exchange_prev_falls_back_to_stored_close():
     orch.update_oi_analytics("NIFTY 50", chain)
     a = orch.state.oi_analytics["NIFTY 50"]
     assert a["change_basis"] == "prev_close"
-    assert a["total_call_oi_change"] == 50.0 and a["total_put_oi_change"] == -10.0
+    assert a["total_call_oi_change"] == 50.0 and a["total_put_oi_change"] == -20.0
     assert a["prev_close_date"] == "2026-12-02"
 
 
