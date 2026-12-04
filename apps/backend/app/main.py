@@ -982,6 +982,7 @@ async def _consume_feed(app: FastAPI) -> None:
             # the whole bucket being given up after one try.
             done_bucket = None
             done: set[str] = set()
+            stamped_ahead: dict[str, object] = {}  # index -> later bucket a slow REST fetch was stored under
             tries: dict[str, int] = {}
             _MAX_TRIES = 3  # per index per bucket; caps calls if Angel keeps failing
 
@@ -999,7 +1000,11 @@ async def _consume_feed(app: FastAPI) -> None:
                     bucket = floor_to_bucket(now)
                     is_1540_bucket = bucket.time().hour == 15 and bucket.time().minute == 40
                     if bucket != done_bucket:
-                        done_bucket, done, tries = bucket, set(), {}
+                        # An index already stored for this bucket by a REST fetch
+                        # that finished late in the previous cycle is done.
+                        done_bucket, tries = bucket, {}
+                        done = {i for i, b in stamped_ahead.items() if b == bucket}
+                        stamped_ahead.clear()
 
                     if is_1540_bucket:
                         if last_stored_1540_date == today:
@@ -1017,29 +1022,60 @@ async def _consume_feed(app: FastAPI) -> None:
                             await asyncio.sleep(10)
                             continue
 
-                    fetched_analytics_this_bucket: dict[str, dict] = {}
                     _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
+
+                    async def _persist(snap: dict, stamp) -> bool:
+                        snap = {i: d for i, d in snap.items() if d and d.get("expiry")}
+                        if not snap:
+                            return False
+                        n = await _repo_col.save_index_oi_5m(stamp, snap)
+                        if n <= 0:
+                            return False
+                        logger.info(
+                            "OI history collector: persisted %d index-OI strike rows @ %s (%s)",
+                            n, stamp.strftime("%H:%M"), ",".join(snap),
+                        )
+                        await _warm_oi_bucket_cache(stamp, snap)
+                        from app.services.oi_history import schedule_rewarm
+                        schedule_rewarm(app, orch, snap.keys())
+                        return True
+
+                    # Phase 1 -- WS snap-quote chains cost no REST budget: store
+                    # them for this bucket right away. They used to wait behind
+                    # the REST indices below, and a throttled REST pass (60s pool
+                    # waits) pushed the save 15-30 min late, leaving holes
+                    # ("no data") in the build-up heatmap.
+                    ws_snap: dict[str, dict] = {}
+                    rest_todo: list[str] = []
                     for index in _col_opt_indices:
                         if index in done or tries.get(index, 0) >= _MAX_TRIES:
                             continue
-                        # The WS snap-quote chain costs no REST budget: a low
-                        # budget used to skip the whole bucket even when the
-                        # chain was already in memory (gaps in the heatmap).
                         ws_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
-                        has_ws = bool(ws_chain and ws_chain.get("strikes"))
+                        if not (ws_chain and ws_chain.get("strikes")):
+                            rest_todo.append(index)
+                            continue
                         tries[index] = tries.get(index, 0) + 1
                         try:
-                            if has_ws:
-                                chain = {
-                                    "index": index,
-                                    "expiries": [ws_chain.get("expiry", "")],
-                                    "spot": orch.indices.get(index, {}).get("ltp") or ws_chain.get("spot", 0.0),
-                                    "strikes_by_expiry": {ws_chain.get("expiry", ""): ws_chain.get("strikes", [])},
-                                    "as_of": ws_chain.get("as_of"),
-                                }
-                                orch.update_oi_analytics(index, chain)
-                                fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
-                                continue
+                            chain = {
+                                "index": index,
+                                "expiries": [ws_chain.get("expiry", "")],
+                                "spot": orch.indices.get(index, {}).get("ltp") or ws_chain.get("spot", 0.0),
+                                "strikes_by_expiry": {ws_chain.get("expiry", ""): ws_chain.get("strikes", [])},
+                                "as_of": ws_chain.get("as_of"),
+                            }
+                            orch.update_oi_analytics(index, chain)
+                            ws_snap[index] = orch.state.oi_analytics.get(index, chain)
+                        except Exception:
+                            logger.exception("OI history collector (WS) failed for %s", index)
+                    if await _persist(ws_snap, bucket):
+                        done |= {i for i, d in ws_snap.items() if d and d.get("expiry")}
+
+                    # Phase 2 -- REST chains, each stored as soon as it arrives,
+                    # stamped with the bucket it actually finished in (data
+                    # fetched at 10:47 is not the 10:33 bucket).
+                    for index in rest_todo:
+                        tries[index] = tries.get(index, 0) + 1
+                        try:
                             if (
                                 _col_expiry_cache.get(index)
                                 and _col_expiry_cache_date.get(index) == today
@@ -1054,16 +1090,23 @@ async def _consume_feed(app: FastAPI) -> None:
                                 done.add(index)  # nothing to fetch for this index
                                 continue
                             spot = orch.indices.get(index, {}).get("ltp", 0.0)
-                            # WS had no live option data for this index: REST. The
-                            # bucket is never skipped for budget: the pool paces the
-                            # calls and waits out a throttle instead of dropping it.
+                            # The pool paces the calls and waits out a throttle
+                            # instead of dropping the bucket.
                             chain = await source.fetch_option_chain_multi(
                                 index, target_expiries, strikes_around=None, spot=spot,
                                 retry_on_rate_limit=True,
                             )
-                            if chain.get("strikes_by_expiry"):
-                                orch.update_oi_analytics(index, chain)
-                                fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
+                            if not chain.get("strikes_by_expiry"):
+                                continue
+                            orch.update_oi_analytics(index, chain)
+                            stamp = floor_to_bucket(_dtcol.now(_ISTcol))
+                            if stamp != bucket and stamp.time() > _MCcol:
+                                stamp = bucket  # finished after the close: keep its own bucket
+                            if await _persist({index: orch.state.oi_analytics.get(index, chain)}, stamp):
+                                if stamp == bucket:
+                                    done.add(index)
+                                else:
+                                    stamped_ahead[index] = stamp
                         except Exception as e:
                             if is_rate_limited(e):
                                 logger.warning(
@@ -1072,35 +1115,12 @@ async def _consume_feed(app: FastAPI) -> None:
                             else:
                                 logger.exception("OI history collector failed for %s", index)
 
-                    snapshot_col = {}
-                    for index in _col_opt_indices:
-                        if index in fetched_analytics_this_bucket:
-                            data = fetched_analytics_this_bucket[index]
-                            if data and data.get("expiry"):
-                                snapshot_col[index] = data
-
-                    if snapshot_col:
-                        n = await _repo_col.save_index_oi_5m(bucket, snapshot_col)
-                        if n > 0:
-                            done |= set(snapshot_col)
-                            if is_1540_bucket and done >= set(_col_opt_indices):
-                                last_stored_1540_date = today
-                                logger.info(
-                                    "OI history collector: successfully stored REAL 15:40 final index-OI bucket (%d strike rows) @ %s",
-                                    n,
-                                    bucket.strftime("%H:%M"),
-                                )
-                            else:
-                                logger.info(
-                                    "OI history collector: persisted %d index-OI strike rows @ %s",
-                                    n,
-                                    bucket.strftime("%H:%M"),
-                                )
-                            await _warm_oi_bucket_cache(bucket, snapshot_col)
-                            from app.services.oi_history import schedule_rewarm
-                            schedule_rewarm(app, orch, snapshot_col.keys())
-                    else:
-                        if is_1540_bucket:
+                    if is_1540_bucket:
+                        if done >= set(_col_opt_indices):
+                            last_stored_1540_date = today
+                            logger.info("OI history collector: stored REAL 15:40 final index-OI bucket @ %s",
+                                        bucket.strftime("%H:%M"))
+                        elif not ws_snap and not done:
                             logger.warning(
                                 "OI history collector: 15:40 bucket fetch returned no valid data; will retry within 15:40-15:41 window"
                             )
