@@ -194,6 +194,15 @@ async def index_futures(
         raise HTTPException(503, f"Futures quote unavailable: {e}") from e
     if not data:
         raise HTTPException(404, f"No futures contract for '{index}' {expiry or ''}.")
+    has_quote = float(data.get("ltp") or 0) > 0
+    has_series = bool(data.get("series"))
+    if not has_quote and not has_series:
+        # Both Angel reads failed (throttle): an all-zero payload must not be
+        # served or cached as if it were data. The page keeps its last value.
+        raise HTTPException(503, "Futures quote unavailable right now (Angel rate limit).")
     data["as_of"] = datetime.now(IST).isoformat()
-    _fut_cache[key] = (time.monotonic() + _FUT_TTL_S, data)
+    # A partial answer (quote or series missing) is only cached briefly so the
+    # missing half is retried on the next poll.
+    ttl = _FUT_TTL_S if (has_quote and has_series) else 10
+    _fut_cache[key] = (time.monotonic() + ttl, data)
     return data

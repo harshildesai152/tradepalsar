@@ -500,14 +500,26 @@ export function transformHistoryToBuildupData(historyData, snapshotData, futures
     const slot = Math.round((toMin(r.t) - OPEN_MIN) / intervalMin);
     if (slot >= 0 && slot < slotCount && Number(r.ltp) > 0) futBySlot.set(slot, Number(r.ltp));
   });
+  // The live quote fills the newest slot: the 3-min candle of a forming
+  // bucket is often not published yet, and when the series call failed the
+  // quote is the only futures price there is.
+  const futLtp = Number(futuresData?.ltp) || 0;
+  const lastSlot = slotCount - 1;
+  const liveNow = nowMin != null && Math.floor((nowMin - OPEN_MIN) / intervalMin) === lastSlot;
+  const seriesFut = futBySlot.size > 0;
+  if (futLtp > 0 && (liveNow || !seriesFut)) futBySlot.set(lastSlot, futLtp);
   let futDense = null, futReal = null;
   if (futBySlot.size) {
     futReal = [];
     futDense = [];
-    const firstFut = futBySlot.get(Math.min(...futBySlot.keys()));
+    const firstSlot = Math.min(...futBySlot.keys());
+    const firstFut = futBySlot.get(firstSlot);
     for (let slot = 0; slot < slotCount; slot++) {
       futReal.push(futBySlot.has(slot));
-      futDense.push(futBySlot.get(slot) ?? (slot ? futDense[slot - 1] : firstFut));
+      // Series present: leading gap takes the first candle. Quote only: no
+      // price is known before the quote's slot, so earlier slots stay null.
+      const carry = slot ? futDense[slot - 1] : seriesFut ? firstFut : null;
+      futDense.push(futBySlot.get(slot) ?? (slot < firstSlot && !seriesFut ? null : carry));
     }
   }
 

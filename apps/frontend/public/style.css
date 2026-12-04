@@ -192,6 +192,13 @@ table.hmt.wide{--cw:108px}
 .hmt td.hi .pct{color:var(--on-solid);opacity:.85}
 .hmt td.cr{background:rgba(var(--call-rgb),var(--a))}
 .hmt td.cg{background:rgba(var(--put-rgb),var(--a))}
+/* Total (Put + Call): direction-free, so blue = OI added, violet = OI cut */
+.hmt td.ca{background:rgba(var(--acc-rgb),var(--a))}
+.hmt td.cu{background:rgba(var(--unw-rgb),var(--a))}
+.hmt td.spl span.ca{background:rgba(var(--acc-rgb),var(--a))}
+.hmt td.spl span.cu{background:rgba(var(--unw-rgb),var(--a))}
+.hmt td.ca .pct,.hmt td.spl span.ca .pct{color:rgba(var(--acc-rgb),.9)}
+.hmt td.cu .pct,.hmt td.spl span.cu .pct{color:rgba(var(--unw-rgb),.9)}
 .hmt td.spl span.cr{background:rgba(var(--call-rgb),var(--a))}
 .hmt td.spl span.cg{background:rgba(var(--put-rgb),var(--a))}
 .hmt td.hi{color:var(--on-solid)}

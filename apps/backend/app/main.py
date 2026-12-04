@@ -703,8 +703,11 @@ async def _consume_feed(app: FastAPI) -> None:
             _FETCH_END_TIME_OA = _timeoa(15, 41)
             # Prev-close OI is loaded from here so the 09:15 bucket already has
             # a real change baseline instead of being stored as "unavailable".
-            _PREOPEN_OA = _timeoa(9, 0)
+            # From 08:15 the official exchange close (getOIData, ~2 REST calls
+            # per strike) is fetched while no market-hours loop needs the budget.
+            _PREOPEN_OA = _timeoa(8, 15)
             prev_close_day = None
+            official_run_day = None
             prev_close_inflight: set[str] = set()
             prev_close_failed_at: dict[str, float] = {}  # key -> monotonic time
             _PREV_CLOSE_RETRY_S = 600
@@ -725,8 +728,10 @@ async def _consume_feed(app: FastAPI) -> None:
                             orch.prev_close_date[key] = pc["day"]
                             prev_close_failed_at.pop(key, None)
                             logger.info(
-                                "Prev-close OI loaded for %s from stored close %s %s (%d strikes)",
-                                key, pc["day"], pc["bucket"].strftime("%H:%M"), len(pc["strikes"]),
+                                "Prev-close OI loaded for %s from %s close %s %s (%d strikes)",
+                                key, pc.get("source", "stored"), pc["day"],
+                                pc["bucket"].strftime("%H:%M") if pc.get("bucket") else "EOD",
+                                len(pc["strikes"]),
                             )
                             return
                     # 2. Not stored (new expiry / missed session): Angel getOIData daily close.
@@ -738,6 +743,13 @@ async def _consume_feed(app: FastAPI) -> None:
                             orch.prev_close_date[key] = day
                         prev_close_failed_at.pop(key, None)
                         logger.info("Prev-close OI loaded for %s (%d strikes)", key, len(base))
+                        if settings.persistence_enabled and _repo_oa.official_prev_close_usable(base):
+                            try:
+                                await _repo_oa.save_official_prev_close(
+                                    index, expiry, _dtoa.now(_IStoa).date(), day, base
+                                )
+                            except Exception:
+                                logger.exception("official prev-close save failed for %s", key)
                     else:
                         prev_close_failed_at[key] = _time.monotonic()
                         logger.warning("Prev-close OI empty for %s; retry in %ds", key, _PREV_CLOSE_RETRY_S)
@@ -746,6 +758,60 @@ async def _consume_feed(app: FastAPI) -> None:
                     logger.exception("Prev-close OI load failed for %s", key)
                 finally:
                     prev_close_inflight.discard(key)
+
+            async def _load_official_prev_closes(day) -> None:
+                """Pre-open: official exchange close for every target expiry, main indices first.
+
+                Sequential on purpose (the general pool paces it). Each result is
+                checked against our own stored close and persisted, so a restart
+                during market hours reads it back from the DB instead of
+                re-spending ~2 REST calls per strike.
+                """
+                if not (settings.persistence_enabled and hasattr(source, "prev_day_oi")):
+                    return
+                # Up to 3 passes: a pass that failed on a throttle resumes from
+                # source.prev_day_oi's per-contract memo, and finished expiries
+                # are skipped by the stored-official check below.
+                for _pass in range(3):
+                    await _official_pass(day)
+                    if _dtoa.now(_IStoa).time() >= _MOoa:
+                        return
+
+            async def _official_pass(day) -> None:
+                for index in OPT_INDICES:
+                    try:
+                        if not (_expiry_cache.get(index) and _expiry_cache_date.get(index) == day):
+                            _expiry_cache[index] = await source.get_available_expiries(index)
+                            _expiry_cache_date[index] = day
+                        expiries = await resolve_target_expiries(source, index, _expiry_cache[index])
+                    except Exception:
+                        logger.exception("Official prev-close: expiries failed for %s", index)
+                        continue
+                    for expiry in expiries:
+                        key = f"{index}:{expiry}"
+                        if _dtoa.now(_IStoa).time() >= _MOoa:
+                            logger.info("Official prev-close: market open, stopping pre-open fetch")
+                            return
+                        try:
+                            if await _repo_oa.load_official_prev_close(index, expiry, day):
+                                continue  # already fetched today (restart)
+                            base = await source.prev_day_oi(index, expiry)
+                            stored = await _repo_oa.load_index_prev_close_oi(index, expiry, day)
+                            stored_strikes = stored["strikes"] if stored and stored.get("source") == "stored" else None
+                            if not _repo_oa.official_prev_close_usable(base, stored_strikes):
+                                logger.warning(
+                                    "Official prev-close for %s rejected (empty or far from stored close); keeping stored",
+                                    key,
+                                )
+                                continue
+                            close_day = getattr(source, "prev_oi_date", {}).get(key)
+                            await _repo_oa.save_official_prev_close(index, expiry, day, close_day, base)
+                            orch.prev_close_oi[key] = base
+                            if close_day is not None:
+                                orch.prev_close_date[key] = close_day
+                            logger.info("Official prev-close OI stored for %s (%d strikes)", key, len(base))
+                        except Exception:
+                            logger.exception("Official prev-close fetch failed for %s", key)
 
             def _ensure_prev_close(index: str, expiry: str) -> None:
                 # Once per (index, expiry, day), in the background: ~2 calls per
@@ -771,6 +837,9 @@ async def _consume_feed(app: FastAPI) -> None:
                     orch.prev_close_date.clear()
                     prev_close_failed_at.clear()
                     prev_close_day = today
+                if pre_open and official_run_day != today:
+                    official_run_day = today
+                    app.state.tasks.append(asyncio.create_task(_load_official_prev_closes(today)))
                 if pre_open:
                     for index in OPT_INDICES:
                         try:
@@ -913,6 +982,7 @@ async def _consume_feed(app: FastAPI) -> None:
             # the whole bucket being given up after one try.
             done_bucket = None
             done: set[str] = set()
+            stamped_ahead: dict[str, object] = {}  # index -> later bucket a slow REST fetch was stored under
             tries: dict[str, int] = {}
             _MAX_TRIES = 3  # per index per bucket; caps calls if Angel keeps failing
 
@@ -930,7 +1000,11 @@ async def _consume_feed(app: FastAPI) -> None:
                     bucket = floor_to_bucket(now)
                     is_1540_bucket = bucket.time().hour == 15 and bucket.time().minute == 40
                     if bucket != done_bucket:
-                        done_bucket, done, tries = bucket, set(), {}
+                        # An index already stored for this bucket by a REST fetch
+                        # that finished late in the previous cycle is done.
+                        done_bucket, tries = bucket, {}
+                        done = {i for i, b in stamped_ahead.items() if b == bucket}
+                        stamped_ahead.clear()
 
                     if is_1540_bucket:
                         if last_stored_1540_date == today:
@@ -948,29 +1022,60 @@ async def _consume_feed(app: FastAPI) -> None:
                             await asyncio.sleep(10)
                             continue
 
-                    fetched_analytics_this_bucket: dict[str, dict] = {}
                     _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
+
+                    async def _persist(snap: dict, stamp) -> bool:
+                        snap = {i: d for i, d in snap.items() if d and d.get("expiry")}
+                        if not snap:
+                            return False
+                        n = await _repo_col.save_index_oi_5m(stamp, snap)
+                        if n <= 0:
+                            return False
+                        logger.info(
+                            "OI history collector: persisted %d index-OI strike rows @ %s (%s)",
+                            n, stamp.strftime("%H:%M"), ",".join(snap),
+                        )
+                        await _warm_oi_bucket_cache(stamp, snap)
+                        from app.services.oi_history import schedule_rewarm
+                        schedule_rewarm(app, orch, snap.keys())
+                        return True
+
+                    # Phase 1 -- WS snap-quote chains cost no REST budget: store
+                    # them for this bucket right away. They used to wait behind
+                    # the REST indices below, and a throttled REST pass (60s pool
+                    # waits) pushed the save 15-30 min late, leaving holes
+                    # ("no data") in the build-up heatmap.
+                    ws_snap: dict[str, dict] = {}
+                    rest_todo: list[str] = []
                     for index in _col_opt_indices:
                         if index in done or tries.get(index, 0) >= _MAX_TRIES:
                             continue
-                        # The WS snap-quote chain costs no REST budget: a low
-                        # budget used to skip the whole bucket even when the
-                        # chain was already in memory (gaps in the heatmap).
                         ws_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
-                        has_ws = bool(ws_chain and ws_chain.get("strikes"))
+                        if not (ws_chain and ws_chain.get("strikes")):
+                            rest_todo.append(index)
+                            continue
                         tries[index] = tries.get(index, 0) + 1
                         try:
-                            if has_ws:
-                                chain = {
-                                    "index": index,
-                                    "expiries": [ws_chain.get("expiry", "")],
-                                    "spot": orch.indices.get(index, {}).get("ltp") or ws_chain.get("spot", 0.0),
-                                    "strikes_by_expiry": {ws_chain.get("expiry", ""): ws_chain.get("strikes", [])},
-                                    "as_of": ws_chain.get("as_of"),
-                                }
-                                orch.update_oi_analytics(index, chain)
-                                fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
-                                continue
+                            chain = {
+                                "index": index,
+                                "expiries": [ws_chain.get("expiry", "")],
+                                "spot": orch.indices.get(index, {}).get("ltp") or ws_chain.get("spot", 0.0),
+                                "strikes_by_expiry": {ws_chain.get("expiry", ""): ws_chain.get("strikes", [])},
+                                "as_of": ws_chain.get("as_of"),
+                            }
+                            orch.update_oi_analytics(index, chain)
+                            ws_snap[index] = orch.state.oi_analytics.get(index, chain)
+                        except Exception:
+                            logger.exception("OI history collector (WS) failed for %s", index)
+                    if await _persist(ws_snap, bucket):
+                        done |= {i for i, d in ws_snap.items() if d and d.get("expiry")}
+
+                    # Phase 2 -- REST chains, each stored as soon as it arrives,
+                    # stamped with the bucket it actually finished in (data
+                    # fetched at 10:47 is not the 10:33 bucket).
+                    for index in rest_todo:
+                        tries[index] = tries.get(index, 0) + 1
+                        try:
                             if (
                                 _col_expiry_cache.get(index)
                                 and _col_expiry_cache_date.get(index) == today
@@ -985,16 +1090,23 @@ async def _consume_feed(app: FastAPI) -> None:
                                 done.add(index)  # nothing to fetch for this index
                                 continue
                             spot = orch.indices.get(index, {}).get("ltp", 0.0)
-                            # WS had no live option data for this index: REST. The
-                            # bucket is never skipped for budget: the pool paces the
-                            # calls and waits out a throttle instead of dropping it.
+                            # The pool paces the calls and waits out a throttle
+                            # instead of dropping the bucket.
                             chain = await source.fetch_option_chain_multi(
                                 index, target_expiries, strikes_around=None, spot=spot,
                                 retry_on_rate_limit=True,
                             )
-                            if chain.get("strikes_by_expiry"):
-                                orch.update_oi_analytics(index, chain)
-                                fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
+                            if not chain.get("strikes_by_expiry"):
+                                continue
+                            orch.update_oi_analytics(index, chain)
+                            stamp = floor_to_bucket(_dtcol.now(_ISTcol))
+                            if stamp != bucket and stamp.time() > _MCcol:
+                                stamp = bucket  # finished after the close: keep its own bucket
+                            if await _persist({index: orch.state.oi_analytics.get(index, chain)}, stamp):
+                                if stamp == bucket:
+                                    done.add(index)
+                                else:
+                                    stamped_ahead[index] = stamp
                         except Exception as e:
                             if is_rate_limited(e):
                                 logger.warning(
@@ -1003,35 +1115,12 @@ async def _consume_feed(app: FastAPI) -> None:
                             else:
                                 logger.exception("OI history collector failed for %s", index)
 
-                    snapshot_col = {}
-                    for index in _col_opt_indices:
-                        if index in fetched_analytics_this_bucket:
-                            data = fetched_analytics_this_bucket[index]
-                            if data and data.get("expiry"):
-                                snapshot_col[index] = data
-
-                    if snapshot_col:
-                        n = await _repo_col.save_index_oi_5m(bucket, snapshot_col)
-                        if n > 0:
-                            done |= set(snapshot_col)
-                            if is_1540_bucket and done >= set(_col_opt_indices):
-                                last_stored_1540_date = today
-                                logger.info(
-                                    "OI history collector: successfully stored REAL 15:40 final index-OI bucket (%d strike rows) @ %s",
-                                    n,
-                                    bucket.strftime("%H:%M"),
-                                )
-                            else:
-                                logger.info(
-                                    "OI history collector: persisted %d index-OI strike rows @ %s",
-                                    n,
-                                    bucket.strftime("%H:%M"),
-                                )
-                            await _warm_oi_bucket_cache(bucket, snapshot_col)
-                            from app.services.oi_history import schedule_rewarm
-                            schedule_rewarm(app, orch, snapshot_col.keys())
-                    else:
-                        if is_1540_bucket:
+                    if is_1540_bucket:
+                        if done >= set(_col_opt_indices):
+                            last_stored_1540_date = today
+                            logger.info("OI history collector: stored REAL 15:40 final index-OI bucket @ %s",
+                                        bucket.strftime("%H:%M"))
+                        elif not ws_snap and not done:
                             logger.warning(
                                 "OI history collector: 15:40 bucket fetch returned no valid data; will retry within 15:40-15:41 window"
                             )

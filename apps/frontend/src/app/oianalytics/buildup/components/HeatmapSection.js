@@ -7,7 +7,8 @@ const SIDES = [
   ['call', 'Call'],
   ['put', 'Put'],
   ['split', 'Split'],
-  ['net', 'Net'],
+  ['net', 'Net', 'Net = Put − Call (green: put build-up leads, red: call build-up leads)'],
+  ['total', 'Total', 'Total = Put + Call (overall OI added or cut, no direction)'],
 ];
 
 export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
@@ -34,6 +35,15 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
 
   // A column with no stored bucket is "no data", not "no change".
   const missing = (c) => !c.base && D.real && !D.real.slice(c.a, c.b + 1).some(Boolean);
+  // A per-bucket column right after a "no data" column also holds the change
+  // that happened during that gap (it is measured from the last stored value).
+  const afterGap = (j) =>
+    S.metric !== 'cum' && j > 1 && !missing(cols[j]) && missing(cols[j - 1]);
+  const gapStart = (j) => {
+    let k = j - 1;
+    while (k > 1 && missing(cols[k - 1])) k--;
+    return cols[k];
+  };
 
   const ai = atmIdx(D, t);
   const range = S.range || 10;
@@ -67,11 +77,14 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
         ? [P]
         : S.side === 'split'
         ? [C, P]
+        : S.side === 'total'
+        ? [P + C]
         : [P - C];
     }
     if (S.side === 'call') return [val('c', i, c)];
     if (S.side === 'put') return [val('p', i, c)];
     if (S.side === 'split') return [val('c', i, c), val('p', i, c)];
+    if (S.side === 'total') return [val('p', i, c) + val('c', i, c)];
     return [val('p', i, c) - val('c', i, c)];
   };
 
@@ -107,7 +120,13 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     return a < 1e5 ? 0.05 : 0.05 + 0.4 * Math.min(1, Math.log(a / 1e5) / Math.log(100));
   };
   const tone = (v, sd) =>
-    v === 0 ? 'z' : sd === 'c' ? (v > 0 ? 'cr' : 'cg') : v > 0 ? 'cg' : 'cr';
+    v === 0
+      ? 'z'
+      : sd === 't'
+      ? v > 0 ? 'ca' : 'cu'
+      : sd === 'c'
+      ? v > 0 ? 'cr' : 'cg'
+      : v > 0 ? 'cg' : 'cr';
   const dark = (v) => (v !== 0 && al(v) > 0.62 ? ' hi' : '');
   const lab = (v) =>
     v === 0 ? '·' : `<span class="ar">${v > 0 ? '▲' : '▼'}</span>${fmt(Math.abs(v))}`;
@@ -119,12 +138,20 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     ? ['c']
     : S.side === 'put'
     ? ['p']
+    : S.side === 'total'
+    ? ['t']
     : ['n'];
   const cpLabel =
-    S.side === 'call' ? 'Call' : S.side === 'put' ? 'Put' : 'Put − Call';
+    S.side === 'call'
+      ? 'Call'
+      : S.side === 'put'
+      ? 'Put'
+      : S.side === 'total'
+      ? 'Put + Call'
+      : 'Put − Call';
 
   /* Handlers for Tooltips */
-  const handleCellMouseMove = (rIdx, c, e) => {
+  const handleCellMouseMove = (rIdx, c, e, j) => {
     const strikePrice = D.K?.[rIdx];
     if (strikePrice === undefined) return;
 
@@ -152,10 +179,13 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     const pPct = pctChange(D.oiP, safeB, safeI);
 
     const sp = (v) => `<span class="m">${v === 0 ? '0' : fmt(v, true)}</span>`;
+    const fromB = j !== undefined && afterGap(j) ? Math.max(0, gapStart(j).a - 1) : safeAPrev;
     const span =
       S.metric === 'cum'
         ? `${timeOf(0, D.timestamps)} to ${timeOf(safeB, D.timestamps)}`
-        : `${timeOf(safeAPrev, D.timestamps)} to ${timeOf(safeB, D.timestamps)}`;
+        : `${timeOf(fromB, D.timestamps)} to ${timeOf(safeB, D.timestamps)}${
+            fromB !== safeAPrev ? ' (includes a no-data gap)' : ''
+          }`;
 
     showTip(
       `<b>${num(
@@ -218,10 +248,11 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
         </div>
         <div className="ctl">
           <div className="seg" id="sSide" role="group" aria-label="Side">
-            {SIDES.map(([v, l]) => (
+            {SIDES.map(([v, l, tip]) => (
               <button
                 key={v}
                 data-v={v}
+                title={tip}
                 aria-pressed={S.side === v}
                 onClick={() => setS((prev) => ({ ...prev, side: v }))}
               >
@@ -306,6 +337,14 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                   {c.base && <span className="bh">OI</span>}
                   {!c.base && c.b === D.liveSlot && <span className="bh">live</span>}
                   {missing(c) && <span className="bh" title="No bucket stored for this time (collector gap)">no data</span>}
+                  {afterGap(j) && (
+                    <span
+                      className="bh"
+                      title={`Includes the change from ${timeOf(Math.max(0, gapStart(j).a - 1), D.timestamps)}, because the previous column has no data`}
+                    >
+                      +gap
+                    </span>
+                  )}
                 </th>
               ))}
             </tr>
@@ -400,7 +439,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                             setActiveCol(j);
                             setActiveRow(i);
                           }}
-                          onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                          onMouseMove={(e) => handleCellMouseMove(i, c, e, j)}
                         >
                           <div className={vs.length === 1 ? 'one' : ''}>
                             {vs.map((v, q) => {
@@ -442,7 +481,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                             setActiveCol(j);
                             setActiveRow(i);
                           }}
-                          onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                          onMouseMove={(e) => handleCellMouseMove(i, c, e, j)}
                         >
                           <div>
                             {vs.map((v, q) => {
@@ -482,7 +521,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                           setActiveCol(j);
                           setActiveRow(i);
                         }}
-                        onMouseMove={(e) => handleCellMouseMove(i, c, e)}
+                        onMouseMove={(e) => handleCellMouseMove(i, c, e, j)}
                       >
                         <span dangerouslySetInnerHTML={{ __html: missing(c) ? '—' : lab(v) }} />
                         {pctVal != null && !missing(c) && (
@@ -502,7 +541,16 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
       </div>
 
       <div className="legend" id="hmLegend">
-        {S.side === 'net' ? (
+        {S.side === 'total' ? (
+          <>
+            <span>
+              <i style={{ background: 'linear-gradient(90deg,rgba(var(--acc-rgb),.12),rgba(var(--acc-rgb),.9))' }}></i>OI added (put + call)
+            </span>
+            <span>
+              <i style={{ background: 'linear-gradient(90deg,rgba(var(--unw-rgb),.12),rgba(var(--unw-rgb),.9))' }}></i>OI cut (put + call)
+            </span>
+          </>
+        ) : S.side === 'net' ? (
           <>
             <span>
               <i style={{ background: grn }}></i>Put build-up leads
