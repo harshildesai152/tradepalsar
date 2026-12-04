@@ -1266,6 +1266,10 @@ class AngelOneDataSource:
                 "as_of": as_of.isoformat(),
             }
 
+    # A futures read is part of a page poll: give up on a parked pool instead
+    # of waiting out its 60s cooldown (the page keeps its last good value).
+    _FUT_CALL_TIMEOUT_S = 8.0
+
     async def fetch_index_futures(self, index: str, opt_expiry: str, day) -> dict:
         """Index futures + spot quote and the futures' 3-min series for `day`.
 
@@ -1295,17 +1299,35 @@ class AngelOneDataSource:
         tokens: dict[str, list[str]] = {exchange: [str(fut["token"])]}
         if spot:
             tokens.setdefault(spot["exchange"], []).append(spot["token"])
-        md = await self._market_data(mode="FULL", exchange_tokens=tokens)
-        quotes = {str(d.get("symbolToken")): d for d in ((md or {}).get("data") or {}).get("fetched") or []}
-        fq, sq = quotes.get(str(fut["token"]), {}), quotes.get(spot.get("token"), {})
+        # Quote and 3-min series are fetched independently and fail fast on a
+        # throttle (no 60s pool wait inside a page request): one failing must
+        # not blank the other, and a slow answer stalled the whole page poll.
+        fq: dict = {}
+        sq: dict = {}
+        try:
+            md = await asyncio.wait_for(self._general_pool.execute(
+                "getMarketData",
+                lambda c: c.getMarketData(mode="FULL", exchangeTokens=tokens),
+                retry_on_rate_limit=False,
+            ), timeout=self._FUT_CALL_TIMEOUT_S)
+            quotes = {str(d.get("symbolToken")): d for d in ((md or {}).get("data") or {}).get("fetched") or []}
+            fq, sq = quotes.get(str(fut["token"]), {}), quotes.get(spot.get("token"), {})
+        except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to series-only
+            logger.warning("futures quote failed for %s: %r", index, e)
 
         params = {
             "exchange": exchange, "symboltoken": str(fut["token"]), "interval": "THREE_MINUTE",
             "fromdate": f"{day:%Y-%m-%d} 09:15", "todate": f"{day:%Y-%m-%d} 15:30",
         }
-        r = await self._general_pool.execute("getCandleData", lambda c: c.getCandleData(params))
-        ok = isinstance(r, dict) and r.get("status") is not False
-        rows = (r.get("data") or []) if ok else []
+        rows: list = []
+        try:
+            r = await asyncio.wait_for(self._general_pool.execute(
+                "getCandleData", lambda c: c.getCandleData(params), retry_on_rate_limit=False,
+            ), timeout=self._FUT_CALL_TIMEOUT_S)
+            ok = isinstance(r, dict) and r.get("status") is not False
+            rows = (r.get("data") or []) if ok else []
+        except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to quote-only
+            logger.warning("futures 3-min series failed for %s: %r", index, e)
         return {
             "symbol": fut.get("symbol"),
             "expiry": fut.get("expiry"),

@@ -27,6 +27,7 @@ export default function OIBuildupIntraday() {
   const { theme } = useTheme();
   const tipRef = useRef(null);
   const lastNB = useRef(0);
+  const lastFut = useRef({}); // `${idx}|${exp}` -> last good /futures answer
 
   /* ---------- Dynamic API & Dropdown State ---------- */
   const ALLOWED_INDICES = ["NIFTY 50", "BANK NIFTY", "FIN NIFTY", "SENSEX"];
@@ -120,11 +121,32 @@ export default function OIBuildupIntraday() {
       // `to` stays 15:40: the server caps today's read at the current bucket,
       // and a fixed URL keeps one shared cache entry per bucket (a minute-by-
       // minute `to` missed the cache and the post-collector rewarm).
-      const [historyRes, futuresRes] = await Promise.all([
-        apiGet(
-          `/api/oi/index/${encodedIdx}/history?expiry=${encodedExp}&from=09:15&to=15:40&interval=3&strikes=true&include_strikes=true`
-        ),
-        apiGet(`/api/oi/index/${encodedIdx}/futures?expiry=${encodedExp}`).catch(() => null),
+      // Futures never block the page: a throttled futures read used to hold
+      // the whole refresh. It gets a short head start alongside history; when
+      // it fails or is slow the last good answer for this index+expiry is used
+      // and the late answer is kept for the next poll.
+      const futKey = `${S.idx}|${S.exp}`;
+      const futReq = apiGet(`/api/oi/index/${encodedIdx}/futures?expiry=${encodedExp}`)
+        .then((r) => {
+          if (r && (Number(r.ltp) > 0 || (r.series && r.series.length))) {
+            // Keep the previous closes if this answer lacks them (quote failed).
+            const prev = lastFut.current[futKey];
+            lastFut.current[futKey] = {
+              ...r,
+              prev_close: Number(r.prev_close) || prev?.prev_close || 0,
+              spot_prev_close: Number(r.spot_prev_close) || prev?.spot_prev_close || 0,
+              series: r.series && r.series.length ? r.series : prev?.series || [],
+            };
+          }
+          return lastFut.current[futKey] || null;
+        })
+        .catch(() => lastFut.current[futKey] || null);
+      const historyRes = await apiGet(
+        `/api/oi/index/${encodedIdx}/history?expiry=${encodedExp}&from=09:15&to=15:40&interval=3&strikes=true&include_strikes=true`
+      );
+      const futuresRes = await Promise.race([
+        futReq,
+        new Promise((res) => setTimeout(() => res(lastFut.current[futKey] || null), 3000)),
       ]);
       // Snapshot only matters when history has data; skipping it avoids a 404 for empty expiries.
       const snapshotRes = historyRes?.summary?.length

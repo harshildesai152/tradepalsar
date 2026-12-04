@@ -179,10 +179,10 @@ export function HeroAndKpis({ A, D, S }) {
             <span className={dF === null ? '' : dF >= 0 ? 'up' : 'dn'}>{sg(dF)} pts today</span> ·
             premium {sg(prem)}
           </div>
-          {D.fut && (
+          {D.fut && upto(D.fut).filter((v) => v != null).length > 1 && (
             <div
               dangerouslySetInnerHTML={{
-                __html: spark(upto(D.fut), 'var(--amber)', 130, 28),
+                __html: spark(upto(D.fut).filter((v) => v != null), 'var(--amber)', 130, 28),
               }}
             />
           )}
