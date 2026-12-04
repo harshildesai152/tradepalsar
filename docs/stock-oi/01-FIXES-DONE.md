@@ -139,7 +139,17 @@ Naye env vars (defaults code me hain, Render pe set karne ki zaroorat nahi):
    - Timeline aage badhni chahiye.
    - Sector chart ~15-30 min me bharna chahiye.
 
-## 7. Abhi bhi limitation (detail file 02 me)
+## 7. Deploy ke baad mila issue: Render crash loop (PR #9)
+- **Kya hua:** PR #8 deploy hone (15:34) ke baad backend har ~90 sec me restart ho raha tha. Render events me `HTTP health check failed (timed out after 5 seconds)` aa raha tha.
+- **Wajah (pehle se maujood bug):**
+  - Restart pe backend poore din ke 62,908 candles replay karta hai, phir SP/CZ/MPI/DMPE recompute karta hai.
+  - Ye sab event loop pe synchronous chalta tha. Render free plan (0.15 CPU) pe isme 40+ sec lagte the.
+  - Is beech health check fail hota, Render restart karta, aur agle start pe phir wahi hota. Ye loop poore weekend chalta.
+  - Yahi pattern 08:48–09:05 pe purane code pe bhi tha.
+- **Fix:** replay aur recompute ab `asyncio.to_thread` me chalte hain, taaki health check aur APIs jawab dete rahein.
+- **Note:** Render free plan pe memory ~385 MB / 512 MB rehti hai. Aaj subah 08:46 pe ek OOM kill bhi hua tha. Load badha to Starter plan lena pad sakta hai.
+
+## 8. Abhi bhi limitation (detail file 02 me)
 - Sector data har ~15 min (ya slower, jab Angel throttle kare). Har minute nahi.
 - 1-min data sirf khule stock (max 5) ka. Kisi stock ki 1-min history tabhi se shuru hoti hai jab wo pehli baar khola gaya.
 - Agar 4 Dec ka closing pass nahi chala (PR 16:30 ke baad merge hua), to Monday ke changes "today's first snapshot" se dikhेंगे, label ke saath.
