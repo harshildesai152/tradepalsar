@@ -88,3 +88,29 @@ def rebase_history(summary: list[dict], strikes: list[dict], bases: dict[str, di
             bc, bp = base_totals(base)
             acc = [float(s.get("total_call_oi", 0) or 0) - bc, float(s.get("total_put_oi", 0) or 0) - bp]
         s["total_call_oi_change"], s["total_put_oi_change"] = acc[0], acc[1]
+
+
+# --- Official exchange close: sanity gate (used before it replaces our stored close)
+_OFFICIAL_MIN_NONZERO = 0.5   # share of strikes that must carry OI (BFO answers AB1012 -> all zeros)
+_OFFICIAL_MAX_DRIFT = 0.25    # reject if total differs from our stored close by more than this
+
+
+def official_prev_close_usable(strikes: dict, stored: dict | None = None) -> bool:
+    """Sanity gate for an official baseline before it replaces the stored close.
+
+    Pure. `strikes` = {strike: {"call_oi", "put_oi"}}; `stored` = our own close
+    in the same shape (optional). Rejects mostly-empty answers and totals that
+    disagree wildly with what we stored ourselves.
+    """
+    if not strikes:
+        return False
+    nonzero = sum(1 for v in strikes.values() if (v.get("call_oi") or 0) + (v.get("put_oi") or 0) > 0)
+    if nonzero < _OFFICIAL_MIN_NONZERO * len(strikes):
+        return False
+    if stored:
+        for side in ("call_oi", "put_oi"):
+            a = sum(float(v.get(side) or 0) for v in strikes.values())
+            b = sum(float(v.get(side) or 0) for v in stored.values())
+            if b > 0 and abs(a - b) / b > _OFFICIAL_MAX_DRIFT:
+                return False
+    return True

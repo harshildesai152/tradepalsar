@@ -703,8 +703,11 @@ async def _consume_feed(app: FastAPI) -> None:
             _FETCH_END_TIME_OA = _timeoa(15, 41)
             # Prev-close OI is loaded from here so the 09:15 bucket already has
             # a real change baseline instead of being stored as "unavailable".
-            _PREOPEN_OA = _timeoa(9, 0)
+            # From 08:15 the official exchange close (getOIData, ~2 REST calls
+            # per strike) is fetched while no market-hours loop needs the budget.
+            _PREOPEN_OA = _timeoa(8, 15)
             prev_close_day = None
+            official_run_day = None
             prev_close_inflight: set[str] = set()
             prev_close_failed_at: dict[str, float] = {}  # key -> monotonic time
             _PREV_CLOSE_RETRY_S = 600
@@ -725,8 +728,10 @@ async def _consume_feed(app: FastAPI) -> None:
                             orch.prev_close_date[key] = pc["day"]
                             prev_close_failed_at.pop(key, None)
                             logger.info(
-                                "Prev-close OI loaded for %s from stored close %s %s (%d strikes)",
-                                key, pc["day"], pc["bucket"].strftime("%H:%M"), len(pc["strikes"]),
+                                "Prev-close OI loaded for %s from %s close %s %s (%d strikes)",
+                                key, pc.get("source", "stored"), pc["day"],
+                                pc["bucket"].strftime("%H:%M") if pc.get("bucket") else "EOD",
+                                len(pc["strikes"]),
                             )
                             return
                     # 2. Not stored (new expiry / missed session): Angel getOIData daily close.
@@ -738,6 +743,13 @@ async def _consume_feed(app: FastAPI) -> None:
                             orch.prev_close_date[key] = day
                         prev_close_failed_at.pop(key, None)
                         logger.info("Prev-close OI loaded for %s (%d strikes)", key, len(base))
+                        if settings.persistence_enabled and _repo_oa.official_prev_close_usable(base):
+                            try:
+                                await _repo_oa.save_official_prev_close(
+                                    index, expiry, _dtoa.now(_IStoa).date(), day, base
+                                )
+                            except Exception:
+                                logger.exception("official prev-close save failed for %s", key)
                     else:
                         prev_close_failed_at[key] = _time.monotonic()
                         logger.warning("Prev-close OI empty for %s; retry in %ds", key, _PREV_CLOSE_RETRY_S)
@@ -746,6 +758,60 @@ async def _consume_feed(app: FastAPI) -> None:
                     logger.exception("Prev-close OI load failed for %s", key)
                 finally:
                     prev_close_inflight.discard(key)
+
+            async def _load_official_prev_closes(day) -> None:
+                """Pre-open: official exchange close for every target expiry, main indices first.
+
+                Sequential on purpose (the general pool paces it). Each result is
+                checked against our own stored close and persisted, so a restart
+                during market hours reads it back from the DB instead of
+                re-spending ~2 REST calls per strike.
+                """
+                if not (settings.persistence_enabled and hasattr(source, "prev_day_oi")):
+                    return
+                # Up to 3 passes: a pass that failed on a throttle resumes from
+                # source.prev_day_oi's per-contract memo, and finished expiries
+                # are skipped by the stored-official check below.
+                for _pass in range(3):
+                    await _official_pass(day)
+                    if _dtoa.now(_IStoa).time() >= _MOoa:
+                        return
+
+            async def _official_pass(day) -> None:
+                for index in OPT_INDICES:
+                    try:
+                        if not (_expiry_cache.get(index) and _expiry_cache_date.get(index) == day):
+                            _expiry_cache[index] = await source.get_available_expiries(index)
+                            _expiry_cache_date[index] = day
+                        expiries = await resolve_target_expiries(source, index, _expiry_cache[index])
+                    except Exception:
+                        logger.exception("Official prev-close: expiries failed for %s", index)
+                        continue
+                    for expiry in expiries:
+                        key = f"{index}:{expiry}"
+                        if _dtoa.now(_IStoa).time() >= _MOoa:
+                            logger.info("Official prev-close: market open, stopping pre-open fetch")
+                            return
+                        try:
+                            if await _repo_oa.load_official_prev_close(index, expiry, day):
+                                continue  # already fetched today (restart)
+                            base = await source.prev_day_oi(index, expiry)
+                            stored = await _repo_oa.load_index_prev_close_oi(index, expiry, day)
+                            stored_strikes = stored["strikes"] if stored and stored.get("source") == "stored" else None
+                            if not _repo_oa.official_prev_close_usable(base, stored_strikes):
+                                logger.warning(
+                                    "Official prev-close for %s rejected (empty or far from stored close); keeping stored",
+                                    key,
+                                )
+                                continue
+                            close_day = getattr(source, "prev_oi_date", {}).get(key)
+                            await _repo_oa.save_official_prev_close(index, expiry, day, close_day, base)
+                            orch.prev_close_oi[key] = base
+                            if close_day is not None:
+                                orch.prev_close_date[key] = close_day
+                            logger.info("Official prev-close OI stored for %s (%d strikes)", key, len(base))
+                        except Exception:
+                            logger.exception("Official prev-close fetch failed for %s", key)
 
             def _ensure_prev_close(index: str, expiry: str) -> None:
                 # Once per (index, expiry, day), in the background: ~2 calls per
@@ -771,6 +837,9 @@ async def _consume_feed(app: FastAPI) -> None:
                     orch.prev_close_date.clear()
                     prev_close_failed_at.clear()
                     prev_close_day = today
+                if pre_open and official_run_day != today:
+                    official_run_day = today
+                    app.state.tasks.append(asyncio.create_task(_load_official_prev_closes(today)))
                 if pre_open:
                     for index in OPT_INDICES:
                         try:

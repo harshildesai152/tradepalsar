@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.timeframes import IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, to_ist
 from app.engine.oi_aggregate import fold_strikes, fold_summary
-from app.engine.oi_prev_close import rebase_history
+from app.engine.oi_prev_close import official_prev_close_usable, rebase_history
 from app.db import models
 from app.db.session import get_engine, get_sessionmaker
 from app.models.domain import Candle
@@ -648,8 +648,68 @@ _PREV_CLOSE_CACHE: dict[tuple[str, str, date], tuple[float, dict | None]] = {}
 _PREV_CLOSE_MIN_BUCKET = time(15, 24)  # last stored bucket must be at/after this to count as "the close"
 
 
+# --- Official previous-day OI (exchange daily close via Angel getOIData) -----
+# Our own last stored bucket (~15:40) is close to, but not the same as, the
+# exchange's official closing OI that Sensibull measures change against (Dec
+# 2026: NIFTY 26000 CE base 1.296 Cr ours vs 1.272 Cr official). The official
+# close is fetched before the open (when the REST budget is free) and stored
+# here, keyed by the trading day it is the baseline FOR.
+def _official_key(index_name: str, expiry: str, for_day: date) -> str:
+    return f"prevoi:{index_name}:{expiry.upper()}:{for_day.isoformat()}"[:64]
+
+
+async def save_official_prev_close(
+    index_name: str, expiry: str, for_day: date, close_day: date | None, strikes: dict
+) -> None:
+    """Persist the official previous-day OI for (index, expiry) as `for_day`'s baseline."""
+    import json
+
+    payload = json.dumps({
+        "day": close_day.isoformat() if close_day else None,
+        "strikes": {str(k): {"call_oi": float(v.get("call_oi") or 0), "put_oi": float(v.get("put_oi") or 0)}
+                    for k, v in strikes.items()},
+    })
+    await set_system_setting(_official_key(index_name, expiry, for_day), payload)
+    _PREV_CLOSE_CACHE.pop((index_name, expiry, for_day), None)
+    # Keep a week of baselines (enough to re-read recent days' history); older
+    # rows would only grow the settings table (~10 KB per index+expiry per day).
+    try:
+        sm = get_sessionmaker()
+        async with sm() as session:
+            await session.execute(
+                delete(models.SystemSetting).where(
+                    models.SystemSetting.key.like("prevoi:%"),
+                    models.SystemSetting.updated_at < datetime.now(timezone.utc) - timedelta(days=8),
+                )
+            )
+            await session.commit()
+    except Exception:
+        logger.exception("official prev-close cleanup failed")
+
+
+async def load_official_prev_close(index_name: str, expiry: str, for_day: date) -> dict | None:
+    """{"day": date|None, "strikes": {...}} stored by `save_official_prev_close`, else None."""
+    import json
+
+    raw = await get_system_setting(_official_key(index_name, expiry, for_day), "")
+    if not raw:
+        return None
+    try:
+        obj = json.loads(raw)
+        strikes = {float(k): v for k, v in (obj.get("strikes") or {}).items()}
+        day = date.fromisoformat(obj["day"]) if obj.get("day") else None
+    except Exception:
+        logger.exception("bad official prev-close payload for %s %s", index_name, expiry)
+        return None
+    return {"day": day, "strikes": strikes} if strikes else None
+
+
 async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -> dict | None:
-    """Previous session's CLOSING option chain for (index, expiry), from our own store.
+    """Previous session's CLOSING option chain for (index, expiry).
+
+    Prefers the official exchange close stored pre-open for `before`
+    (`source` = "official"); falls back to our own last stored bucket
+    (`source` = "stored"), described below.
 
     Reads the LAST stored 3-min bucket of the newest trade_date < `before` for
     this exact expiry. Returns {"day": date, "bucket": datetime,
@@ -663,6 +723,12 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
     hit = _PREV_CLOSE_CACHE.get(key)
     if hit and hit[0] > _mono_t.monotonic():
         return hit[1]
+
+    try:
+        official = await load_official_prev_close(index_name, expiry, before)
+    except Exception:
+        logger.exception("official prev-close read failed for %s %s", index_name, expiry)
+        official = None
 
     result = None
     sm = get_sessionmaker()
@@ -701,7 +767,17 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
                     for r in rows
                 }
                 if strikes:
-                    result = {"day": day, "bucket": to_ist(last_bucket), "strikes": strikes}
+                    result = {"day": day, "bucket": to_ist(last_bucket), "strikes": strikes, "source": "stored"}
+
+    if official and official_prev_close_usable(official["strikes"], result["strikes"] if result else None):
+        result = {
+            "day": official["day"] or (result["day"] if result else None),
+            "bucket": None,
+            "strikes": official["strikes"],
+            "source": "official",
+        }
+        if result["day"] is None:
+            result["day"] = before - timedelta(days=1)
 
     ttl = 6 * 3600 if result else 300
     _PREV_CLOSE_CACHE[key] = (_mono_t.monotonic() + ttl, result)
