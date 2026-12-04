@@ -1129,13 +1129,22 @@ async def _consume_feed(app: FastAPI) -> None:
             interval = max(1, settings.stock_oi_sweep_minutes) * 60
             last_start: float | None = None
             last_day = None
+            close_done = False
             while True:
                 now = _dts.now(_ISTs)
                 if last_day != now.date():
-                    last_start, last_day = None, now.date()
-                if not _soi_in_session(now) or (
-                    last_start is not None and _t.monotonic() - last_start < interval
-                ):
+                    last_start, last_day, close_done = None, now.date(), False
+                # After 15:30 OI no longer changes: ONE closing pass (until 16:30
+                # at the latest) records the true close and writes tomorrow's
+                # baseline right away, even if the instance woke up late.
+                closing = now.weekday() < 5 and _tm(15, 30) <= now.time() <= _tm(16, 30)
+                if closing:
+                    due = not close_done
+                else:
+                    due = _soi_in_session(now) and (
+                        last_start is None or _t.monotonic() - last_start >= interval
+                    )
+                if not due:
                     await asyncio.sleep(10)
                     continue
                 last_start = _t.monotonic()
@@ -1151,9 +1160,16 @@ async def _consume_feed(app: FastAPI) -> None:
                         chunk_size=max(1, settings.stock_oi_save_chunk),
                     )
                     logger.info(
-                        "stock-OI sweep: %d symbols complete, %d rows saved in %.0fs",
-                        len(data or {}), saved, _t.monotonic() - last_start,
+                        "stock-OI sweep%s: %d symbols complete, %d rows saved in %.0fs",
+                        " (closing)" if closing else "", len(data or {}), saved, _t.monotonic() - last_start,
                     )
+                    if closing:
+                        close_done = True
+                        if settings.persistence_enabled:
+                            n = await _repo_s.save_stock_option_oi_baseline(
+                                await _repo_s.load_stock_option_oi_close_today()
+                            )
+                            logger.info("stock-OI: saved %d closing baselines for tomorrow", n)
                 except Exception as e:
                     if is_rate_limited(e):
                         logger.warning("stock-OI sweep rate-limited; backing off")
