@@ -120,8 +120,14 @@ async def _consume_feed(app: FastAPI) -> None:
         # previous session's CZ/SP/breakout/prices instead of blank.
         try:
             session_date, recovered = await repository.load_latest_session_candles()
-            for c in recovered:
-                orch.ingest_minute(c)
+            # CPU-bound on a full session (~63k candles): off the event loop, or
+            # /api/health times out and Render restarts the instance in a loop
+            # (2026-12-04 15:35 deploy: restart every ~90s).
+            def _ingest_all() -> None:
+                for c in recovered:
+                    orch.ingest_minute(c)
+
+            await asyncio.to_thread(_ingest_all)
             if recovered:
                 logger.info(
                     "Rehydrated %d candles from DB (session %s)", len(recovered), session_date
@@ -189,12 +195,17 @@ async def _consume_feed(app: FastAPI) -> None:
                 try:
                     from app.db.persistence import repersist_sp
 
-                    orch.run_sector_scope()
-                    orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
-                    orch.run_breakout_filter()
-                    orch.run_cz()
-                    orch.run_mpi()
-                    orch.run_dmpe()
+                    def _recompute() -> None:
+                        orch.run_sector_scope()
+                        orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
+                        orch.run_breakout_filter()
+                        orch.run_cz()
+                        orch.run_mpi()
+                        orch.run_dmpe()
+
+                    # Same reason as the ingest above: a late-day restart spent
+                    # >30s here with the event loop blocked (no health checks).
+                    await asyncio.to_thread(_recompute)
                     await repersist_sp(orch)
                     logger.info(
                         "Pipeline recomputed from rehydrated candles "
