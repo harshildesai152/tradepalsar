@@ -319,15 +319,18 @@ const fnum = (n) => Math.round(n).toLocaleString("en-IN");
 const adRatio = (a, d) => (d === 0 ? (a > 0 ? "∞" : "–") : (a / d).toFixed(2));
 
 // performance % = interval change (value now - value at range start) divided by the 09:15 value (base floored at 0.10% to avoid blow-ups)
+/* Performance: how much the sector itself moved since the start of the range, as a % of its level then.
+   Values are % vs previous close, so the level is (1 + v/100) x close: (1+v/100)/(1+base/100) - 1.
+   (It used to divide by the 09:15 value itself, a % of a %: near 0 that gave +495%, +625%.) */
+const perfOf = (v, base) => ((v - base) / (1 + base / 100));
 const perfSeries = (series, from = 0) => {
-  const base = series[from] ?? 0, den = Math.max(Math.abs(series[0] ?? 0), 0.1);
-  return series.map((v) => +(((v - base) / den) * 100).toFixed(1));
+  const base = series[from] ?? 0;
+  return series.map((v) => +perfOf(v, base).toFixed(2));
 };
 const fmtP = (v) => {
   if (v == null) return "—";
-  if (Math.abs(v) > 500) return v > 0 ? "+500%" : "-500%";
-  const t = v.toFixed(1);
-  return Number(t) === 0 ? "0.0%" : `${v > 0 ? "+" : ""}${t}%`;
+  const t = v.toFixed(2);
+  return Number(t) === 0 ? "0.00%" : `${v > 0 ? "+" : ""}${t}%`;
 };
 // slot indexes shown for a timeframe: every `step` slots, always ending on the latest one
 const pick = (last, step, first = 0) => {
@@ -342,7 +345,7 @@ const fmt = (v) => {
   return Number(t) === 0 ? "0.00%" : `${v > 0 ? "+" : ""}${t}%`;
 };
 const tone = (v) => (v == null || Math.abs(v) < 0.005 ? "flat" : v > 0 ? "up" : "dn");
-const toneP = (v) => (v == null || Math.abs(v) < 0.05 ? "flat" : v > 0 ? "up" : "dn");
+const toneP = (v) => (v == null || Math.abs(v) < 0.005 ? "flat" : v > 0 ? "up" : "dn");
 const strength = (v) => Math.max(5, Math.min(100, Math.round(50 + v * 20)));
 
 /* ───────── charts ───────── */
@@ -495,7 +498,7 @@ function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, sh
   const h = hover ?? cursor;
   const pf = sel.perfS;
   const chgS = sel.series.map((v) => +(v - sel.start).toFixed(2));
-  const k = 100 / Math.max(Math.abs(sel.series[0]), 0.1);
+  const k = 1 / (1 + sel.start / 100);   // performance = change x k (see perfOf)
   const slots = Array.from({ length: cursor - from + 1 }, (_, i) => from + i);
   const ranks = useMemo(() => {
     const out = [];
@@ -514,7 +517,7 @@ function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, sh
   useEffect(() => { document.querySelector(".sr.on")?.scrollIntoView({ block: "nearest" }); }, [sel.name]);
   const cells = [
     ["Change", fmt(chgS[h]), tone(chgS[h]), `${fmt(sel.start)} → ${fmt(sel.series[h])}`],
-    ["Performance", fmtP(pf[h]), toneP(pf[h]), `base ${TIMES[0]} ${fmt(sel.series[0])}`],
+    ["Performance", fmtP(pf[h]), toneP(pf[h]), `vs ${TIMES[from]} level ${fmt(sel.start)}`],
     ["Rank", `#${ranks[h]}`, "", `best #${Math.min(...rk)}, worst #${Math.max(...rk)}`],
   ];
   return (
@@ -767,7 +770,7 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
       const chg = +raw.toFixed(2);
       const perfS = perfSeries(s.series, from);
       const pc = Math.max(from, cursor - tf);
-      return { ...s, perfS, perf: perfS[cursor] ?? 0, perfRaw: raw * (100 / Math.max(Math.abs(s.series[0]), 0.1)), raw, praw: (s.series[pc] ?? start) - start, abs, start, chg, rel: s.series.slice(0, cursor + 1).map((v) => v - start) };
+      return { ...s, perfS, perf: perfS[cursor] ?? 0, perfRaw: perfOf(abs, start), raw, praw: (s.series[pc] ?? start) - start, abs, start, chg, rel: s.series.slice(0, cursor + 1).map((v) => v - start) };
     });
     const by = { chg: (a, b) => b.raw - a.raw, perf: (a, b) => b.perfRaw - a.perfRaw };
     // rank by change % (ties share a rank) now and one bar earlier, whatever the sort order is
@@ -871,7 +874,7 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
               </i>{cap}
             </span>
             <span className="bmain"><i className="tile sm2" style={{ background: `${r.color}22`, color: r.color }}>{r.name.slice(0, 2)}</i><b className="bname">{r.name}</b><span className={`mono big2 ${tone(r.chg)}`}>{fmt(r.chg)}</span></span>
-            <span className="bsub"><small className="mono" title={`Exact performance: ${r.perf.toFixed(1)}%`}>{fmtP(r.perf)} performance</small></span>
+            <span className="bsub"><small className="mono" title={`Performance since ${TIMES[from]}: ${fmtP(r.perf)} of the sector's level then`}>{fmtP(r.perf)} performance</small></span>
           </button>
         ))}
         <div className="seg1 rotc">
@@ -936,7 +939,7 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
             <div className="tr th">
               <span title="Rank by change %">Rank</span><span>Sector</span>
               {cols.map((i) => <span key={i} className={`mono t ${i === cursor ? "cur" : ""}`}>{i >= from ? TIMES[i] : "—"}</span>)}
-              <span>Strength</span><span className="r" title={`Performance vs the ${TIMES[0]} value`}>Perf %</span><span className="r" title={`Change ${TIMES[from]}–${TIMES[cursor]}`}>Change</span><span className="r" title={`Value at ${TIMES[from]}`}>Start</span>
+              <span>Strength</span><span className="r" title={`How much the sector moved since ${TIMES[from]}, as a % of its level then`}>Perf %</span><span className="r" title={`Change ${TIMES[from]}–${TIMES[cursor]}`}>Change</span><span className="r" title={`Value at ${TIMES[from]}`}>Start</span>
             </div>
             {rows.map((r, n) => (
               <button key={r.name} ref={flip(r.name)} className="tr row" aria-label={`${r.name}, rank ${r.rk}, change ${fmt(r.chg)}, performance ${fmtP(r.perf)}. Open details`} onClick={() => setOpen(r.name)}>
@@ -947,7 +950,7 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
                   return <span key={i} className={`mono t ${tone(v)} ${i === cursor ? "cur" : ""}`}>{fmt(v)}</span>;
                 })}
                 <span className="str"><em><u className={tone(r.chg)} style={{ width: `${strength(r.chg)}%` }} /></em><b className="mono">{strength(r.chg)}%</b></span>
-                <span className="r"><b title={`Base ${TIMES[0]}: ${fmt(r.series[0])}, exact ${r.perf.toFixed(1)}%`} className={`badge mono ${toneP(r.perf)}`}>{fmtP(r.perf)}</b></span>
+                <span className="r"><b title={`Since ${TIMES[from]} (level ${fmt(r.start)}): ${fmtP(r.perf)}`} className={`badge mono ${toneP(r.perf)}`}>{fmtP(r.perf)}</b></span>
                 <span className="r"><b className={`mono chgpill ${tone(r.chg)}`} title={`Change ${TIMES[from]}–${TIMES[cursor]}`}><i aria-hidden="true">{tone(r.chg) === "up" ? "▲" : tone(r.chg) === "dn" ? "▼" : "●"}</i>{fmt(r.chg)}</b></span>
                 <span className="r"><b className={`mono pf ${tone(r.start)}`}>{fmt(r.start)}</b></span>
               </button>
@@ -4577,6 +4580,7 @@ const CSS = `
   background:light-dark(#4338ca,#8a90ff);color:light-dark(#fff,#080b16);box-shadow:0 0 0 3px var(--bg),0 8px 20px -6px rgba(0,0,0,.45);
   opacity:0;transform:translateY(8px) scale(.9);pointer-events:none;transition:opacity .2s,transform .2s}
 .sx-rail{position:absolute;top:0;right:0;bottom:0;width:1px;pointer-events:none;visibility:hidden}.sx-rail>i{position:absolute;left:0;width:1px;height:100px}
+.sx:has(.drawer) .sx-top{display:none}
 .sx-top.is-on{opacity:1;transform:none;pointer-events:auto}
 .sx-top:hover{filter:brightness(1.1)}
 .sx-top:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
