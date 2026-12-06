@@ -120,16 +120,14 @@ async def _consume_feed(app: FastAPI) -> None:
         # previous session's CZ/SP/breakout/prices instead of blank.
         try:
             session_date, recovered = await repository.load_latest_session_candles()
-
-            # CPU-bound replay of a whole session (~63k candles late in the day)
-            # runs in a worker thread: on Render's 0.15-CPU free instance it took
-            # 40 s+ on the event loop, /api/health timed out, Render restarted
-            # the instance, and every restart repeated it (crash loop, Dec 4).
-            def _replay_candles() -> None:
+            # CPU-bound on a full session (~63k candles): off the event loop, or
+            # /api/health times out and Render restarts the instance in a loop
+            # (2026-12-04 15:35 deploy: restart every ~90s).
+            def _ingest_all() -> None:
                 for c in recovered:
                     orch.ingest_minute(c)
 
-            await asyncio.to_thread(_replay_candles)
+            await asyncio.to_thread(_ingest_all)
             if recovered:
                 logger.info(
                     "Rehydrated %d candles from DB (session %s)", len(recovered), session_date
@@ -205,8 +203,8 @@ async def _consume_feed(app: FastAPI) -> None:
                         orch.run_mpi()
                         orch.run_dmpe()
 
-                    # Same reason as the replay above: keep the event loop (and
-                    # the health check) responsive while the engines recompute.
+                    # Same reason as the ingest above: a late-day restart spent
+                    # >30s here with the event loop blocked (no health checks).
                     await asyncio.to_thread(_recompute)
                     await repersist_sp(orch)
                     logger.info(

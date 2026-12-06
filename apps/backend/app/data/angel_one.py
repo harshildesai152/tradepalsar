@@ -31,6 +31,18 @@ import httpx
 from app.core.config import get_settings
 from app.core.timeframes import IST, MARKET_CLOSE, MARKET_OPEN
 from app.data.angel_pool import AngelAccountPool, is_rate_limited
+from app.data.angel_ws import (
+    EXCH_BSE_CM,
+    EXCH_NSE_CM,
+    EXCH_NSE_FO,
+    EXCHANGE_TYPE,
+    MODE_QUOTE,
+    MODE_SNAP,
+    SubGroup,
+    WsAccountSession,
+    plan_ws_shards,
+    subscribe_frames,
+)
 from app.models.domain import Candle, Instrument
 
 logger = logging.getLogger(__name__)
@@ -148,10 +160,35 @@ class AngelOneDataSource:
         self._live_opt_chain_cache: dict[str, dict] = {}  # (index, expiry, strike) -> {strike, call_oi, put_oi, call_ltp, put_ltp, call_volume, put_volume}
         self._opt_cache_lock = threading.Lock()
 
+        # --- multi-connection WS feed (see app/data/angel_ws.py) -------------
+        # slot index -> live SmartWebSocketV2 client of that connection.
+        self._ws_clients: dict[int, object] = {}
+        self._ws_sessions: list[WsAccountSession] = []
+        self._ws_threads_started = False
+        self._ws_gen = 0  # bumped per start; stale slot threads exit
+        self._ws_last_plan_log: tuple | None = None
+        # Index spot quotes from the WS: name -> {ltp, open, high, low, close, as_of}.
+        self._ws_index: dict[str, dict] = {}
+        # Stock futures quotes/OI from the WS: symbol -> {ltp, close, oi, as_of}.
+        self._ws_fut: dict[str, dict] = {}
+        # Stock price-token quotes from the WS: symbol -> {ltp, close, high, low, as_of}.
+        self._ws_quote: dict[str, dict] = {}
+        # Last REST answers, used to fill the few entries the WS has not sent
+        # (e.g. an index Angel does not stream) between REST refreshes.
+        self._rest_indices: tuple[float, dict] | None = None   # (monotonic, data)
+        self._rest_oi: tuple[float, dict] | None = None
+        from app.core.indices import INDICES as _INDICES
+        # index spot token -> (WS exchange type, index name)
+        self._index_by_token: dict[str, tuple[int, str]] = {
+            str(m["token"]): (EXCHANGE_TYPE.get(m.get("exchange", "NSE"), EXCH_NSE_CM), name)
+            for name, m in _INDICES.items()
+        }
+
     # --- auth -----------------------------------------------------------------
 
     def _login(self) -> None:
-        """Synchronous SmartAPI login for the WEBSOCKET FEED only.
+        """Legacy single-account login (the live feed now logs in per account
+        through angel_ws.WsAccountSession; kept for scripts/back-compat).
 
         This is deliberately NOT routed through the account pool. The pool
         exists to ration rate-limited REST calls; the feed is a single
@@ -334,8 +371,24 @@ class AngelOneDataSource:
         if getattr(self, "_fut_expiry", None) and _date.today() > self._fut_expiry:
             logger.info("Futures expiry %s rolled; refreshing instrument tokens.", self._fut_expiry)
             await self.load_instruments()
+            if self._ws_threads_started:
+                self.restart_ws()  # resubscribe the new month's futures
 
         fut_tokens = [i.fut_token for i in self._instruments if i.fut_token]
+
+        # WS first: futures stream in SNAP_QUOTE mode (OI included), so the
+        # 60s OI loop normally costs no REST. Missing symbols are filled from a
+        # REST answer no older than _REST_FILL_SECONDS.
+        ws = self._ws_futures_oi()
+        rest = self._rest_oi
+        rest_age = (time.monotonic() - rest[0]) if rest else None
+        if fut_tokens and len(ws) >= self._WS_MIN_COVERAGE * len(fut_tokens) and (
+            rest_age is not None and rest_age < self._REST_FILL_SECONDS or len(ws) >= len(fut_tokens)
+        ):
+            merged = dict(rest[1]) if rest else {}
+            merged.update(ws)
+            return merged
+
         result: dict[str, dict] = {}
 
         def _parse(md: dict) -> None:
@@ -355,7 +408,27 @@ class AngelOneDataSource:
             md = await self._market_data(
                 mode="FULL", exchange_tokens={"NFO": fut_tokens[i:i + 50]})
             _parse(md)
+        if result:
+            self._rest_oi = (time.monotonic(), dict(result))
+        result.update(ws)
         return result
+
+    def _ws_futures_oi(self) -> dict[str, dict]:
+        """Fresh futures OI/price from the WS, in fetch_oi's shape."""
+        out: dict[str, dict] = {}
+        for sym, q in self._fresh(self._ws_fut).items():
+            oi = q.get("oi", 0.0)
+            if oi <= 0:
+                continue
+            ltp, close = q["ltp"], q.get("close", 0.0)
+            chg = ltp - close if close > 0 else 0.0
+            out[sym] = {
+                "ltp": ltp,
+                "price_change": round(chg, 2),
+                "price_change_pct": round(chg / close * 100.0, 2) if close > 0 else 0.0,
+                "oi": oi,
+            }
+        return out
 
     async def fetch_historical_candles(
         self,
@@ -504,6 +577,7 @@ class AngelOneDataSource:
                 if e.get("expiry")
             ):
                 self._opt_chains = None
+                self._opt_rolled = True
         if self._opt_chains is not None:
             return
 
@@ -549,6 +623,14 @@ class AngelOneDataSource:
                 }
             # Carry the exchange so fetch_option_chain queries the right segment.
             self._opt_chains[index] = {"expiry": nearest, "exchange": exchange, "rows": rows}
+        if getattr(self, "_opt_rolled", False):
+            # Expired contracts leave the token map; the new expiry's chain is
+            # only streamed after a resubscribe.
+            self._opt_rolled = False
+            live = {c["expiry"] for c in self._opt_chains.values()}
+            self._opt_token_map = {t: m for t, m in self._opt_token_map.items() if m.get("expiry") in live}
+            if self._ws_threads_started:
+                self.restart_ws()
 
     async def fetch_option_chain(
         self, index: str, strikes_around: int | None = None, spot: float | None = None
@@ -995,8 +1077,27 @@ class AngelOneDataSource:
             await self.load_instruments()
         out: dict[str, dict] = {}
         insts = [i for i in self._instruments if symbols is None or i.symbol in symbols]
-        eq = {i.token: i.symbol for i in insts if i.token}
-        fut = {i.fut_token: i.symbol for i in insts if i.fut_token}
+        # WS first: cash quotes (cash mode) and futures quotes are both streamed.
+        # Only symbols the WS has nothing fresh for go to REST.
+        cash_mode = not self.settings.use_futures_prices
+        wq = self._fresh(self._ws_quote) if cash_mode else {}
+        wf = self._fresh(self._ws_fut)
+        need_eq, need_fut = [], []
+        for inst in insts:
+            rec = out.setdefault(inst.symbol, {})
+            q = wq.get(inst.symbol)
+            if q and q.get("close", 0) > 0:
+                rec["spot"], rec["spot_prev"] = q["ltp"], q["close"]
+            elif inst.token:
+                need_eq.append(inst)
+            f = wf.get(inst.symbol)
+            if f and f.get("close", 0) > 0:
+                rec["fut"], rec["fut_prev"] = f["ltp"], f["close"]
+            elif inst.fut_token:
+                need_fut.append(inst)
+        out = {k: v for k, v in out.items() if v}
+        eq = {i.token: i.symbol for i in need_eq}
+        fut = {i.fut_token: i.symbol for i in need_fut}
         for exchange, tok_map, k, kp in (("NSE", eq, "spot", "spot_prev"), ("NFO", fut, "fut", "fut_prev")):
             toks = list(tok_map)
             for i in range(0, len(toks), 50):
@@ -1053,9 +1154,59 @@ class AngelOneDataSource:
                 }
             return out
 
+        # WS first: index spots stream in QUOTE mode, so the board normally
+        # costs no REST at all. REST only refreshes when too few indices are
+        # live on the WS, and then at most every _REST_FILL_SECONDS.
+        ws = self._ws_indices()
+        rest = self._rest_indices
+        rest_age = (time.monotonic() - rest[0]) if rest else None
+        if len(ws) >= self._WS_MIN_COVERAGE * len(INDICES) and (
+            rest_age is not None and rest_age < self._REST_FILL_SECONDS or len(ws) == len(INDICES)
+        ):
+            merged = dict(rest[1]) if rest else {}
+            merged.update(ws)
+            return merged
+
         md = await self._market_data(
             mode="FULL", exchange_tokens=tokens_by_exchange())
-        return _parse(md)
+        out = _parse(md)
+        if out:
+            self._rest_indices = (time.monotonic(), out)
+        merged = dict(out)
+        merged.update(ws)  # a fresh tick beats a REST answer of the same age
+        return merged
+
+    # WS cache is trusted when it covers this share of the expected entries;
+    # the rest are filled from a REST answer no older than _REST_FILL_SECONDS.
+    _WS_MIN_COVERAGE = 0.75
+    _REST_FILL_SECONDS = 300.0
+
+    def _ws_indices(self) -> dict[str, dict]:
+        """Fresh index quotes from the WS, in fetch_indices' shape."""
+        from app.core.indices import INDICES
+
+        out: dict[str, dict] = {}
+        for name, q in self._fresh(self._ws_index).items():
+            meta = INDICES.get(name)
+            if not meta:
+                continue
+            ltp, open_, close = q["ltp"], q.get("open", 0.0), q.get("close", 0.0)
+            chg = ltp - close if close > 0 else 0.0
+            pct = chg / close * 100.0 if close > 0 else 0.0
+            # Same rule as the REST parser: open==0 means Angel isn't
+            # maintaining the index live -> never surface a fabricated move.
+            if open_ <= 0:
+                chg = pct = 0.0
+            out[name] = {
+                "ltp": ltp,
+                "pct_change": round(pct, 2),
+                "change": round(chg, 2),
+                "high": q.get("high", 0.0),
+                "low": q.get("low", 0.0),
+                "open": open_,
+                "sector": meta["sector"],
+            }
+        return out
 
     async def fetch_ltp_snapshot(self) -> dict[str, dict]:
         """Quick LTP snapshot for all tracked stocks (REST fallback for ticks).
@@ -1111,6 +1262,16 @@ class AngelOneDataSource:
             exchange, tok_map = "NSE", self._token_symbol
         result: dict[str, tuple[float, float]] = {}
 
+        # WS first: SNAP_QUOTE packets carry the exchange's official day
+        # high/low, so this needs no REST while the feed is healthy.
+        ws = {
+            sym: (q["high"], q["low"])
+            for sym, q in self._fresh(self._ws_quote).items()
+            if q.get("high", 0) > 0 and q.get("low", 0) > 0
+        }
+        if tokens and len(ws) >= 0.95 * len(tokens):
+            return ws
+
         for i in range(0, len(tokens), 50):
             md = await self._market_data(
                 mode="FULL", exchange_tokens={exchange: tokens[i:i + 50]})
@@ -1153,11 +1314,31 @@ class AngelOneDataSource:
         are captured into the in-memory RAM cache for option analytics.
         """
         now_ist = datetime.now(IST)
+        px = self._px
         for tick in ticks:
             token = str(tick.get("token", ""))
+            try:
+                exch = int(tick.get("exchange_type") or 0)
+            except (TypeError, ValueError):
+                exch = 0
+
+            # Index spot tick (QUOTE mode) -> index board cache.
+            idx_meta = self._index_by_token.get(token)
+            if idx_meta is not None and (exch == 0 or exch == idx_meta[0]):
+                ltp = px(tick, "last_traded_price")
+                if ltp > 0:
+                    self._ws_index[idx_meta[1]] = {
+                        "ltp": ltp,
+                        "open": px(tick, "open_price_of_the_day"),
+                        "high": px(tick, "high_price_of_the_day"),
+                        "low": px(tick, "low_price_of_the_day"),
+                        "close": px(tick, "closed_price"),
+                        "as_of": now_ist,
+                    }
+                continue
 
             # Option contract tick -> update RAM cache
-            opt_info = self._opt_token_map.get(token)
+            opt_info = self._opt_token_map.get(token) if exch in (0, 2, 4) else None
             if opt_info is not None:
                 ltp = float(tick.get("last_traded_price", 0)) / 100.0
                 oi = float(tick.get("open_interest", 0) or tick.get("opn_interest", 0) or 0)
@@ -1200,7 +1381,29 @@ class AngelOneDataSource:
                 self._stock_opt_ws_fresh[opt_info["index"]] = now_ist
                 continue
 
-            symbol = self._fut_token_symbol.get(token) or self._token_symbol.get(token)
+            # Stock futures tick in CASH mode -> futures OI/quote cache only.
+            # It must NOT reach the candle builder, which runs on cash prices.
+            if exch == EXCH_NSE_FO and not self.settings.use_futures_prices:
+                fsym = self._fut_token_symbol.get(token)
+                if fsym is not None:
+                    fltp = px(tick, "last_traded_price")
+                    if fltp > 0:
+                        self._ws_fut[fsym] = {
+                            "ltp": fltp,
+                            "close": px(tick, "closed_price"),
+                            "oi": float(tick.get("open_interest", 0) or 0),
+                            "as_of": now_ist,
+                        }
+                    continue
+
+            # Route by exchange: NSE cash and NFO tokens are separate number
+            # spaces, so a bare token lookup could match the wrong instrument.
+            if exch == EXCH_NSE_FO:
+                symbol = self._fut_token_symbol.get(token)
+            elif exch == EXCH_NSE_CM:
+                symbol = self._token_symbol.get(token)
+            else:
+                symbol = self._fut_token_symbol.get(token) or self._token_symbol.get(token)
             if symbol is None:
                 continue
             ltp = float(tick.get("last_traded_price", 0)) / 100.0  # paise -> rupees
@@ -1236,6 +1439,22 @@ class AngelOneDataSource:
                                symbol, rejects, prev_ltp, ltp)
             self._spike_rejects[symbol] = 0
             self._last_price[symbol] = ltp
+            # Exchange day quote for this symbol (official high/low/prev close),
+            # read by fetch_day_high_low / stock-OI prices instead of REST.
+            self._ws_quote[symbol] = {
+                "ltp": ltp,
+                "close": px(tick, "closed_price"),
+                "high": px(tick, "high_price_of_the_day"),
+                "low": px(tick, "low_price_of_the_day"),
+                "as_of": now_ist,
+            }
+            if exch == EXCH_NSE_FO:  # futures mode: the price token IS the future
+                self._ws_fut[symbol] = {
+                    "ltp": ltp,
+                    "close": px(tick, "closed_price"),
+                    "oi": float(tick.get("open_interest", 0) or 0),
+                    "as_of": now_ist,
+                }
             # Seed the day-open from the AUTHORITATIVE field in the Quote-mode
             # (mode 2) tick, NOT the first tick's LTP. After a mid-session
             # restart the first tick arrives at the current price, so the old
@@ -1573,94 +1792,177 @@ class AngelOneDataSource:
         # inside the runner (not here) so a startup login failure retries instead
         # of raising out of this generator and killing the consumer task.
         self._ws_stop = False
-        threading.Thread(target=self._run_ws_forever, daemon=True, name="angel-ws").start()
+        self._start_ws()
 
         while True:
             candle = await self._candle_queue.get()
             yield candle
 
-    def _run_ws_forever(self) -> None:
-        """Supervised WS lifecycle: (re)login -> connect -> on drop, reconnect.
+    # --- WebSocket feed: multi-account, multi-connection ---------------------
 
-        Angel drops the socket on network blips and periodic session expiry, and
-        SmartWebSocketV2 has no reconnect of its own. Without this a single drop
-        left the feed dead for the rest of the session (the consumer just blocked
-        on an empty queue). We re-login every attempt so an expired token can't
-        keep the socket permanently dead, and back off (2..60s) between tries.
+    def _ws_accounts(self) -> list[dict[str, str]]:
+        """Accounts the feed may open sockets on, primary first."""
+        s = self.settings
+        accounts = s.angel_accounts if s.angel_ws_multi_account else s.angel_accounts[:1]
+        if not accounts:
+            raise RuntimeError(
+                "Angel One credentials missing. Set ANGEL_* in .env, "
+                "or run with REPLAY_MODE=true."
+            )
+        return accounts
+
+    def _ws_groups(self) -> list[SubGroup]:
+        """Everything the feed wants live, in priority order.
+
+        1. stock price tokens (cash, or futures in futures mode) -> candles/SP/CZ
+        2. index spot quotes -> index board, sector scope, option-chain spot
+        3. stock futures (cash mode) -> futures OI build-up, no REST poll
+        4. index option chains, WHOLE chains only, nearest expiry -> OI pages
+        """
+        s = self.settings
+        groups: list[SubGroup] = []
+        if s.use_futures_prices:
+            groups.append(SubGroup("stocks(fut)", MODE_SNAP, EXCH_NSE_FO,
+                                   [i.fut_token for i in self._instruments if i.fut_token]))
+        else:
+            groups.append(SubGroup("stocks(cash)", MODE_SNAP, EXCH_NSE_CM,
+                                   [i.token for i in self._instruments if i.token]))
+        if s.angel_ws_indices:
+            from app.core.indices import INDICES
+            nse = [m["token"] for m in INDICES.values() if m.get("exchange") == "NSE"]
+            bse = [m["token"] for m in INDICES.values() if m.get("exchange") == "BSE"]
+            groups.append(SubGroup("indices(NSE)", MODE_QUOTE, EXCH_NSE_CM, nse))
+            groups.append(SubGroup("indices(BSE)", MODE_QUOTE, EXCH_BSE_CM, bse))
+        if s.angel_ws_futures_oi and not s.use_futures_prices:
+            groups.append(SubGroup("futures-oi", MODE_SNAP, EXCH_NSE_FO,
+                                   [i.fut_token for i in self._instruments if i.fut_token]))
+        by_index: dict[str, list[tuple[str, str]]] = {}
+        for t, meta in list(self._opt_token_map.items()):
+            by_index.setdefault(meta.get("index", ""), []).append((t, meta.get("exchange", "")))
+        for idx in self._OPT_UNDERLYING:
+            toks = by_index.get(idx, [])
+            for ex in ("NFO", "BFO"):
+                part = [t for t, e in toks if e == ex]
+                if part:
+                    groups.append(SubGroup(f"options:{idx}", MODE_SNAP, EXCHANGE_TYPE[ex], part, whole=True))
+        return groups
+
+    def _ws_plan(self):
+        s = self.settings
+        slots = len(self._ws_sessions) * max(1, s.angel_ws_connections_per_account)
+        per_conn = max(1, min(s.angel_ws_tokens_per_connection, self.WS_TOKEN_LIMIT))
+        plan = plan_ws_shards(self._ws_groups(), slots, per_conn)
+        sig = (tuple(plan.included), tuple(plan.skipped), plan.total, len(plan.shards))
+        if sig != self._ws_last_plan_log:
+            self._ws_last_plan_log = sig
+            logger.info(
+                "WS plan: %d tokens on %d/%d connection(s) across %d account(s); live: %s",
+                plan.total, len(plan.shards), slots, len(self._ws_sessions),
+                ", ".join(plan.included) or "none",
+            )
+            if plan.skipped:
+                logger.warning("WS plan: no room for %s (served via REST)", ", ".join(plan.skipped))
+        return plan
+
+    def _start_ws(self) -> None:
+        """Start one supervised thread per connection slot (idempotent)."""
+        if self._ws_threads_started:
+            return
+        self._ws_sessions = [WsAccountSession(a) for a in self._ws_accounts()]
+        self._ws_gen += 1
+        gen = self._ws_gen
+        per_acct = max(1, self.settings.angel_ws_connections_per_account)
+        for a_idx, sess in enumerate(self._ws_sessions):
+            for c in range(per_acct):
+                slot = a_idx * per_acct + c
+                threading.Thread(
+                    target=self._run_ws_slot, args=(slot, sess, gen), daemon=True,
+                    name=f"angel-ws-{sess.name}-{c}",
+                ).start()
+        self._ws_threads_started = True
+
+    def _run_ws_forever(self) -> None:
+        """Back-compat entry point: start every WS connection thread."""
+        self._start_ws()
+
+    def _run_ws_slot(self, slot: int, session: WsAccountSession, gen: int = 0) -> None:
+        """Supervised lifecycle of ONE connection: login -> connect -> reconnect.
+
+        Angel drops sockets on network blips and session expiry, and
+        SmartWebSocketV2 has no reconnect of its own. Each (re)connect recomputes
+        the deterministic plan and subscribes this slot's shard, so a futures
+        roll or option-index refresh is picked up on the next reconnect. A slot
+        with nothing to carry opens no socket (it does not use up one of the
+        account's 3 connections) and re-checks once a minute.
         """
         from SmartApi.smartWebSocketV2 import SmartWebSocketV2  # type: ignore
         import time as _time
 
-        s = self.settings
         backoff = 2
-        while not self._ws_stop:
+        force_login = False
+        while not self._ws_stop and gen == self._ws_gen:
             try:
-                # Fresh session each (re)connect refreshes _auth_token/_feed_token.
-                self._login()
+                plan = self._ws_plan()
+            except Exception:
+                logger.exception("WS slot %d: planning failed", slot)
+                _time.sleep(30)
+                continue
+            if slot >= len(plan.shards):
+                _time.sleep(60)
+                continue
+            try:
+                auth, feed = session.tokens(force=force_login)
             except Exception as e:
-                logger.error("WS login failed: %s; retrying in %ss", e, backoff)
+                logger.error("WS slot %d login failed: %s; retrying in %ss", slot, e, backoff)
                 _time.sleep(backoff)
                 backoff = min(backoff * 2, 60)
                 continue
 
-            self._ws = SmartWebSocketV2(
-                self._auth_token, s.angel_api_key, s.angel_client_id, self._feed_token
-            )
-            # Futures mode: subscribe the FUTSTK contracts on NFO (exchangeType 2).
-            # Cash mode: the NSE equity tokens (exchangeType 1).
-            if s.use_futures_prices:
-                tokens = [i.fut_token for i in self._instruments if i.fut_token]
-                exchange_type = 2   # NFO (derivatives)
-            else:
-                tokens = [i.token for i in self._instruments]
-                exchange_type = 1   # NSE (cash)
+            ws = SmartWebSocketV2(auth, session.api_key, session.client_id, feed)
+            self._ws_clients[slot] = ws
+            if slot == 0:
+                self._ws = ws  # legacy attribute
 
-            def on_open(_):
+            def on_open(_ws, _slot=slot, _client=ws):
                 nonlocal backoff
                 backoff = 2  # connected cleanly -> reset the reconnect backoff
+                shard = self._ws_plan().shards
+                if _slot >= len(shard):
+                    return
+                frames = subscribe_frames(shard[_slot], self.settings.angel_ws_subscribe_chunk)
+                n = 0
+                for k, (mode, token_list) in enumerate(frames):
+                    _client.subscribe(f"tp{_slot:02d}m{mode}{k:03d}"[:10], mode, token_list)
+                    n += sum(len(x["tokens"]) for x in token_list)
+                logger.info("WS slot %d (%s): subscribed %d tokens in %d frame(s)",
+                            _slot, session.name, n, len(frames))
 
-                payloads = []
-                if tokens:
-                    payloads.append({"exchangeType": exchange_type, "tokens": tokens})
-
-                nfo_opts, bfo_opts, on_ws = self._ws_option_tokens(self.WS_TOKEN_LIMIT - len(tokens))
-                logger.info("WS option chains: %s (others via REST)", ", ".join(on_ws) or "none")
-
-                if nfo_opts:
-                    payloads.append({"exchangeType": 2, "tokens": nfo_opts})
-                if bfo_opts:
-                    payloads.append({"exchangeType": 4, "tokens": bfo_opts})
-
-                logger.info(
-                    "Subscribing SmartWebSocketV2 (SNAP_QUOTE mode 3) with %d stock/futures tokens and %d option tokens",
-                    len(tokens), len(nfo_opts) + len(bfo_opts),
-                )
-                self._ws.subscribe("doge_snap", 3, payloads)
-
-            self._ws.on_open = on_open
-            self._ws.on_data = lambda _, msg: self._on_tick([msg])
-            self._ws.on_error = lambda _, e: logger.error("WS error: %s", e)
-            self._ws.on_close = lambda _ws, *a: logger.warning("WS closed; reconnecting")
+            ws.on_open = on_open
+            ws.on_data = lambda _, msg: self._on_tick([msg])
+            ws.on_error = lambda _, e, _slot=slot: logger.error("WS slot %d error: %s", _slot, e)
+            ws.on_close = lambda _ws, *a, _slot=slot: logger.warning("WS slot %d closed; reconnecting", _slot)
 
             try:
-                logger.info("WS connecting")
-                self._ws.connect()   # blocks until the socket closes
+                logger.info("WS slot %d (%s) connecting", slot, session.name)
+                ws.connect()   # blocks until the socket closes
             except Exception as e:
-                logger.error("WS connect crashed: %s", e)
+                logger.error("WS slot %d connect crashed: %s", slot, e)
 
-            if self._ws_stop:
+            if self._ws_stop or gen != self._ws_gen:
                 break
-            logger.warning("WS disconnected; reconnecting in %ss", backoff)
+            # Re-login before reconnecting so an expired session (midnight
+            # logout, token expiry) can't keep the socket dead. The session
+            # dedupes: sibling sockets dropping together share one login.
+            force_login = True
+            logger.warning("WS slot %d disconnected; reconnecting in %ss", slot, backoff)
             _time.sleep(backoff)
             backoff = min(backoff * 2, 60)
 
     def _ws_option_tokens(self, room: int) -> tuple[list[str], list[str], list[str]]:
         """Option tokens to subscribe within `room` WS slots: (nfo, bfo, indices).
 
-        Angel WS 2.0 takes at most WS_TOKEN_LIMIT tokens per connection;
-        subscribing ~3.8k made the feed go silent ("WS stalled"). WHOLE index
-        chains only, in priority order (a partial chain would be stored as if
-        complete); indices that do not fit are collected via REST.
+        Kept for callers/tests of the single-connection era; the live feed now
+        plans through `_ws_groups` / `plan_ws_shards`.
         """
         by_index: dict[str, list[tuple[str, str]]] = {}
         for t, meta in self._opt_token_map.items():
@@ -1677,14 +1979,38 @@ class AngelOneDataSource:
         return nfo, bfo, on_ws
 
     def restart_ws(self) -> None:
-        """Drop the socket so `_run_ws_forever` re-logs-in and resubscribes.
+        """Drop every socket so each slot re-logs-in and resubscribes.
 
         A silently stalled socket never fires on_close, so it never reconnected.
         """
-        ws = getattr(self, "_ws", None)
-        if ws is not None:
-            logger.warning("WS stalled; forcing reconnect")
-            ws.close_connection()
+        clients = list(self._ws_clients.values()) or ([self._ws] if self._ws else [])
+        if clients:
+            logger.warning("WS stalled; forcing reconnect of %d connection(s)", len(clients))
+        for ws in clients:
+            try:
+                ws.close_connection()
+            except Exception:  # pragma: no cover - already closed
+                pass
+
+    # --- WS quote caches (index spots, futures OI, stock day quotes) ---------
+
+    @staticmethod
+    def _px(tick: dict, field_name: str) -> float:
+        """Paise -> rupees for a price field of a WS packet."""
+        try:
+            return float(tick.get(field_name, 0) or 0) / 100.0
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _fresh(self, cache: dict[str, dict]) -> dict[str, dict]:
+        """Entries of a WS cache that ticked within STALE_SECONDS."""
+        now = datetime.now(IST)
+        out = {}
+        for k, v in list(cache.items()):
+            ts = v.get("as_of")
+            if ts is not None and (now - ts).total_seconds() <= self.STALE_SECONDS:
+                out[k] = v
+        return out
 
     async def index_pct_changes(self) -> dict[str, float]:
         return dict(self._index_pct)
@@ -1733,12 +2059,14 @@ class AngelOneDataSource:
         # socket, then close the client we captured (the runner may reassign
         # self._ws on a concurrent reconnect).
         self._ws_stop = True
-        ws = self._ws
-        if ws is not None:
+        clients = list(self._ws_clients.values()) or ([self._ws] if self._ws is not None else [])
+        for ws in clients:
             try:
                 await asyncio.to_thread(ws.close_connection)
             except Exception:  # pragma: no cover
                 pass
+        self._ws_clients.clear()
+        self._ws_threads_started = False
         # Close both independent pools (no cross-consumption between them).
         await self._general_pool.aclose()
         await self._oi_pool.aclose()

@@ -444,7 +444,7 @@ const CSS = `
 .s3-live.warn{color:#B26A00}
 .s3-status{display:flex;flex-direction:column;align-items:flex-end;gap:4px;margin-left:auto;text-align:right}
 .s3-banner{margin:0 0 14px;padding:10px 14px;border-radius:10px;background:#FFF6E5;border:1px solid #F5D9A8;color:#7A4B00;font-size:13px;line-height:1.45}
-.tp2-empty{position:absolute;left:0;right:0;top:42%;text-align:center;font-size:13px;color:${C.mute};pointer-events:none}
+.tp2-empty{position:absolute;left:0;right:0;text-align:center;pointer-events:none}.tp2-empty span{display:inline-block;padding:6px 14px;border-radius:999px;background:#fff;border:1px solid #E3E7EE;font-size:13px;font-weight:600;color:${C.mute};box-shadow:0 2px 8px rgba(16,24,40,.06)}
 @media (max-width:640px){.s3-status{align-items:flex-start;margin-left:0;text-align:left}}
 @keyframes s3p{50%{opacity:.35}}
 .s3-card h2{margin:0 0 14px;font-size:13px;font-weight:700;letter-spacing:.1em}
@@ -877,7 +877,7 @@ function Waterfall({ side, d, stock }) {
               <text x={ML - 10} y={y(t) + 4} textAnchor="end" fontSize="12" fill={COLORS.mute}>{fmtOI(t)}</text>
             </g>
           ))}
-          {bars.map((b, i) => {
+          {!flat && bars.map((b, i) => {
             const h = hOf(b), up = b.v >= 0, r = Math.min(10, h / 2, bw / 2), x = b.cx - bw / 2;
             const dd = up ? barPath(x, y0 - h, bw, h, r, r, 0, 0) : barPath(x, y0, bw, h, 0, 0, r, r);
             const negNet = b.key === "net" && b.v < 0;
@@ -897,7 +897,7 @@ function Waterfall({ side, d, stock }) {
           {!flat && bars.map(label)}
           {bars.map((b) => <text key={`c-${b.key}`} x={b.cx} y={plotBot + 23} textAnchor="middle" fontSize="13.5" fontWeight="700" fill={COLORS.ink}>{b.cap}</text>)}
         </svg>
-        {flat && <div className="tp2-empty">No {kind} OI change in this range yet</div>}
+        {flat && <div className="tp2-empty" style={{ top: y0 - 44 }}><span>No {kind} OI change in this range yet</span></div>}
         {tip && (
           <div className="tp2-tip" style={{ left: tip.x, top: tip.y, transform: `translate(${tip.x > tip.w * 0.55 ? "calc(-100% - 14px)" : "14px"}, 12px)` }}>
             <b>{tip.b.name}</b>
@@ -1646,7 +1646,9 @@ export default function StockOI() {
                 <h2 className="s3-sh">Net Position &amp; Distribution<span className="s3-unit">OI in shares · full chain · nearest expiry</span></h2>
                 <div className="s3-trio">
                   <OICard side="put" d={wfDetail(det.put)} stock={req.symbol} />
-                  <Distribution put={det.put.total} call={det.call.total} putPrev={det.put.prev} callPrev={det.call.prev} pcr={data.pcr} stock={req.symbol} />
+                  {/* no snapshot stored for the picked date: backend fell back to an older session, so show 0 instead of that day's totals */}
+                  {(() => { const stale = !!data.tradeDate && data.tradeDate !== date; return (
+                    <Distribution put={stale ? 0 : det.put.total} call={stale ? 0 : det.call.total} putPrev={stale ? null : det.put.prev} callPrev={stale ? null : det.call.prev} pcr={stale ? null : data.pcr} stock={req.symbol} />); })()}
                   <OICard side="call" d={wfDetail(det.call)} stock={req.symbol} />
                 </div>
               </section>
