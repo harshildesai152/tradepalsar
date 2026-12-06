@@ -4586,7 +4586,7 @@ const CSS = `
    (taller than the screen, so the bottom of the drawer was cut off) */
 .sx-scope{content-visibility:auto;contain-intrinsic-size:auto 2600px}
 /* back to top (same look as Sector Scope's button); Scope's own one is replaced by it on this page */
-.sx{position:relative}
+.sx{position:relative;flex-shrink:0}   /* in a flex column (the app's <main>) it must keep its full height, not shrink to the screen */
 .sx .ss-topwrap{display:none!important}
 .sx-top{position:fixed;right:20px;bottom:20px;z-index:60;width:40px;height:40px;padding:0;border:0;border-radius:50%;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;
   background:light-dark(#4338ca,#8a90ff);color:light-dark(#fff,#080b16);box-shadow:0 0 0 3px var(--bg),0 8px 20px -6px rgba(0,0,0,.45);
