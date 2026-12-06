@@ -8,7 +8,7 @@ carries is exactly what ``GET /api/*`` would return for the same state.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -185,4 +185,88 @@ def build_sp_meta(orch) -> dict:
         "finalized": orch.state.sp_finalized,
         "active_timeframe": orch.state.sp_view.get("active_timeframe"),
         "updated_at": orch.state.updated_at,
+    }
+
+
+# --- SP Structure board -------------------------------------------------------
+
+# The first hour as twelve 5-minute candles, labelled by their CLOSE time.
+SP_STRUCTURE_SLOTS = [f"{(555 + 5 * i) // 60:02d}:{(555 + 5 * i) % 60:02d}" for i in range(1, 13)]
+
+
+def build_sp_structure_payload(orch) -> dict:
+    """Everything the SP Structure board needs, for every F&O stock, in one body.
+
+    Per stock: the engine's cumulative SP per timeframe (5M..1H) and fixed bias
+    -- exactly what ``/api/stocks`` reports -- plus the first hour's twelve 5M
+    candles and the SP of each one, computed with the same ``directional_sp``
+    and the same bias, so the board's two views can never disagree.
+
+    Only FINISHED 5M candles are returned for today; before the open / on a
+    weekend the candle books hold the last session (rehydrated on startup), so
+    the board shows that session's complete first hour instead of nothing.
+    Pure in-memory read (no DB), so it is cheap enough to poll.
+    """
+    from app.engine.sp_math import bias_from_candle, directional_sp
+
+    now = datetime.now(_IST)
+    sp_by_symbol = {}
+    for ranked in orch.state.sp_view.get("sectors", {}).values():
+        for s in ranked:
+            sp_by_symbol[s.symbol] = s
+
+    trade_date = None
+    rows = []
+    for inst in orch.instruments:
+        book = orch.books.get(inst.symbol)
+        candles = book.first_hour_candles(5) if book is not None else []
+        if candles:
+            day = candles[0].start.astimezone(_IST).date()
+            trade_date = max(trade_date, day) if trade_date else day
+            if day == now.date():
+                # drop the bucket that is still forming
+                candles = [c for c in candles if c.start.astimezone(_IST) + timedelta(minutes=5) <= now]
+
+        stock_sp = sp_by_symbol.get(inst.symbol)
+        bias = stock_sp.bias if stock_sp is not None else None
+        if bias is None and candles:
+            bias = bias_from_candle(candles[0].open, candles[0].close)
+        bias = bias or "bullish"
+
+        if inst.is_nifty:
+            category = "NIFTY"
+        elif inst.is_liquid:
+            category = "NON_NIFTY_LIQUID"
+        else:
+            category = "NON_NIFTY"
+
+        rows.append(
+            {
+                "symbol": inst.symbol,
+                "sector": inst.sector,
+                "category": category,
+                "is_nifty": inst.is_nifty,
+                "is_liquid": inst.is_liquid,
+                "bias": bias,
+                "sp": dict(stock_sp.sp) if stock_sp is not None else {},
+                "rank": stock_sp.rank if stock_sp is not None else None,
+                "pct_change": round(orch.pct_changes.get(inst.symbol, 0.0), 2),
+                "last_price": orch.last_prices.get(inst.symbol, 0.0),
+                "candles": [
+                    {"o": round(c.open, 2), "h": round(c.high, 2), "l": round(c.low, 2), "c": round(c.close, 2)}
+                    for c in candles
+                ],
+                "slot_sp": [directional_sp(c.high, c.low, c.close, bias) for c in candles],
+            }
+        )
+
+    return {
+        "trade_date": trade_date.isoformat() if trade_date else None,
+        "is_today": trade_date == now.date() if trade_date else False,
+        "slots": SP_STRUCTURE_SLOTS,
+        "sp_finalized": orch.state.sp_finalized,
+        "active_timeframe": orch.state.sp_view.get("active_timeframe"),
+        "updated_at": orch.state.updated_at,
+        "count": len(rows),
+        "stocks": rows,
     }
