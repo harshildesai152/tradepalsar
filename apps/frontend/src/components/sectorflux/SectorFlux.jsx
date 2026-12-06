@@ -4595,6 +4595,10 @@ const CSS = `
 .sx:has(.drawer) .sx-top{display:none}
 /* the sector drawer: a centred window that fits the screen, not wall-to-wall on big monitors */
 .sx .drawer{width:min(1360px,100%);height:min(100%,900px)}
+/* the chart card never cuts off its bottom row (Lowest / Start-Now / Highest): it takes at least its content's
+   height and the drawer body scrolls if the screen is short; the chart gives up some height first */
+.sx .chartcard{flex:1 0 auto}
+@media (max-height:820px){.sx .drawer .cbox{min-height:260px}}
 .sx-top.is-on{opacity:1;transform:none;pointer-events:auto}
 .sx-top:hover{filter:brightness(1.1)}
 .sx-top:focus-visible{outline:2px solid var(--acc);outline-offset:3px}
