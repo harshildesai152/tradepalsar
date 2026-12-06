@@ -27,9 +27,11 @@ function fromApi(body) {
     const side = r.bias === "bearish" ? "S" : "L";
     const sp = {};
     TFS.forEach((tf) => (sp[tf] = { side, sp: num(r.sp?.[tf]) }));
+    // Regular columns: SP of ONE candle from 09:15 to that slot's close (cumulative, computed by the backend)
     SLOTS.forEach((sl, i) => (sp[sl] = { side, sp: num(r.slot_sp?.[i]) }));
     const cs = (r.candles || []).map((c) => ({ o: +c.o, h: +c.h, l: +c.l, c: +c.c }));
-    return { sym: r.symbol, sector: (r.sector || "OTHER").toUpperCase(), nifty: !!r.is_nifty, liquid: !!r.is_liquid, rank: r.rank, sp, cs, chg: +r.pct_change || 0, ltp: +r.last_price || 0 };
+    const done = Array.isArray(r.slot_sp) ? r.slot_sp.length : cs.length; // finished 5M slots for this stock
+    return { done, sym: r.symbol, sector: (r.sector || "OTHER").toUpperCase(), nifty: !!r.is_nifty, liquid: !!r.is_liquid, rank: r.rank, sp, cs, chg: +r.pct_change || 0, ltp: +r.last_price || 0 };
   });
   const sectors = [...new Set(stocks.map((s) => s.sector))];
   const sectorChg = {};
@@ -37,7 +39,7 @@ function fromApi(body) {
     const a = stocks.filter((s) => s.sector === sc);
     sectorChg[sc] = a.length ? a.reduce((x, s) => x + s.chg, 0) / a.length : 0;
   });
-  const n = Math.min(SLOTS.length, Math.max(0, ...stocks.map((s) => s.cs.length)));
+  const n = Math.min(SLOTS.length, Math.max(0, ...stocks.map((s) => s.done)));
   return { stocks, sectors, sectorChg, n };
 }
 const pct = (v) => { const x = Math.round(v * 100) / 100 + 0; return (x > 0 ? "+" : "") + x.toFixed(2) + "%"; }; // never shows -0.00%
@@ -568,7 +570,7 @@ function HowTo({ onClose }) {
   return (
     <Card title="How to read this page" right={<Chip onClick={onClose} aria-label="Close guide">✕ Close</Chip>} style={{ marginBottom: 16 }}>
       <div style={{ fontSize: 13, lineHeight: "20px", color: C.mute, margin: "-4px 0 14px" }}>
-        <b style={{ color: C.ink, fontWeight: 700 }}>SP (0–100)</b> shows where a candle closed inside its high–low range, measured in the stock's own direction.
+        <b style={{ color: C.ink, fontWeight: 700 }}>SP (0–100)</b> shows where price closed inside its high–low range, in the stock's own direction. Every column, in both views, uses one candle from <b style={{ color: C.ink, fontWeight: 700 }}>09:15 up to that time</b> (09:35 = 09:15–09:35).
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(270px,1fr))", gap: 10 }}>
         {item(<Pill v={{ side: "L", sp: 78 }} on />, "Long stock", "First candle closed up. Higher SP = closer to the high.")}
