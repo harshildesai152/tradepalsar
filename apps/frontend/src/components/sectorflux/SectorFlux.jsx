@@ -4458,9 +4458,22 @@ const CSS = `
   font:15px/1.5 Inter,system-ui,sans-serif;color:var(--ink);background:var(--bg);min-height:100vh;-webkit-font-smoothing:antialiased;overflow-x:clip;
 }
 /* Inside a host app (TradePalsar: Tailwind preflight + global rules) the page must look exactly as it does on its own.
-   Zero-specificity, unlayered: it undoes the host's base layer (margins, borders, svg display, heading fonts), while
-   every rule of this page still wins. The host's forced dark inputs (.dark input{…!important}) are undone below. */
-:where(.sx) :where(*){all:revert}
+   Zero-specificity, unlayered: it undoes only what the host's base layer changes (margins, borders, svg display,
+   heading fonts, form controls) while every rule of this page still wins. Never a blanket all:revert: that also
+   wipes SVG presentation attributes (fill, stroke), which emptied the charts. The host's forced dark inputs (.dark input{…!important}) are undone below. */
+:where(.sx) :where(*:not(svg *)){margin:revert;padding:revert;border:revert;box-sizing:revert}
+:where(.sx) :where(h1,h2,h3,h4,h5,h6){font-size:revert;font-weight:revert;font-family:revert;letter-spacing:revert}
+:where(.sx) :where(a){color:revert;text-decoration:revert}
+:where(.sx) :where(b,strong){font-weight:revert}
+:where(.sx) :where(small){font-size:revert}
+:where(.sx) :where(code,kbd,samp,pre){font-family:revert;font-size:revert}
+:where(.sx) :where(ol,ul,menu){list-style:revert}
+:where(.sx) :where(img,svg,video,canvas,audio,iframe,embed,object){display:revert;vertical-align:revert}
+:where(.sx) :where(img,video){max-width:revert}
+:where(.sx) :where(button,input,select,optgroup,textarea){font:revert;letter-spacing:revert;color:revert;border-radius:revert;background-color:revert;opacity:revert;appearance:revert}
+:where(.sx) :where(table){text-indent:revert;border-color:revert;border-collapse:revert}
+:where(.sx) :where(textarea){resize:revert}
+:where(.sx) ::placeholder{opacity:revert}
 .dark .sx input,.dark .sx textarea{background-color:transparent!important;color:inherit!important;border-color:currentColor!important}
 .dark .sx select{background-color:Field!important;color:FieldText!important;border-color:currentColor!important}
 .dark .sx .lab select,.dark .sx .date input{background-color:var(--pn2)!important;color:var(--ink)!important;border-color:var(--line)!important}
