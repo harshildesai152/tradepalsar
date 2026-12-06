@@ -199,8 +199,14 @@ def build_sp_structure_payload(orch) -> dict:
 
     Per stock: the engine's cumulative SP per timeframe (5M..1H) and fixed bias
     -- exactly what ``/api/stocks`` reports -- plus the first hour's twelve 5M
-    candles and the SP of each one, computed with the same ``directional_sp``
-    and the same bias, so the board's two views can never disagree.
+    candles and a CUMULATIVE SP at every 5M close (Regular view).
+
+    ``slot_sp[i]`` is the SP of ONE candle running from 09:15 to that slot's
+    close: open of 09:15, highest high, lowest low, close of the slot -- the
+    same construction the engine uses for its timeframes (``fold`` / ``merge``),
+    with the same ``directional_sp`` and bias. So 09:20 == 5M, 09:25 == 10M,
+    09:30 == 15M, 09:45 == 30M and 10:15 == 1H, and the two views agree.
+    It is NOT the SP of the single 5-minute candle.
 
     Only FINISHED 5M candles are returned for today; before the open / on a
     weekend the candle books hold the last session (rehydrated on startup), so
@@ -256,7 +262,7 @@ def build_sp_structure_payload(orch) -> dict:
                     {"o": round(c.open, 2), "h": round(c.high, 2), "l": round(c.low, 2), "c": round(c.close, 2)}
                     for c in candles
                 ],
-                "slot_sp": [directional_sp(c.high, c.low, c.close, bias) for c in candles],
+                "slot_sp": _cumulative_slot_sp(candles, bias, directional_sp),
             }
         )
 
@@ -270,3 +276,24 @@ def build_sp_structure_payload(orch) -> dict:
         "count": len(rows),
         "stocks": rows,
     }
+
+
+def _cumulative_slot_sp(candles: list, bias: str, directional_sp) -> list:
+    """SP from 09:15 up to each 5M close, placed by the candle's slot.
+
+    A missing 5M bucket (no ticks) leaves None in its slot instead of shifting
+    later values left; the running 09:15 candle simply carries on.
+    """
+    open_minute = 9 * 60 + 15
+    out: list = [None] * len(SP_STRUCTURE_SLOTS)
+    last = -1
+    running = None
+    for c in candles:
+        t = c.start.astimezone(_IST)
+        idx = (t.hour * 60 + t.minute - open_minute) // 5
+        if not 0 <= idx < len(out):
+            continue
+        running = c if running is None else running.merge(c)
+        out[idx] = directional_sp(running.high, running.low, running.close, bias)
+        last = max(last, idx)
+    return out[: last + 1]
