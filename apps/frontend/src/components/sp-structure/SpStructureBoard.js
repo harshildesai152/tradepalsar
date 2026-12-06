@@ -369,128 +369,11 @@ const Distribution = memo(function Distribution({ stocks, k }) {
   );
 });
 
-/* ---------- stock detail panel ---------- */
-function CandleChart({ cs }) {
-  const C = useT();
-  const [ref, w] = useWidth(400);
-  const [hi, setHi] = useState(null);
-  const H = 200, pl = 48, pr = 6, pt = 10, pb = 22, iw = Math.max(10, w - pl - pr), ih = H - pt - pb;
-  if (!cs.length) return <div ref={ref}><Empty h={H}>No finished candle yet</Empty></div>;
-  const lo = Math.min(...cs.map((c) => c.l)), hiP = Math.max(...cs.map((c) => c.h)), pad = (hiP - lo) * 0.08 || 1;
-  const a = lo - pad, b = hiP + pad, y = (v) => pt + ih - ((v - a) / (b - a)) * ih, bw = iw / SLOTS.length;
-  const d = hi != null ? cs[hi] : null;
-  return (
-    <div ref={ref} style={{ position: "relative" }} onMouseLeave={() => setHi(null)}>
-      <svg width={w} height={H} style={{ display: "block", overflow: "visible" }}>
-        {[0, 0.5, 1].map((f) => { const v = a + (b - a) * f; return <g key={f}><line x1={pl} x2={w - pr} y1={y(v)} y2={y(v)} stroke={C.line} strokeDasharray="3 4" /><text x={pl - 6} y={y(v) + 3} fontSize="10" fill={C.mute} textAnchor="end">{v.toFixed(1)}</text></g>; })}
-        {SLOTS.map((sl, i) => {
-          const c = cs[i], cx = pl + (i + 0.5) * bw, bwi = Math.max(4, bw * 0.55);
-          return (
-            <g key={sl} opacity={hi == null || hi === i ? 1 : 0.5}>
-              {c ? (() => {
-                const up = c.c >= c.o, col = up ? C.g : C.r, top = y(Math.max(c.o, c.c)), bot = y(Math.min(c.o, c.c));
-                return <><line x1={cx} x2={cx} y1={y(c.h)} y2={y(c.l)} stroke={col} strokeWidth={1.5} /><rect x={cx - bwi / 2} y={top} width={bwi} height={Math.max(1.5, bot - top)} rx={2} fill={col} /></>;
-              })() : <rect x={cx - bwi / 2} y={pt + ih / 2 - 8} width={bwi} height={16} rx={3} fill="none" stroke={C.line2} strokeDasharray="2 3" />}
-              {i % 3 === 0 && <text x={cx} y={H - 6} fontSize="10" fill={C.mute} textAnchor="middle">{sl}</text>}
-              {c && <rect x={pl + i * bw} y={pt} width={bw} height={ih} fill="transparent" onMouseEnter={() => setHi(i)} />}
-            </g>
-          );
-        })}
-      </svg>
-      {d && (
-        <Tip x={pl + (hi + 0.5) * bw}>
-          <div style={{ opacity: 0.7 }}>Candle ending {SLOTS[hi]}</div>
-          <div>O {d.o.toFixed(2)} · H {d.h.toFixed(2)}</div>
-          <div>L {d.l.toFixed(2)} · C {d.c.toFixed(2)}</div>
-        </Tip>
-      )}
-    </div>
-  );
-}
-
-const Drawer = memo(function Drawer({ stock, onClose }) {
-  const C = useT();
-  useEffect(() => {
-    const f = (e) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", f);
-    return () => window.removeEventListener("keydown", f);
-  }, [onClose]);
-  if (!stock) return null;
-  const s = stock;
-  const known = TFS.find((tf) => s.sp[tf].sp != null); // first timeframe with an SP decides the side
-  const L = known ? s.sp[known].side === "L" : false;
-  const last = s.ltp > 0 ? s.ltp : s.cs.length ? s.cs[s.cs.length - 1].c : null; // live price from the engine, else last candle close
-  const lo = s.cs.length ? Math.min(...s.cs.map((c) => c.l)) : null, hiP = s.cs.length ? Math.max(...s.cs.map((c) => c.h)) : null;
-  const stat = (label, val, color) => (
-    <div style={{ background: C.soft2, border: `1px solid ${C.line}`, borderRadius: 14, padding: "10px 12px" }}>
-      <div style={flab(C)}>{label}</div>
-      <div style={{ fontSize: 17, fontWeight: 800, marginTop: 4, color: color || C.ink, fontVariantNumeric: "tabular-nums" }}>{val}</div>
-    </div>
-  );
-  return (
-    <div style={{ position: "fixed", inset: 0, zIndex: 50, display: "flex", justifyContent: "flex-end" }}>
-      <div onClick={onClose} style={{ position: "absolute", inset: 0, background: C.backdrop, animation: "spFade .2s ease" }} />
-      <aside role="dialog" aria-label={`${s.sym} details`} style={{ position: "relative", width: "min(480px,100vw)", height: "100%", overflowY: "auto", background: C.card, color: C.ink, padding: 22, boxSizing: "border-box", boxShadow: "-12px 0 40px #0003", animation: "spSlide .25s ease" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 18 }}>
-          <Logo sym={s.sym} size={44} />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 20, fontWeight: 800 }}>{s.sym}</div>
-            <div style={{ display: "flex", gap: 6, marginTop: 4, flexWrap: "wrap" }}>
-              <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: 0.6, padding: "3px 10px", borderRadius: 999, background: C.soft, color: C.mute }}>{s.sector}</span>
-              {s.nifty && <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: 0.6, padding: "3px 10px", borderRadius: 999, background: C.accSoft, color: C.acc }}>NIFTY 50</span>}
-              {!s.nifty && s.liquid && <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: 0.6, padding: "3px 10px", borderRadius: 999, background: C.soft, color: C.mute }}>LIQUID</span>}
-            </div>
-          </div>
-          <button onClick={onClose} aria-label="Close" style={{ border: 0, width: 36, height: 36, borderRadius: 12, cursor: "pointer", background: C.soft, color: C.ink, fontSize: 16 }}>✕</button>
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 18 }}>
-          {stat("Side", known ? (L ? "▲ LONG" : "▼ SHORT") : "–", known ? (L ? C.g : C.r) : C.mute)}
-          {stat("Change", pct(s.chg), s.chg >= 0 ? C.g : C.r)}
-          {stat("Last price", last != null ? last.toFixed(2) : "–")}
-          {stat("First-hour range", lo != null ? `${lo.toFixed(1)} – ${hiP.toFixed(1)}` : "–")}
-        </div>
-
-        <h3 style={{ fontSize: 13, fontWeight: 800, margin: "0 0 10px" }}>5-minute candles</h3>
-        <div style={{ marginBottom: 20 }}><CandleChart cs={s.cs} /></div>
-
-        <h3 style={{ fontSize: 13, fontWeight: 800, margin: "0 0 10px" }}>SP by timeframe</h3>
-        <div style={{ display: "grid", gap: 8, marginBottom: 20 }}>
-          {TFS.map((tf) => {
-            const v = s.sp[tf], x = v.sp != null ? extreme(v.side, v.sp) : null, isL = v.side === "L";
-            return (
-              <div key={tf} style={{ display: "grid", gridTemplateColumns: "40px 1fr 54px", alignItems: "center", gap: 10 }}>
-                <span style={{ fontSize: 12, fontWeight: 800, color: C.mute }}>{tf}</span>
-                <div style={{ height: 12, borderRadius: 6, background: C.soft, overflow: "hidden" }}>
-                  {v.sp != null && <div style={{ width: `${Math.max(2, v.sp)}%`, height: "100%", borderRadius: 6, background: x ? (x === "bull" ? bullGrad : bearGrad) : isL ? C.g : C.r, transition: "width .4s" }} />}
-                </div>
-                <span style={{ textAlign: "right", fontSize: 12.5, fontWeight: 800, color: v.sp == null ? C.mute : isL ? C.g : C.r }}>
-                  {v.dash ? "–" : v.sp == null ? clock(AGG[tf] * TPC).slice(0, 5) : v.sp}
-                </span>
-              </div>
-            );
-          })}
-          <div style={{ fontSize: 11.5, color: C.mute }}>Grey times show when a timeframe will finish.</div>
-        </div>
-
-        <h3 style={{ fontSize: 13, fontWeight: 800, margin: "0 0 10px" }}>SP of each 5-minute candle</h3>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(64px,1fr))", gap: 8 }}>
-          {SLOTS.map((sl) => (
-            <div key={sl} style={{ background: C.soft2, border: `1px solid ${C.line}`, borderRadius: 12, padding: "8px 4px", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
-              <span style={{ fontSize: 10.5, fontWeight: 700, color: C.mute }}>{sl}</span>
-              <Pill v={s.sp[sl]} small />
-            </div>
-          ))}
-        </div>
-      </aside>
-    </div>
-  );
-});
-
 /* ---------- tables ---------- */
 // One table row. memo: a row only re-draws when its own stock, rank or the ranked column changes.
 // Hover highlight is done in CSS (.sp-row:hover), so moving the mouse never re-renders React.
 const MEDALS = [["#fff1cf", "#a8710a"], ["#eceef5", "#555b73"], ["#fde3d0", "#a4501c"]];
-const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector, onOpen }) {
+const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector }) {
   const C = useT();
   const v = s.sp[tf];
   const stripe = v.sp == null ? "transparent" : v.side === "L" ? C.g : C.r; // side of the stock at a glance
@@ -499,8 +382,8 @@ const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector, onOp
   const stick = (left) => (regular ? { position: "sticky", left, zIndex: 2, alignSelf: "stretch", margin: "-7px 0", padding: "7px 0", boxSizing: "content-box" } : {});
   const sc = regular ? "sp-stick" : undefined;
   return (
-    <div className="sp-row" role="button" tabIndex={0} title="Open details" onClick={() => onOpen(s.sym)} onKeyDown={(e) => { if (e.key === "Enter") onOpen(s.sym); }}
-      style={{ display: "grid", gridTemplateColumns: cols, alignItems: "center", padding: "7px 12px", borderBottom: `1px solid ${C.line}`, fontSize: 13, boxShadow: `inset 3px 0 0 ${stripe}`, cursor: "pointer" }}>
+    <div className="sp-row"
+      style={{ display: "grid", gridTemplateColumns: cols, alignItems: "center", padding: "7px 12px", borderBottom: `1px solid ${C.line}`, fontSize: 13, boxShadow: `inset 3px 0 0 ${stripe}` }}>
       <span className={sc} style={{ display: "flex", alignItems: "center", ...stick(0), ...(regular ? { marginLeft: -12, paddingLeft: 12, boxShadow: `inset 3px 0 0 ${stripe}` } : {}) }}>
         <span style={{ width: 26, height: 26, borderRadius: "50%", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 12, fontWeight: 800, fontVariantNumeric: "tabular-nums", background: medal ? medal[0] : "transparent", color: medal ? medal[1] : C.mute }}>{i + 1}</span>
       </span>
@@ -519,7 +402,7 @@ const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector, onOp
   );
 });
 
-const Table = memo(function Table({ rows, tf, setTf, tcols, regular, follow, liveSlot, showSector, onOpen }) {
+const Table = memo(function Table({ rows, tf, setTf, tcols, regular, follow, liveSlot, showSector }) {
   const C = useT();
   const box = useRef(null);
   const CW = 74;
@@ -540,7 +423,7 @@ const Table = memo(function Table({ rows, tf, setTf, tcols, regular, follow, liv
           <span style={{ textAlign: "right" }}>CHG</span><span style={{ textAlign: "center" }}>BIAS</span>
         </div>
         {rows.length === 0 && <div style={{ padding: 36, textAlign: "center", color: C.mute, fontSize: 13 }}>No stocks match these filters.</div>}
-        {rows.map((s, i) => <Row key={s.sym} s={s} i={i} tf={tf} tcols={tcols} cols={cols} regular={regular} showSector={showSector} onOpen={onOpen} />)}
+        {rows.map((s, i) => <Row key={s.sym} s={s} i={i} tf={tf} tcols={tcols} cols={cols} regular={regular} showSector={showSector} />)}
       </div>
     </div>
   );
@@ -589,7 +472,7 @@ function LevelCards({ list, tcols, pick, setPick }) {
 }
 
 /* ---------- views ---------- */
-const Master = memo(function Master({ mode, stocks, liveSlot, latestTf, exclude, onOpen }) {
+const Master = memo(function Master({ mode, stocks, liveSlot, latestTf, exclude }) {
   const C = useT();
   const regular = mode === "regular", tcols = regular ? SLOTS : TFS;
   const [tf0, setTf] = useState("LIVE");
@@ -631,12 +514,12 @@ const Master = memo(function Master({ mode, stocks, liveSlot, latestTf, exclude,
         <span style={{ ...fld(C), gap: 16, background: C.card, fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap" }}><span style={{ color: C.g }}>▲ {L} long</span><span style={{ color: C.r }}>▼ {S} short</span></span>
       </div>
       <LevelCards list={pool} tcols={tcols} pick={pick} setPick={setPick} />
-      <Table rows={rows} tf={tf} setTf={setTf} tcols={tcols} regular={regular} follow={tf0 === "LIVE"} liveSlot={regular ? liveSlot : latestTf} showSector onOpen={onOpen} />
+      <Table rows={rows} tf={tf} setTf={setTf} tcols={tcols} regular={regular} follow={tf0 === "LIVE"} liveSlot={regular ? liveSlot : latestTf} showSector />
     </Card>
   );
 });
 
-const SectorView = memo(function SectorView({ mode, stocks, sectorChg, sectors, liveSlot, latestTf, sel, toggleSector, onOpen }) {
+const SectorView = memo(function SectorView({ mode, stocks, sectorChg, sectors, liveSlot, latestTf, sel, toggleSector }) {
   const C = useT();
   const regular = mode === "regular", tcols = regular ? SLOTS : TFS;
   const [tf0, setTf] = useState("LIVE");
@@ -664,7 +547,7 @@ const SectorView = memo(function SectorView({ mode, stocks, sectorChg, sectors, 
         })}
       </div>
       <LevelCards list={list} tcols={tcols} pick={pick} setPick={setPick} />
-      <Table rows={rows} tf={tf} setTf={setTf} tcols={tcols} regular={regular} follow={tf0 === "LIVE"} liveSlot={regular ? liveSlot : latestTf} showSector={sel.length > 1} onOpen={onOpen} />
+      <Table rows={rows} tf={tf} setTf={setTf} tcols={tcols} regular={regular} follow={tf0 === "LIVE"} liveSlot={regular ? liveSlot : latestTf} showSector={sel.length > 1} />
     </Card>
   );
 });
@@ -695,7 +578,6 @@ function HowTo({ onClose }) {
         {item(tag("SP", C.acc, C.accSoft), "Engine values", "Bias is fixed by the stock's own 1st 5M candle.")}
         {item(<Pill v={{ side: "L", sp: null }} />, "Not finished yet", "A dot means that candle has not closed.")}
         {item(tag(<>10:05 <span style={{ color: C.g }}>●</span></>, C.acc, C.card), "Live column", "Ranking follows the latest finished candle.")}
-        {item(tag(<><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 3l14 8-6 2-2 6z" /></svg>Row</>, C.acc, C.accSoft), "Stock details", "Click any row to see its candles and SP.")}
       </div>
     </Card>
   );
@@ -715,7 +597,6 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
   const [mode, setMode] = useState("standard");
   const [sel, setSel] = useState(["PHARMA"]); // sectors picked at the top; the All stocks table shows the others, so no stock appears twice
   const toggleSector = useCallback((x) => setSel((p) => (p.includes(x) ? (p.length > 1 ? p.filter((y) => y !== x) : p) : [...p, x])), []);
-  const [openSym, setOpenSym] = useState(null);
 
   // the clock runs in India time whatever the viewer's time zone is
   const [sec, setSec] = useState(istSeconds);
@@ -756,15 +637,11 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
     ro.observe(el); setTrackW(el.clientWidth);
     return () => ro.disconnect();
   }, []);
-  const openStock = useMemo(() => stocks.find((s) => s.sym === openSym), [stocks, openSym]);
-  const closeDrawer = useCallback(() => setOpenSym(null), []);
   const hasData = stocks.length > 0;
 
   return (
     <T.Provider value={C}>
       <style>{`
-        @keyframes spSlide { from { transform: translateX(40px); opacity: 0 } to { transform: none; opacity: 1 } }
-        @keyframes spFade { from { opacity: 0 } to { opacity: 1 } }
         @keyframes spPulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
         .sp-root button:focus-visible, .sp-root [role=button]:focus-visible { outline: 2px solid ${C.acc}; outline-offset: 2px; }
         .sp-root ::-webkit-scrollbar { height: 8px; width: 8px }
@@ -840,12 +717,11 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
               <Distribution stocks={stocks} k={k} />
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <SectorView key={"sector-" + mode} mode={mode} stocks={stocks} sectorChg={sectorChg} sectors={sectors} liveSlot={liveSlot} latestTf={latestTf} sel={selOk} toggleSector={toggleSector} onOpen={setOpenSym} />
-              <Master key={"all-" + mode} mode={mode} stocks={stocks} liveSlot={liveSlot} latestTf={latestTf} exclude={selOk} onOpen={setOpenSym} />
+              <SectorView key={"sector-" + mode} mode={mode} stocks={stocks} sectorChg={sectorChg} sectors={sectors} liveSlot={liveSlot} latestTf={latestTf} sel={selOk} toggleSector={toggleSector} />
+              <Master key={"all-" + mode} mode={mode} stocks={stocks} liveSlot={liveSlot} latestTf={latestTf} exclude={selOk} />
             </div>
           </>
         )}
-        {openStock && <Drawer stock={openStock} onClose={closeDrawer} />}
       </div>
     </T.Provider>
   );
