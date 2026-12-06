@@ -2,6 +2,10 @@
 # Angel One live mode additionally needs: smartapi-python, pyotp
 # (install those only when REPLAY_MODE=false).
 fastapi>=0.110
+# opentelemetry-api 1.46.0 breaks FastAPI 0.165's built-in telemetry
+# (get_logger() TypeError -> every request 500s, /api/health fails, deploy never goes live).
+# Pinned to the last version seen working on Render (2026-12-04). Unpin once FastAPI supports 1.46.
+opentelemetry-api==1.45.3
 uvicorn[standard]>=0.29
 pydantic>=2.6
 pydantic-settings>=2.2
