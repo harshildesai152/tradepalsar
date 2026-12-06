@@ -651,6 +651,125 @@ async def sector_performance(
     }
 
 
+@router.get("/sector-flux", tags=["Market"])
+async def sector_flux(request: Request, date: str | None = None):
+    """The whole session on a 5-minute grid, per sector and per stock (Sector Flux page).
+
+    Query: ``date`` YYYY-MM-DD. Without it: today, or the most recent session that
+    has candles (e.g. Friday's on a weekend), so the page is never blank off-hours.
+
+    Response::
+
+        { trade_date, times: ["09:15", ... "15:30"], latest_slot, market_closed,
+          updated_at, benchmark: {name, d1} | null,
+          sectors: [{name, series, advancing, declining}],          # % vs previous close
+          stocks:  {sector: [{symbol, name, prev_close, ltp[], change[], volume[], avg_volume?}]} }
+
+    Every array runs from 09:15 to ``latest_slot``. See ``app/engine/sector_flux.py``.
+    """
+    from datetime import date as _date_t
+    from datetime import datetime as _dt
+    from datetime import time as _time
+
+    from sqlalchemy import func
+
+    from app.db.models import Candle1m
+    from app.engine.sector_flux import build_sector_flux
+
+    now = _dt.now(_IST)
+    explicit = date is not None
+    if explicit:
+        try:
+            trade_date = _date_t.fromisoformat(date)
+        except ValueError:
+            raise HTTPException(400, f"Invalid date '{date}', expected YYYY-MM-DD")
+    else:
+        trade_date = now.date()
+
+    orch = _orch(request)
+    sector_of = {inst.symbol: inst.sector for inst in orch.instruments}
+    names = {inst.symbol: inst.name for inst in orch.instruments}
+
+    sm = get_sessionmaker()
+    async with sm() as db:
+        if not explicit:
+            # today, else the latest session on file (weekend / before the open)
+            latest = (
+                await db.execute(
+                    select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date <= trade_date)
+                )
+            ).scalar_one_or_none()
+            if latest is not None:
+                trade_date = latest
+
+        rows = (
+            await db.execute(
+                select(Candle1m.symbol, Candle1m.start, Candle1m.open, Candle1m.close, Candle1m.volume)
+                .where(Candle1m.trade_date == trade_date)
+            )
+        ).all()
+
+        prev_date = (
+            await db.execute(select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date < trade_date))
+        ).scalar_one_or_none()
+
+        prev_close: dict[str, float] = {}
+        avg_volume: dict[str, float] = {}
+        if prev_date is not None:
+            # previous session's last close per symbol (the afternoon is enough to find it)
+            late = to_ist(_dt.combine(prev_date, _time(14, 0)))
+            last_rows = (
+                await db.execute(
+                    select(Candle1m.symbol, Candle1m.start, Candle1m.close)
+                    .where(Candle1m.trade_date == prev_date, Candle1m.start >= late)
+                    .order_by(Candle1m.start)
+                )
+            ).all()
+            for sym, _start, close in last_rows:
+                prev_close[sym] = float(close)
+
+            # average full-day volume of the sessions on file before this one
+            day_rows = (
+                await db.execute(
+                    select(Candle1m.symbol, Candle1m.trade_date, func.sum(Candle1m.volume))
+                    .where(Candle1m.trade_date < trade_date)
+                    .group_by(Candle1m.symbol, Candle1m.trade_date)
+                )
+            ).all()
+            per_sym: dict[str, list[float]] = {}
+            for sym, _d, vol in day_rows:
+                if vol:
+                    per_sym.setdefault(sym, []).append(float(vol))
+            avg_volume = {s: sum(v) / len(v) for s, v in per_sym.items() if v}
+
+    # For the live session, the official previous close is what the rest of the app
+    # uses (Angel's day change): ltp / (1 + change%). The DB close is the fallback.
+    if trade_date == now.date():
+        for sym, pct in orch.pct_changes.items():
+            ltp = orch.last_prices.get(sym, 0.0)
+            if ltp and pct is not None and pct > -100:
+                prev_close[sym] = ltp / (1 + pct / 100)
+
+    out = build_sector_flux(rows, prev_close, sector_of, names, avg_volume)
+
+    session_end = to_ist(_dt.combine(trade_date, _time(15, 30)))
+    market_closed = trade_date < now.date() or now >= session_end or out["latest_slot"] >= 75
+
+    benchmark = None
+    if trade_date == now.date():
+        d1 = orch.index_pct.get("NIFTY 50")
+        if d1 is not None:
+            benchmark = {"name": "NIFTY 50", "d1": round(float(d1), 2)}
+
+    return {
+        "trade_date": trade_date.isoformat(),
+        "market_closed": market_closed,
+        "updated_at": orch.state.updated_at,
+        "benchmark": benchmark,
+        **out,
+    }
+
+
 @router.get("/feed-status", tags=["Market"])
 async def feed_status(request: Request):
     """Live data-feed health: which source is active, when the last candle
