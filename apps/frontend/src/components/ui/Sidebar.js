@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 
 export function Sidebar({
-  currentPage, // "oianalytics" | "signals" | "sectorscope" | "journal"
+  currentPage, // "oianalytics" | "signals" | "sectorscope" | "sectorscopestructure" | "journal"
   activeSidebarTab,
   setActiveSidebarTab,
   isCollapsed,
@@ -18,7 +18,7 @@ export function Sidebar({
     currentPage === "oianalytics" || currentPage === "buildup"
   );
   const [isSpDropdownOpen, setIsSpDropdownOpen] = useState(
-    currentPage === "sectorscope" || currentPage === "spstructure"
+    currentPage === "sectorscope" || currentPage === "spstructure" || currentPage === "sectorscopestructure"
   );
 
   // Load/restore persisted dropdown states from localStorage on client-side mount and routing changes
@@ -32,7 +32,7 @@ export function Sidebar({
         setIsOiDropdownOpen(savedOi === "true");
       }
 
-      if (currentPage === "sectorscope" || currentPage === "spstructure") {
+      if (currentPage === "sectorscope" || currentPage === "spstructure" || currentPage === "sectorscopestructure") {
         setIsSpDropdownOpen(true);
       } else if (savedSp !== null) {
         setIsSpDropdownOpen(savedSp === "true");
@@ -51,7 +51,7 @@ export function Sidebar({
         localStorage.setItem("sidebar_oi_open", "true");
       }
     }
-    if (currentPage === "sectorscope" || currentPage === "spstructure") {
+    if (currentPage === "sectorscope" || currentPage === "spstructure" || currentPage === "sectorscopestructure") {
       setIsSpDropdownOpen(true);
       if (typeof window !== "undefined") {
         localStorage.setItem("sidebar_sp_open", "true");
@@ -144,7 +144,7 @@ export function Sidebar({
       label: "Sector Overview",
       number: "02",
       onClick: () => {
-        if (currentPage === "sectorscope" || currentPage === "spstructure") {
+        if (currentPage === "sectorscope" || currentPage === "spstructure" || currentPage === "sectorscopestructure") {
           const nextState = !isSpDropdownOpen;
           setIsSpDropdownOpen(nextState);
           localStorage.setItem("sidebar_sp_open", String(nextState));
@@ -579,6 +579,22 @@ export function Sidebar({
                     )}
                   >
                     SP Structure
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentPage !== "sectorscopestructure") {
+                        router.push("/sectorscopestructure");
+                      }
+                    }}
+                    className={cn(
+                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
+                      currentPage === "sectorscopestructure"
+                        ? "text-blue-600 dark:text-blue-400 font-extrabold"
+                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                    )}
+                  >
+                    Sector Scope &amp; Stocks
                   </button>
                 </div>
               )}

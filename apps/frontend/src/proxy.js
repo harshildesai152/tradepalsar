@@ -57,6 +57,7 @@ export const config = {
     "/buildup/:path*",
     "/stock-oi/:path*",
     "/sectorscope/:path*",
+    "/sectorscopestructure/:path*",
     "/signals/:path*",
     "/cz/:path*",
     "/journal/:path*",
