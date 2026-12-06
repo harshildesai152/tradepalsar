@@ -57,6 +57,24 @@ class Settings(BaseSettings):
     # conservative so we don't flap back onto a still-limited account.
     angel_account_cooldown_seconds: int = 60
 
+    # --- Live WebSocket feed (SmartWebSocketV2) -------------------------------
+    # Angel allows 3 WS connections per client code, 1000 (token, mode) pairs
+    # each. The feed spreads its subscriptions over every configured account
+    # (primary + secondary) x `angel_ws_connections_per_account`, so 2 accounts
+    # give up to 6 x 1000 live tokens with NO per-request rate limit. Lower the
+    # per-account count if the same Angel account also streams from somewhere
+    # else (e.g. a local dev machine) -- Angel rejects a 4th connection.
+    angel_ws_multi_account: bool = True
+    angel_ws_connections_per_account: int = 3
+    # Headroom under Angel's 1000 so a resubscribe never trips the cap.
+    angel_ws_tokens_per_connection: int = 950
+    # Tokens per subscribe frame (Angel closes the socket on frames > 64 KB).
+    angel_ws_subscribe_chunk: int = 250
+    # Stream index spot quotes and (in cash mode) stock-futures OI over the WS,
+    # so the index board / futures-OI loops read RAM instead of REST.
+    angel_ws_indices: bool = True
+    angel_ws_futures_oi: bool = True
+
     @property
     def angel_accounts(self) -> list[dict[str, str]]:
         """Configured Angel accounts, in failover priority order.

@@ -1,0 +1,206 @@
+"""Multi-account, multi-connection planning for Angel's SmartWebSocketV2 feed.
+
+WHY THIS EXISTS
+---------------
+REST (getMarketData / getCandleData) is throttled per account; the WebSocket is
+not -- ticks are pushed, so there is no per-second / per-minute / per-hour cap.
+Its only limits are structural:
+
+  * 3 concurrent connections per client code,
+  * 1000 subscribed (token, mode) pairs per connection,
+  * a subscribe frame must stay under 64 KB (Angel closes with code 1009).
+
+The feed used to open ONE connection on the primary account, so everything past
+1000 tokens (most index option chains, index spots, futures OI) was polled over
+REST and that polling is what kept hitting AB1021. This module turns the
+configured accounts into `accounts x connections_per_account` slots of
+`tokens_per_connection` each and packs the subscriptions into them.
+
+Everything here is pure / thread-safe and has no SDK import, so it is unit
+testable without smartapi-python installed.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass, field
+
+logger = logging.getLogger(__name__)
+
+# SmartWebSocketV2 subscription modes.
+MODE_LTP = 1
+MODE_QUOTE = 2
+MODE_SNAP = 3
+
+# SmartWebSocketV2 exchange types.
+EXCH_NSE_CM = 1
+EXCH_NSE_FO = 2
+EXCH_BSE_CM = 3
+EXCH_BSE_FO = 4
+
+EXCHANGE_TYPE = {"NSE": EXCH_NSE_CM, "NFO": EXCH_NSE_FO, "BSE": EXCH_BSE_CM, "BFO": EXCH_BSE_FO}
+
+
+@dataclass
+class SubGroup:
+    """One logical block of subscriptions, in priority order.
+
+    `whole=True` means the group is only worth subscribing complete (an option
+    chain stored partially would look like a real chain with missing strikes),
+    so it is skipped entirely when the remaining capacity cannot hold it.
+    """
+    name: str
+    mode: int
+    exchange_type: int
+    tokens: list[str]
+    whole: bool = False
+
+
+@dataclass
+class WsPlan:
+    # shards[i] = list of (mode, exchange_type, tokens) for connection slot i.
+    shards: list[list[tuple[int, int, list[str]]]] = field(default_factory=list)
+    included: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return sum(len(t) for shard in self.shards for _m, _e, t in shard)
+
+
+def plan_ws_shards(groups: list[SubGroup], slots: int, per_conn: int) -> WsPlan:
+    """Pack `groups` (priority order) into at most `slots` connections.
+
+    Deterministic for the same input, so every connection thread can recompute
+    the plan on (re)connect and take its own shard without coordination.
+    A (token, mode, exchange) pair is never subscribed twice.
+    """
+    plan = WsPlan()
+    if slots <= 0 or per_conn <= 0:
+        plan.skipped = [g.name for g in groups if g.tokens]
+        return plan
+
+    capacity = slots * per_conn
+    used = 0
+    seen: set[tuple[int, int, str]] = set()
+    flat: list[tuple[int, int, str]] = []
+    for g in groups:
+        fresh = []
+        in_group: set[tuple[int, int, str]] = set()
+        for t in g.tokens:
+            key = (g.mode, g.exchange_type, str(t))
+            if key not in seen and key not in in_group:
+                in_group.add(key)
+                fresh.append(key)
+        if not fresh:
+            continue
+        room = capacity - used
+        if g.whole and len(fresh) > room:
+            plan.skipped.append(g.name)
+            continue
+        take = fresh[:room]
+        if len(take) < len(fresh):
+            plan.skipped.append(f"{g.name} (partial: {len(take)}/{len(fresh)})")
+        if not take:
+            continue
+        seen.update(take)
+        flat.extend(take)
+        used += len(take)
+        if len(take) == len(fresh):
+            plan.included.append(g.name)
+
+    # Slice the flat list into connections, then regroup each connection's
+    # slice by (mode, exchange) for the subscribe payload.
+    for start in range(0, len(flat), per_conn):
+        part = flat[start:start + per_conn]
+        grouped: dict[tuple[int, int], list[str]] = {}
+        for mode, exch, tok in part:
+            grouped.setdefault((mode, exch), []).append(tok)
+        plan.shards.append([(m, e, toks) for (m, e), toks in grouped.items()])
+    return plan
+
+
+def subscribe_frames(
+    shard: list[tuple[int, int, list[str]]], chunk: int
+) -> list[tuple[int, list[dict]]]:
+    """Split one connection's shard into subscribe calls: [(mode, token_list)].
+
+    Each call carries at most `chunk` tokens so no frame nears Angel's 64 KB cap.
+    """
+    chunk = max(1, chunk)
+    frames: list[tuple[int, list[dict]]] = []
+    by_mode: dict[int, list[tuple[int, str]]] = {}
+    for mode, exch, toks in shard:
+        by_mode.setdefault(mode, []).extend((exch, t) for t in toks)
+    for mode, pairs in by_mode.items():
+        for i in range(0, len(pairs), chunk):
+            payload: dict[int, list[str]] = {}
+            for exch, t in pairs[i:i + chunk]:
+                payload.setdefault(exch, []).append(t)
+            frames.append((mode, [{"exchangeType": e, "tokens": ts} for e, ts in payload.items()]))
+    return frames
+
+
+class WsAccountSession:
+    """One Angel login shared by every WS connection of that account.
+
+    Three sockets dropping together (network blip, midnight logout) must not
+    trigger three logins: a re-login within `reuse_seconds` of the previous one
+    returns the same tokens. Logins across ALL accounts are spaced by
+    `_LOGIN_SPACING` because loginByPassword is capped at 1/s.
+    """
+
+    _LOGIN_SPACING = 1.5
+    _login_gate = threading.Lock()
+    _last_login_at = 0.0
+
+    def __init__(self, account: dict[str, str], reuse_seconds: float = 60.0) -> None:
+        self.account = account
+        self.name = account.get("name", "account")
+        self.reuse_seconds = reuse_seconds
+        self._lock = threading.Lock()
+        self.auth_token: str | None = None
+        self.feed_token: str | None = None
+        self.smart = None
+        self.logged_in_at = 0.0
+
+    @property
+    def api_key(self) -> str:
+        return self.account["api_key"]
+
+    @property
+    def client_id(self) -> str:
+        return self.account["client_id"]
+
+    def tokens(self, force: bool = False) -> tuple[str, str]:
+        """(auth_token, feed_token), logging in if needed."""
+        with self._lock:
+            fresh = self.auth_token and (time.monotonic() - self.logged_in_at) < self.reuse_seconds
+            if self.auth_token and (fresh or not force):
+                return self.auth_token, self.feed_token  # type: ignore[return-value]
+            self._login()
+            return self.auth_token, self.feed_token  # type: ignore[return-value]
+
+    def _login(self) -> None:
+        import pyotp
+        from SmartApi import SmartConnect  # type: ignore
+
+        cls = WsAccountSession
+        with cls._login_gate:
+            wait = cls._LOGIN_SPACING - (time.monotonic() - cls._last_login_at)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                smart = SmartConnect(api_key=self.account["api_key"])
+                totp = pyotp.TOTP(self.account["totp_secret"]).now()
+                data = smart.generateSession(self.account["client_id"], self.account["password"], totp)
+            finally:
+                cls._last_login_at = time.monotonic()
+        if not data or not data.get("status"):
+            raise RuntimeError(f"Angel WS login failed ({self.name}): {(data or {}).get('message')}")
+        self.smart = smart
+        self.auth_token = data["data"]["jwtToken"]
+        self.feed_token = smart.getfeedToken()
+        self.logged_in_at = time.monotonic()
+        logger.info("Angel WS session established for %s (%s)", self.name, self.account["client_id"])
