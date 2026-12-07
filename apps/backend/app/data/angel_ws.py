@@ -121,6 +121,22 @@ def plan_ws_shards(groups: list[SubGroup], slots: int, per_conn: int) -> WsPlan:
     return plan
 
 
+def ws_shard_for_slot(slot: int, total_slots: int, refused: set[int] | frozenset[int]) -> int | None:
+    """Which shard a connection slot carries, given the slots Angel is refusing.
+
+    Shards are packed in priority order (stock prices first), so shard 0 must
+    always ride a connection that actually works. Refused slots are taken out
+    and the remaining slots, in order, carry shards 0, 1, 2 ... A refused slot
+    (or one outside the range) carries nothing.
+
+    Example: 6 slots, primary slots 0 and 2 refused -> slot 1 carries shard 0,
+    slot 3 shard 1, slot 4 shard 2, slot 5 shard 3.
+    """
+    if slot in refused or not 0 <= slot < total_slots:
+        return None
+    return sum(1 for s in range(slot) if s not in refused)
+
+
 def subscribe_frames(
     shard: list[tuple[int, int, list[str]]], chunk: int
 ) -> list[tuple[int, list[dict]]]:
