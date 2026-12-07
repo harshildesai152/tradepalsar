@@ -220,3 +220,42 @@ class WsAccountSession:
         self.feed_token = smart.getfeedToken()
         self.logged_in_at = time.monotonic()
         logger.info("Angel WS session established for %s (%s)", self.name, self.account["client_id"])
+
+
+def make_ws(ws_cls, auth_token: str, api_key: str, client_id: str, feed_token: str):
+    """Build a SmartWebSocketV2 that never reconnects on its own.
+
+    Two SDK behaviours (smartapi-python 1.4.x) were opening "ghost" sockets and
+    exhausting Angel's 3-sockets-per-account limit ("HTTP 429 Invalid Request.
+    Connection Limit Exceeded"):
+
+    1. Built-in retry: on any error `_on_error` sleeps, then calls `connect()`
+       again on the SAME object -- a second socket our supervisor doesn't know
+       about, while the supervisor also reconnects (2 sockets per slot).
+    2. `_on_close(self, wsapp)` takes one argument but websocket-client calls it
+       with (ws, status_code, msg). The TypeError is routed to `on_error`, so
+       EVERY close -- Angel's, a rebalance, a probe -- triggered (1).
+
+    Our per-slot supervisor owns all reconnects, so the SDK retry is disabled
+    and `_on_close` gets a signature that accepts the extra arguments.
+    """
+    try:
+        ws = ws_cls(auth_token, api_key, client_id, feed_token, max_retry_attempt=0)
+    except TypeError:  # older SDK without retry kwargs
+        ws = ws_cls(auth_token, api_key, client_id, feed_token)
+    for attr in ("MAX_RETRY_ATTEMPT", "max_retry_attempt"):
+        if hasattr(ws, attr):
+            setattr(ws, attr, 0)
+
+    def _on_close(wsapp, *_args):
+        cb = getattr(ws, "on_close", None)
+        if callable(cb):
+            try:
+                cb(wsapp)
+            except Exception:  # pragma: no cover - user callback
+                logger.exception("WS on_close callback failed")
+
+    # connect() reads self._on_close when it builds the WebSocketApp, so an
+    # instance attribute set here wins over the SDK's broken method.
+    ws._on_close = _on_close
+    return ws

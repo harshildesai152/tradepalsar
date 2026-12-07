@@ -40,6 +40,7 @@ from app.data.angel_ws import (
     MODE_SNAP,
     SubGroup,
     WsAccountSession,
+    make_ws,
     plan_ws_shards,
     subscribe_frames,
     ws_shard_for_slot,
@@ -1916,7 +1917,7 @@ class AngelOneDataSource:
             auth, feed = session.tokens()
         except Exception:
             return False
-        ws = SmartWebSocketV2(auth, session.api_key, session.client_id, feed)
+        ws = make_ws(SmartWebSocketV2, auth, session.api_key, session.client_id, feed)
         opened = {"ok": False}
 
         def on_open(_ws, _client=ws):
@@ -1978,8 +1979,9 @@ class AngelOneDataSource:
     def _run_ws_slot(self, slot: int, session: WsAccountSession, gen: int = 0) -> None:
         """Supervised lifecycle of ONE connection: login -> connect -> reconnect.
 
-        Angel drops sockets on network blips and session expiry, and
-        SmartWebSocketV2 has no reconnect of its own. Each (re)connect recomputes
+        Angel drops sockets on network blips and session expiry. The SDK's own
+        retry is disabled (see angel_ws.make_ws) so this loop is the ONLY thing
+        that reconnects -- one socket per slot, never a hidden second one. Each (re)connect recomputes
         the deterministic plan and subscribes this slot's shard, so a futures
         roll or option-index refresh is picked up on the next reconnect. A slot
         with nothing to carry opens no socket (it does not use up one of the
@@ -1991,6 +1993,9 @@ class AngelOneDataSource:
         backoff = 2
         force_login = False
         never_opened = 0   # consecutive connects that Angel did not accept
+        # Stagger the first connects: 6 sockets opening in the same second
+        # look like a burst to Angel's gateway.
+        _time.sleep(2.0 * slot)
         while not self._ws_stop and gen == self._ws_gen:
             if slot in self._ws_refused_now():
                 # Refused: carry nothing, probe now and then; on success rejoin
@@ -2021,7 +2026,7 @@ class AngelOneDataSource:
                 backoff = min(backoff * 2, 60)
                 continue
 
-            ws = SmartWebSocketV2(auth, session.api_key, session.client_id, feed)
+            ws = make_ws(SmartWebSocketV2, auth, session.api_key, session.client_id, feed)
             self._ws_clients[slot] = ws
             if slot == 0:
                 self._ws = ws  # legacy attribute

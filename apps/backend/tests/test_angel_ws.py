@@ -85,3 +85,46 @@ def test_subscribe_frames_chunking_and_modes():
     # Every token is subscribed exactly once.
     all_tokens = [t for _m, tl in frames for x in tl for t in x["tokens"]]
     assert len(all_tokens) == len(set(all_tokens)) == 440
+
+
+class _FakeSdkWs:
+    """Mimics smartapi-python 1.4.x SmartWebSocketV2's retry + close bugs."""
+
+    def __init__(self, auth, api_key, client, feed, max_retry_attempt=1):
+        self.MAX_RETRY_ATTEMPT = max_retry_attempt
+        self.connects = 0
+
+    def _on_close(self, wsapp):  # the SDK's one-argument signature
+        self.on_close(wsapp)
+
+    def _on_error(self, wsapp, error):
+        if self.MAX_RETRY_ATTEMPT > 0:
+            self.connect()  # hidden second socket
+
+    def connect(self):
+        self.connects += 1
+
+
+def test_make_ws_disables_sdk_retry_and_fixes_on_close():
+    from app.data.angel_ws import make_ws
+
+    ws = make_ws(_FakeSdkWs, "a", "k", "c", "f")
+    assert ws.MAX_RETRY_ATTEMPT == 0
+    closed = []
+    ws.on_close = lambda wsapp: closed.append(wsapp)
+    # websocket-client calls on_close(ws, status_code, msg): must not raise.
+    ws._on_close("app", 1000, "bye")
+    assert closed == ["app"]
+    ws._on_error("app", RuntimeError("x"))
+    assert ws.connects == 0
+
+
+def test_make_ws_old_sdk_without_retry_kwarg():
+    from app.data.angel_ws import make_ws
+
+    class Old(_FakeSdkWs):
+        def __init__(self, auth, api_key, client, feed):
+            super().__init__(auth, api_key, client, feed, max_retry_attempt=1)
+
+    ws = make_ws(Old, "a", "k", "c", "f")
+    assert ws.MAX_RETRY_ATTEMPT == 0
