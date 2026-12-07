@@ -42,6 +42,7 @@ from app.data.angel_ws import (
     WsAccountSession,
     plan_ws_shards,
     subscribe_frames,
+    ws_shard_for_slot,
 )
 from app.models.domain import Candle, Instrument
 
@@ -165,6 +166,13 @@ class AngelOneDataSource:
         self._ws_clients: dict[int, object] = {}
         self._ws_sessions: list[WsAccountSession] = []
         self._ws_threads_started = False
+        # Slots whose connect keeps being refused (Angel's per-account socket
+        # limit is already used elsewhere). Their data is re-planned onto the
+        # working slots; a refused slot only probes now and then to rejoin.
+        self._ws_refused: set[int] = set()
+        self._ws_refused_lock = threading.Lock()
+        self._ws_open_slots: set[int] = set()   # slots with an accepted, open socket
+        self._ws_last_rebalance = 0.0            # monotonic time of the last re-plan
         self._ws_gen = 0  # bumped per start; stale slot threads exit
         self._ws_last_plan_log: tuple | None = None
         # Index spot quotes from the WS: name -> {ltp, open, high, low, close, as_of}.
@@ -1847,9 +1855,91 @@ class AngelOneDataSource:
                     groups.append(SubGroup(f"options:{idx}", MODE_SNAP, EXCHANGE_TYPE[ex], part, whole=True))
         return groups
 
+    # A slot whose connect never opens this many times in a row is treated as
+    # refused (usually "Connection Limit Exceeded": the account's 3 sockets are
+    # in use elsewhere) and its data moves to the slots that work.
+    WS_REFUSE_AFTER = 2
+    # How long a refused slot waits before probing whether Angel has a free
+    # socket for it again.
+    WS_REFUSED_PROBE_SECONDS = 180
+    # Probe only after the feed has been calm this long: right after a re-plan
+    # our own sockets are reconnecting, and a probe would just grab a spot one
+    # of them is about to take back (endless swapping, no new capacity).
+    WS_SETTLE_SECONDS = 60
+
+    def _ws_total_slots(self) -> int:
+        return len(self._ws_sessions) * max(1, self.settings.angel_ws_connections_per_account)
+
+    def _ws_refused_now(self) -> frozenset[int]:
+        with self._ws_refused_lock:
+            return frozenset(self._ws_refused)
+
+    def _ws_shard_index(self, slot: int) -> int | None:
+        return ws_shard_for_slot(slot, self._ws_total_slots(), self._ws_refused_now())
+
+    def _ws_can_probe(self, slot: int) -> bool:
+        """A refused slot may test for a free socket only when it would prove
+        REAL spare capacity: the feed is settled and every data-carrying slot
+        of the same account already holds an open socket."""
+        if time.monotonic() - self._ws_last_rebalance < self.WS_SETTLE_SECONDS:
+            return False
+        per_acct = max(1, self.settings.angel_ws_connections_per_account)
+        acct = slot // per_acct
+        try:
+            shards = len(self._ws_plan().shards)
+        except Exception:
+            return False
+        for k in range(acct * per_acct, (acct + 1) * per_acct):
+            idx = self._ws_shard_index(k)
+            if idx is not None and idx < shards and k not in self._ws_open_slots:
+                return False
+        return True
+
+    def _ws_rebalance(self, reason: str, skip_slot: int | None = None) -> None:
+        """Drop the open sockets so every working slot re-plans and subscribes
+        its NEW shard (the set of working slots changed)."""
+        self._ws_last_rebalance = time.monotonic()
+        clients = [(k, ws) for k, ws in list(self._ws_clients.items()) if k != skip_slot]
+        logger.warning("WS rebalance (%s): re-planning %d connection(s); refused slots: %s",
+                       reason, len(clients), sorted(self._ws_refused_now()) or "none")
+        for _k, ws in clients:
+            try:
+                ws.close_connection()
+            except Exception:  # pragma: no cover - already closed
+                pass
+
+    def _ws_probe(self, slot: int, session: WsAccountSession) -> bool:
+        """Open and immediately close one socket: True if Angel accepted it."""
+        from SmartApi.smartWebSocketV2 import SmartWebSocketV2  # type: ignore
+
+        try:
+            auth, feed = session.tokens()
+        except Exception:
+            return False
+        ws = SmartWebSocketV2(auth, session.api_key, session.client_id, feed)
+        opened = {"ok": False}
+
+        def on_open(_ws, _client=ws):
+            opened["ok"] = True
+            try:
+                _client.close_connection()
+            except Exception:  # pragma: no cover
+                pass
+
+        ws.on_open = on_open
+        ws.on_data = lambda *_: None
+        ws.on_error = lambda *_: None
+        ws.on_close = lambda *_a: None
+        try:
+            ws.connect()   # returns once closed (by on_open) or refused
+        except Exception:
+            pass
+        return opened["ok"]
+
     def _ws_plan(self):
         s = self.settings
-        slots = len(self._ws_sessions) * max(1, s.angel_ws_connections_per_account)
+        # only the slots Angel is actually accepting carry data
+        slots = max(0, self._ws_total_slots() - len(self._ws_refused_now()))
         per_conn = max(1, min(s.angel_ws_tokens_per_connection, self.WS_TOKEN_LIMIT))
         plan = plan_ws_shards(self._ws_groups(), slots, per_conn)
         sig = (tuple(plan.included), tuple(plan.skipped), plan.total, len(plan.shards))
@@ -1900,14 +1990,27 @@ class AngelOneDataSource:
 
         backoff = 2
         force_login = False
+        never_opened = 0   # consecutive connects that Angel did not accept
         while not self._ws_stop and gen == self._ws_gen:
+            if slot in self._ws_refused_now():
+                # Refused: carry nothing, probe now and then; on success rejoin
+                # and let every slot re-plan so this one gets a shard again.
+                _time.sleep(self.WS_REFUSED_PROBE_SECONDS)
+                if self._ws_stop or gen != self._ws_gen:
+                    break
+                if self._ws_can_probe(slot) and self._ws_probe(slot, session):
+                    with self._ws_refused_lock:
+                        self._ws_refused.discard(slot)
+                    self._ws_rebalance(f"slot {slot} accepted again")
+                continue
             try:
                 plan = self._ws_plan()
+                idx = self._ws_shard_index(slot)
             except Exception:
                 logger.exception("WS slot %d: planning failed", slot)
                 _time.sleep(30)
                 continue
-            if slot >= len(plan.shards):
+            if idx is None or idx >= len(plan.shards):
                 _time.sleep(60)
                 continue
             try:
@@ -1923,19 +2026,24 @@ class AngelOneDataSource:
             if slot == 0:
                 self._ws = ws  # legacy attribute
 
+            opened = {"ok": False}
+
             def on_open(_ws, _slot=slot, _client=ws):
                 nonlocal backoff
+                opened["ok"] = True
+                self._ws_open_slots.add(_slot)
                 backoff = 2  # connected cleanly -> reset the reconnect backoff
                 shard = self._ws_plan().shards
-                if _slot >= len(shard):
+                k_idx = self._ws_shard_index(_slot)
+                if k_idx is None or k_idx >= len(shard):
                     return
-                frames = subscribe_frames(shard[_slot], self.settings.angel_ws_subscribe_chunk)
+                frames = subscribe_frames(shard[k_idx], self.settings.angel_ws_subscribe_chunk)
                 n = 0
                 for k, (mode, token_list) in enumerate(frames):
                     _client.subscribe(f"tp{_slot:02d}m{mode}{k:03d}"[:10], mode, token_list)
                     n += sum(len(x["tokens"]) for x in token_list)
-                logger.info("WS slot %d (%s): subscribed %d tokens in %d frame(s)",
-                            _slot, session.name, n, len(frames))
+                logger.info("WS slot %d (%s): subscribed %d tokens in %d frame(s) [shard %d]",
+                            _slot, session.name, n, len(frames), k_idx)
 
             ws.on_open = on_open
             ws.on_data = lambda _, msg: self._on_tick([msg])
@@ -1947,9 +2055,26 @@ class AngelOneDataSource:
                 ws.connect()   # blocks until the socket closes
             except Exception as e:
                 logger.error("WS slot %d connect crashed: %s", slot, e)
+            self._ws_open_slots.discard(slot)
 
             if self._ws_stop or gen != self._ws_gen:
                 break
+            if opened["ok"]:
+                never_opened = 0
+            else:
+                never_opened += 1
+                if never_opened >= self.WS_REFUSE_AFTER:
+                    never_opened = 0
+                    self._ws_clients.pop(slot, None)
+                    with self._ws_refused_lock:
+                        self._ws_refused.add(slot)
+                    logger.warning(
+                        "WS slot %d (%s): refused %d times in a row (account's socket limit "
+                        "likely used elsewhere); moving its data to working connections",
+                        slot, session.name, self.WS_REFUSE_AFTER,
+                    )
+                    self._ws_rebalance(f"slot {slot} refused", skip_slot=slot)
+                    continue
             # Re-login before reconnecting so an expired session (midnight
             # logout, token expiry) can't keep the socket dead. The session
             # dedupes: sibling sockets dropping together share one login.
