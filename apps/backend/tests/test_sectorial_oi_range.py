@@ -1,4 +1,4 @@
-"""Sector OI = sum of its stocks' per-strike OI change, on a common notional scale."""
+"""Sector OI = sum of its stocks' per-strike OI change, in SHARES (what the Stock OI page shows)."""
 from datetime import date, datetime, time
 
 from app.engine.sector_oi_calc import build_metrics, classify_bias, intraday_points
@@ -35,20 +35,31 @@ ROWS = [
 BASES = {"AAA": _base({"100": [1000, 500, 0, 0]}), "BBB": _base({"1000": [100, 100, 0, 0]})}
 
 
-def test_sector_pct_is_sum_of_notional_not_average_of_pcts():
+def test_sector_is_sum_of_stock_oi_in_shares_not_average_of_pcts():
     s = build_metrics(ROWS, BASES, time(9, 15), time(15, 30), MAP)["sectors"]["IT"]
-    # call: (100 x 100) / (100 x 1000 + 1000 x 100) = 10000 / 200000 = 5 %
-    assert abs(s["callPct"] - 5.0) < 1e-9
-    # put: (1000 x 50) / (100 x 500 + 1000 x 100) = 50000 / 150000 = 33.33 %
-    assert abs(s["putPct"] - 100 / 3) < 1e-9
+    # totals are the plain sum of the stocks' OI (no price multiplier)
+    assert s["callPrev"] == 1000 + 100 and s["callCur"] == 1100 + 100
+    assert s["putPrev"] == 500 + 100 and s["putCur"] == 500 + 150
+    # call: +100 / 1100 = 9.09 %   (average of stock % would be (10 + 0) / 2 = 5 %)
+    assert abs(s["callPct"] - 100 / 11) < 1e-9
+    # put: +50 / 600 = 8.33 %      (average of stock % would be (0 + 50) / 2 = 25 %)
+    assert abs(s["putPct"] - 50 / 6) < 1e-9
     assert s["stocks"] == 2 and s["baselineFallback"] == []
+
+
+def test_sector_price_change_still_uses_prices():
+    s = build_metrics(ROWS, BASES, time(9, 15), time(15, 30), MAP)["sectors"]["IT"]
+    # AAA at 100 vs prev close 101, BBB at 1000 vs 990; weights = price x prev OI shares
+    w_a, w_b = 100 * 1500, 1000 * 200
+    exp = (w_a * (100 / 101 - 1) + w_b * (1000 / 990 - 1)) * 100 / (w_a + w_b)
+    assert abs(s["priceChgPct"] - exp) < 1e-9
 
 
 def test_later_range_counts_only_change_inside_it():
     s = build_metrics(ROWS, BASES, time(12, 0), time(15, 30), MAP)["sectors"]["IT"]
-    # 09:15 -> 15:30 only: AAA call +50 shares x 100 = 5000
-    assert s["callBuildup"] == 5000 and s["callUnwinding"] == 0
-    assert s["callPrev"] == 100 * 1000 + 1000 * 100  # % base stays the previous close
+    # 09:15 -> 15:30 only: AAA call +50 shares
+    assert s["callBuildup"] == 50 and s["callUnwinding"] == 0
+    assert s["callPrev"] == 1000 + 100  # % base stays the previous close
 
 
 def test_intraday_last_point_equals_net_and_stocks_forward_fill():
@@ -71,9 +82,9 @@ def test_intraday_null_only_before_first_row_and_ends_on_newest_row():
     pts = intraday_points(m, "IT", D, time(9, 15), time(15, 30), step=5)
     by_t = {p["t"]: p for p in pts}
     assert by_t["09:30"]["call"] is None          # nobody reported yet
-    assert by_t["09:35"]["call"] == 100 * 50       # AAA from 09:31, BBB still at start
+    assert by_t["09:35"]["call"] == 50             # AAA from 09:31, BBB still at start
     assert pts[-1]["t"] == "09:44"                 # newest row, not a padded grid point
-    assert pts[-1]["put"] == 1000 * 50
+    assert pts[-1]["put"] == 50
 
 
 def test_bias_needs_price_agreement():

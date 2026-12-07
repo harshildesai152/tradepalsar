@@ -19,13 +19,15 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
    EVERY REQUEST carries   from=HH:MM  to=HH:MM  date=YYYY-MM-DD  expiries=id,id
    (the expiries the user ticked; sum the OI over exactly those expiries).
 
-   RESPONSES (all OI values in INR; no stock-level rows ever reach this component)
+   RESPONSES (all OI values in SHARES = the sum of the sector stocks' own OI, the same
+   numbers the Stock OI page shows; only the sectors in the backend's STOCK_OI_SECTORS
+   are returned; no stock-level rows ever reach this component)
      apiUrl        -> [ { sector, putPrev, putCur, callPrev, callCur }, ... ]
                       prev = previous-day total OI, cur = current total OI
      detailApiUrl  -> { sector, putPrev, putBuildup, putUnwinding,
                                  callPrev, callBuildup, callUnwinding }       (+ ?sector=IT)
      intradayApiUrl-> { sector, points: [ { t: "09:15", put, call }, ... ] }   (+ ?sector=IT)
-                      put / call = net OI change in INR since the start of the range
+                      put / call = net OI change in shares since the start of the range
 
    LAYERS, top to bottom
      1. CONFIG      sectors, expiries, market hours, chart sizes
@@ -80,7 +82,7 @@ const TICKS = [];
 for (let t = 600; t < CLOSE_MIN; t += 60) TICKS.push(t);
 
 /* ---------- 2. DATA LAYER ------------------------------------------------ */
-/* Contract (Step 1): resolve to an array of raw OI totals (INR), one per sector:
+/* Contract (Step 1): resolve to an array of raw OI totals (shares), one per sector:
    { sector, putPrev, putCur, callPrev, callCur }
    No percentages come from the source; they are calculated in section 3. */
 
@@ -174,8 +176,8 @@ const expMix = (ids) =>
 const sectorBase = (sector, ids = ALL_EXP) => {
   const i = Math.max(0, SECTORS.indexOf(sector));
   const [p, c] = DUMMY_TARGETS[sector] ?? [0, 0];
-  const putPrev = 30_000_000 + i * 6_500_000; // INR, all expiries
-  const callPrev = 50_000_000 + i * 4_800_000; // INR, all expiries
+  const putPrev = 30_000_000 + i * 6_500_000; // shares, all expiries (test data)
+  const callPrev = 50_000_000 + i * 4_800_000; // shares, all expiries (test data)
   const mix = expMix(ids);
   return {
     putPrev: Math.round(putPrev * mix.w),
@@ -211,7 +213,7 @@ async function fetchSectorOI({ from, to, date, expiries }, url = API_URL) {
    {
      sector, putPrev, putBuildup, putUnwinding,
              callPrev, callBuildup, callUnwinding
-   }   all values in INR; unwinding is sent negative (the UI enforces it anyway). */
+   }   all values in shares; unwinding is sent negative (the UI enforces it anyway). */
 async function fetchSectorDetail({ sector, from, to, date, expiries }, url = DETAIL_API_URL) {
   const targetUrl = url || DETAIL_API_URL;
   const q = `sector=${encodeURIComponent(sector)}&from=${from}&to=${to}&date=${date}&expiries=${(expiries || ALL_EXP).join(",")}`;
@@ -222,9 +224,9 @@ async function fetchSectorDetail({ sector, from, to, date, expiries }, url = DET
 /* Contract (Step 3): intraday movement for ONE sector, aggregated by the backend.
    {
      sector,
-     points: [ { t: "09:15", put: INR, call: INR }, ... ]   // time ascending
+     points: [ { t: "09:15", put: shares, call: shares }, ... ]   // time ascending
    }
-   put / call = net OI change in INR from the start of the selected range up to t,
+   put / call = net OI change in shares from the start of the selected range up to t,
    so the first point is 0 and the last point equals the Step 2 net PUT / CALL OI.
    The UI converts to % using Step 2's aggregated previous-day OI. No stock rows. */
 async function fetchSectorIntraday({ sector, from, to, date, expiries }, url = INTRADAY_API_URL) {
@@ -409,7 +411,8 @@ const fmtPct = (v) => {
 };
 const trimNum = (n, d) => String(Number(n.toFixed(d)));
 
-// INR with automatic Cr / L / K units: 1.25 Cr, 90 L, 75.5 L, 8.5 K
+// OI in SHARES with automatic Cr / L / K units: 1.25 Cr, 90 L, 75.5 L, 8.5 K (no ₹: it is not money).
+// The name fmtINR is kept so existing imports keep working.
 export function fmtINR(v, { sign = false } = {}) {
   if (v == null || Number.isNaN(v)) return "n/a";
   const a = Math.abs(v);
@@ -420,8 +423,9 @@ export function fmtINR(v, { sign = false } = {}) {
   else if (a >= 1e3 || Math.round(a) >= 1000) body = `${trimNum(a / 1e3, 1)} K`;
   else body = trimNum(a, 0);
   const sg = body === "0" ? "" : v < 0 ? "-" : sign && v > 0 ? "+" : "";
-  return `${sg}\u20B9${body}`;
+  return `${sg}${body}`;
 }
+export const fmtOI = fmtINR;
 
 const toISO = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -844,7 +848,7 @@ function MirrorChart({ columns, view, onSelect, selected }) {
             <div className="num">Net change <b style={{ display: "inline" }}>{fmtINR(cur - prev, { sign: true })}</b></div>
             {tr.priceChgPct != null && <div className="num">Sector price <b style={{ display: "inline" }}>{fmtPct(tr.priceChgPct)}</b></div>}
             {tr.bias && <div>Bias <b style={{ display: "inline" }}>{tr.bias}</b></div>}
-            <div style={{ fontSize: 11, opacity: 0.8 }}>Values: OI (shares) x spot, summed over the sector&apos;s stocks</div>
+            <div style={{ fontSize: 11, opacity: 0.8 }}>Values: OI in shares, summed over the sector&apos;s stocks</div>
             <hr />
             <div>Click to open sector analytics</div>
           </div>
@@ -1457,7 +1461,7 @@ function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
         </div>
         <div className="tp-seg" role="group" aria-label="Chart unit">
           <button aria-pressed={mode === "pct"} onClick={() => setMode("pct")}>Change %</button>
-          <button aria-pressed={mode === "val"} onClick={() => setMode("val")} title="OI change x spot, in ₹">OI value ₹</button>
+          <button aria-pressed={mode === "val"} onClick={() => setMode("val")} title="Net OI change, in shares">OI (shares)</button>
         </div>
       </div>
       <div className="tp-ix-legend">

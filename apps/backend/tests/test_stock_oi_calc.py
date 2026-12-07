@@ -1,7 +1,7 @@
 """Stock-level OI math: per strike vs ONE reference, never summed bucket by bucket."""
 from datetime import date, datetime, time
 
-from app.engine.stock_oi_calc import IST, range_summary, resolve_baseline, strike_changes
+from app.engine.stock_oi_calc import IST, previous_session, range_summary, resolve_baseline, strike_changes
 from app.services.stock_oi_ingest import strikes_json
 
 EXP = date(2026, 12, 29)
@@ -64,3 +64,28 @@ def test_pcr_and_new_strike_counts_as_buildup():
     assert (b, u) == (7, 0)
     s = range_summary(ROWS, BASE, time(9, 15), time(15, 30))
     assert abs(s["pcr"] - 205 / 110) < 1e-9
+
+
+# --- previous close must be from the PREVIOUS session (Dec 4 2026 bug) -------
+# ROWS are on Wed 2026-12-02, so the only valid close is Tue 2026-12-01.
+
+def test_previous_session_skips_weekends_and_holidays():
+    assert previous_session(date(2026, 12, 7), frozenset()) == date(2026, 12, 4)   # Mon -> Fri
+    assert previous_session(date(2026, 12, 2), frozenset()) == date(2026, 12, 1)
+    assert previous_session(date(2026, 12, 28), frozenset({date(2026, 12, 25)})) == date(2026, 12, 24)
+
+
+def test_close_from_previous_session_is_used():
+    prev, source = resolve_baseline({**BASE, "trade_date": date(2026, 12, 1)}, ROWS)
+    assert source == "prev_close" and prev["100"][0] == 60
+
+
+def test_stale_close_two_sessions_old_is_not_used():
+    # Dec 1 close missing -> newest stored is Nov 30 (Mon). Using it would make every
+    # change wrong while the totals still look right; fall back and flag instead.
+    prev, source = resolve_baseline({**BASE, "trade_date": date(2026, 11, 30)}, ROWS)
+    assert source == "first_snapshot" and prev["100"][0] == 70
+    s = range_summary(ROWS, {**BASE, "trade_date": date(2026, 11, 30)}, time(9, 15), time(15, 30))
+    assert s["baseline_source"] == "first_snapshot"
+    assert s["call"]["totalOI"] == 110            # totals unaffected
+    assert s["call"]["prevTotalOI"] == 110        # first snapshot (70 + 40) is the base

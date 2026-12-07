@@ -19,14 +19,19 @@ bucket: summing 3-min deltas adds up intraday noise (an OI that goes 100 -> 120
 -> 100 would show +20 build-up and -20 unwinding with no real change), which is
 what made build-up / unwinding ~30 % of total OI before.
 
-Baseline validity: the previous close only counts for the SAME expiry. The day
-after an expiry the stored close belongs to the expired series, so the first
-snapshot of the day is used instead and the response says so
-(baseline_source = "first_snapshot").
+Baseline validity: the previous close only counts when it is
+  * for the SAME expiry (the day after an expiry the stored close belongs to the
+    expired series), and
+  * from the PREVIOUS trading session. When a day's close was never captured
+    (Dec 4 2026: the collector was throttled and stopped at ~11:22), the newest
+    stored baseline is two or more sessions old; measuring today against it makes
+    every change silently wrong while the totals still look right.
+Otherwise the first snapshot of the day is used and the response says so
+(baseline_source = "first_snapshot"; the page shows "prev close n/a").
 """
 from __future__ import annotations
 
-from datetime import time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from app.services.stock_oi_ingest import parse_strikes
 
@@ -63,6 +68,61 @@ def strike_changes(end: dict, start: dict, side: str) -> tuple[float, float]:
     return build, unwind
 
 
+def _holidays() -> frozenset[date]:
+    """NSE trading holidays from settings (NSE_HOLIDAYS=2026-12-25,...). Empty if unset."""
+    try:
+        from app.core.config import get_settings
+
+        raw = getattr(get_settings(), "nse_holidays", "") or ""
+    except Exception:  # engine stays usable without the app config (tests, scripts)
+        return frozenset()
+    out = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if part:
+            try:
+                out.add(date.fromisoformat(part))
+            except ValueError:
+                pass
+    return frozenset(out)
+
+
+def previous_session(d: date, holidays: frozenset[date] | None = None) -> date:
+    """The trading day before `d`: skips Saturdays, Sundays and listed NSE holidays."""
+    hol = _holidays() if holidays is None else holidays
+    p = d - timedelta(days=1)
+    while p.weekday() >= 5 or p in hol:
+        p -= timedelta(days=1)
+    return p
+
+
+def _as_date(v) -> date | None:
+    if isinstance(v, datetime):
+        return v.astimezone(IST).date() if v.tzinfo else v.date()
+    if isinstance(v, date):
+        return v
+    if isinstance(v, str):
+        try:
+            return date.fromisoformat(v[:10])
+        except ValueError:
+            return None
+    return None
+
+
+def baseline_is_current(baseline: dict, rows: list[dict], holidays: frozenset[date] | None = None) -> bool:
+    """True when the baseline was captured on the session right before the rows' day.
+
+    A baseline without a trade_date (older callers / tests) is accepted as before.
+    """
+    b_day = _as_date(baseline.get("trade_date"))
+    if b_day is None or not rows:
+        return True
+    r_day = _as_date(rows[-1].get("bucket"))
+    if r_day is None:
+        return True
+    return b_day >= previous_session(r_day, holidays)
+
+
 def resolve_baseline(baseline: dict | None, rows: list[dict]) -> tuple[dict, str]:
     """(per-strike previous-close OI, source) for a day's rows.
 
@@ -70,7 +130,7 @@ def resolve_baseline(baseline: dict | None, rows: list[dict]) -> tuple[dict, str
     """
     if not rows:
         return {}, "none"
-    if baseline and baseline.get("strikes"):
+    if baseline and baseline.get("strikes") and baseline_is_current(baseline, rows):
         b_exp, r_exp = baseline.get("expiry"), rows[-1].get("expiry")
         if b_exp is None or r_exp is None or b_exp == r_exp:
             strikes = parse_strikes(baseline["strikes"])

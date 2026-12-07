@@ -174,6 +174,16 @@ class Settings(BaseSettings):
     # Comma-separated symbols always refreshed every focus cycle (a watchlist
     # that keeps a full 1-min history even when nobody has the page open).
     stock_oi_focus_symbols: str = ""
+    # Sectors whose stocks the all-stocks sweep collects: comma list of
+    # Sectorial OI sector names, or "ALL". The full 200+ stock universe does not
+    # fit one Angel account's quote limits (Dec 4 2026: one sweep took 7637 s
+    # instead of 15 min, so no close was captured and the next day's changes
+    # were wrong). The Sectorial OI page shows only these sectors; the Stock OI
+    # page still works for ANY stock through the focus tier.
+    stock_oi_sectors: str = "IT,PHARMA,AUTO,METAL"
+    # NSE trading holidays (YYYY-MM-DD, comma list). Used to find the previous
+    # trading session when checking that a stored close is not stale.
+    nse_holidays: str = ""
     # Sweep results are saved every N completed symbols, so the page fills in
     # while a sweep is running and a restart loses at most one chunk.
     stock_oi_save_chunk: int = 20

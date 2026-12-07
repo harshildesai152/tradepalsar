@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from app.main import app
 from app.api.routes.auth import get_current_user
+from app.services.sectorial_oi_service import enabled_sectors
 
 # Override auth dependency for tests
 app.dependency_overrides[get_current_user] = lambda: {"email": "test@tradepalsar.com"}
@@ -18,7 +19,7 @@ def test_sectorial_oi_overview():
     assert response.status_code == 200
     data = response.json()
     assert isinstance(data, list)
-    assert len(data) == 15
+    assert len(data) == len(enabled_sectors())  # only STOCK_OI_SECTORS are collected
     for item in data:
         assert "sector" in item
         assert "putPrev" in item

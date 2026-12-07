@@ -1,5 +1,12 @@
 """Sector aggregation of per-stock, per-strike option OI (pure; no web / DB deps).
 
+Units: SHARES, exactly the numbers the Stock OI page shows for each stock.
+    sector Put OI       = sum over the sector's stocks of their Put OI
+    sector Put OI chg % = (sum of current - sum of previous close) / sum of previous close
+(same for Call). Before Dec 2026 each stock was multiplied by its spot price
+(Rs notional), which produced figures like "Rs 11,613 Cr" that match nothing a
+trader can check. The spot price is now used ONLY for the sector price change.
+
 See app/api/routes/sectorial_oi.py for the published definitions.
 """
 from __future__ import annotations
@@ -73,10 +80,8 @@ def build_metrics(
         if not window:
             continue
         end_row = window[-1]
-        w = end_row.get("spot") or end_row.get("fut") or 0.0
-        if w <= 0:
-            excluded.append(sym)  # no price -> cannot be put on a common scale
-            continue
+        w = 1.0  # OI is summed in shares; price only weights the sector price change below
+        px = end_row.get("spot") or end_row.get("fut") or 0.0
         prev, source = resolve_baseline(bases.get(sym), srows)
         if t_from <= SESSION_OPEN:
             start = prev
@@ -98,8 +103,11 @@ def build_metrics(
             S[f"{key}Cur"] += w * (p_tot + b + u)
 
         spot, spot_prev = end_row.get("spot") or 0.0, end_row.get("spot_prev") or 0.0
+        if px <= 0:
+            excluded.append(sym)  # OI still counted; no price for the sector price change
         if spot > 0 and spot_prev > 0:
-            oi_w = w * (side_total(prev, "call") + side_total(prev, "put"))
+            # each stock's price move weighted by its option-OI notional (shares x price)
+            oi_w = spot * (side_total(prev, "call") + side_total(prev, "put"))
             S["_pxw"] += oi_w
             S["_pxsum"] += oi_w * (spot / spot_prev - 1) * 100
 
@@ -120,7 +128,7 @@ def build_metrics(
 
 
 def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, step: int = 5) -> list[dict]:
-    """Net change (notional) on a `step`-minute grid, each stock forward-filled.
+    """Net OI change (shares) on a `step`-minute grid, each stock forward-filled.
 
     Rows are stamped with the minute their quotes arrived (a sweep spreads its
     stocks over several minutes, focused stocks update every minute), so stocks

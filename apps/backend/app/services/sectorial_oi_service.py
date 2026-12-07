@@ -141,6 +141,36 @@ STOCK_SECTOR_MAP.update({
     "LTM": "BANK",
 })
 
+
+def enabled_sectors(setting: str | None = None) -> list[str]:
+    """Sectors the stock-OI sweep collects (STOCK_OI_SECTORS), in SECTORS order.
+
+    "ALL" / empty = every sector. Unknown names are ignored; if nothing valid is
+    left, every sector is used rather than collecting nothing.
+    """
+    if setting is None:
+        try:
+            from app.core.config import get_settings
+
+            setting = get_settings().stock_oi_sectors
+        except Exception:
+            setting = "ALL"
+    raw = (setting or "").strip().upper()
+    if not raw or raw == "ALL":
+        return list(SECTORS)
+    wanted = {p.strip() for p in raw.split(",") if p.strip()}
+    picked = [s for s in SECTORS if s in wanted]
+    return picked or list(SECTORS)
+
+
+def sweep_symbols(setting: str | None = None) -> set[str] | None:
+    """Stocks of the enabled sectors, or None (= every F&O stock) when all are enabled."""
+    secs = enabled_sectors(setting)
+    if len(secs) == len(SECTORS):
+        return None
+    keep = set(secs)
+    return {sym for sym, sec in STOCK_SECTOR_MAP.items() if sec in keep}
+
 SCRIP_MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 
 

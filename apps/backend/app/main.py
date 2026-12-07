@@ -1255,8 +1255,12 @@ async def _consume_feed(app: FastAPI) -> None:
                     saved += await _soi_save(kept, "sweep")
 
                 try:
+                    # Only the stocks of STOCK_OI_SECTORS (None = every F&O stock):
+                    # the whole universe does not fit the Angel quote budget.
+                    from app.services.sectorial_oi_service import sweep_symbols as _sweep_syms
+
                     data = await source.fetch_stock_option_oi(
-                        _soi_spots(), on_chunk=_on_chunk,
+                        _soi_spots(), symbols=_sweep_syms(), on_chunk=_on_chunk,
                         chunk_size=max(1, settings.stock_oi_save_chunk),
                     )
                     logger.info(

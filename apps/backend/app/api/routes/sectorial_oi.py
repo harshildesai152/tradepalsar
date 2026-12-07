@@ -1,7 +1,7 @@
 """Sectorial OI Analytics endpoints.
 
 Endpoints:
-  GET /api/sectorial-oi                       all 15 sectors (prev / cur / % / bias)
+  GET /api/sectorial-oi                       the enabled sectors (STOCK_OI_SECTORS): prev / cur / % / bias
   GET /api/sectorial-oi/detail?sector=IT      build-up / unwinding for one sector
   GET /api/sectorial-oi/intraday?sector=IT    net change per 3-min bucket
   GET /api/sectorial-oi/mapping               stock -> sector map actually used
@@ -12,15 +12,19 @@ Source of truth: `stock_option_oi` (per stock, per strike, OI in SHARES, full
 nearest-expiry chain). The same rows feed the Stock OI page, so a sector is
 exactly the sum of its stocks.
 
-Aggregation (sums, never an average of stock %):
-  Shares of different stocks are not comparable (1 share of IDEA != 1 share of
-  TCS), so each stock's OI is converted to underlying notional with ONE price
-  per stock -- its latest spot -- before summing. Using the same price for the
-  previous and current OI means the % is pure OI change, not price change:
+Aggregation (sums of the stocks' own OI, never an average of stock %):
+  OI is in SHARES, the same numbers the Stock OI page shows for each stock
+  (Dec 2026: the earlier OI x spot "Rs notional" produced figures like
+  "Rs 11,613 Cr" that matched nothing a trader could check):
 
-      sector Put% = sum_i(spot_i x dPutOI_i) / sum_i(spot_i x prevPutOI_i) x 100
+      sector Put OI = sum_i PutOI_i
+      sector Put%   = sum_i dPutOI_i / sum_i prevPutOI_i x 100
 
   dPutOI_i is per strike vs the previous close (app/engine/stock_oi_calc.py).
+  Note: low-priced stocks carry more shares, so they weigh more in the sum.
+
+Only the sectors in STOCK_OI_SECTORS are collected and returned: one Angel
+account cannot refresh the full chain of every F&O stock in time.
 
 Bias (Long / Short / Neutral), see `sector_oi_calc.classify_bias`:
   OI alone is ambiguous, so the sector's price move (OI-notional-weighted spot
@@ -47,7 +51,7 @@ from app.db.repository import (
 )
 from app.engine.sector_oi_calc import SECTORS, build_metrics, intraday_points
 from app.engine.stock_oi_calc import SESSION_CLOSE, SESSION_OPEN
-from app.services.sectorial_oi_service import STOCK_SECTOR_MAP
+from app.services.sectorial_oi_service import STOCK_SECTOR_MAP, enabled_sectors
 
 router = APIRouter(prefix="/api/sectorial-oi", tags=["Sectorial OI Analytics"])
 
@@ -111,14 +115,14 @@ async def get_sectorial_oi(
     to: Optional[str] = None,
     expiries: Optional[str] = None,
 ):
-    """All 15 sectors. Values are underlying notional ₹ (OI shares x spot)."""
+    """The enabled sectors (STOCK_OI_SECTORS). OI values are in shares."""
     d, t_from, t_to, exp_list = _parse_params(date, from_time, to, expiries)
     m = await _metrics(d, t_from, t_to, exp_list)
     if not m:
         return []
     as_of = _as_of(m)
     out = []
-    for s in SECTORS:
+    for s in enabled_sectors():
         S = m["sectors"][s]
         out.append({
             "sector": s,
@@ -132,7 +136,7 @@ async def get_sectorial_oi(
             "bias": S["bias"],
             "stocks": S["stocks"],
             "baselineFallback": S["baselineFallback"],
-            "unit": "INR notional (OI shares x spot)",
+            "unit": "shares",
             "asOf": as_of,
         })
     return out
@@ -148,8 +152,8 @@ async def get_sectorial_oi_detail(
     expiries: Optional[str] = None,
 ):
     """Build-up / unwinding for one sector (per strike, per stock, then summed)."""
-    if sector not in SECTORS:
-        raise HTTPException(400, detail={"message": f"Invalid sector '{sector}'. Must be one of {SECTORS}"})
+    if sector not in enabled_sectors():
+        raise HTTPException(400, detail={"message": f"Sector '{sector}' is not collected. Enabled: {enabled_sectors()}"})
     d, t_from, t_to, exp_list = _parse_params(date, from_time, to, expiries)
     m = await _metrics(d, t_from, t_to, exp_list)
     if not m:
@@ -166,6 +170,7 @@ async def get_sectorial_oi_detail(
         "priceChgPct": S["priceChgPct"],
         "bias": S["bias"],
         "stocks": S["stocks"],
+        "unit": "shares",
         "asOf": _as_of(m),
     }
 
@@ -183,8 +188,8 @@ async def get_sectorial_oi_intraday(
     each stock is forward-filled from its latest stored row (stocks are stamped
     at the minute their quotes arrived, so they do not share one bucket). The
     last point equals detail's build-up + unwinding."""
-    if sector not in SECTORS:
-        raise HTTPException(400, detail={"message": f"Invalid sector '{sector}'. Must be one of {SECTORS}"})
+    if sector not in enabled_sectors():
+        raise HTTPException(400, detail={"message": f"Sector '{sector}' is not collected. Enabled: {enabled_sectors()}"})
     d, t_from, t_to, exp_list = _parse_params(date, from_time, to, expiries)
     m = await _metrics(d, t_from, t_to, exp_list)
     if not m:
@@ -203,4 +208,8 @@ async def get_sector_mapping(request: Request):
     for sym, sec in sorted(STOCK_SECTOR_MAP.items()):
         if sec in by_sector:
             by_sector[sec].append(sym)
-    return {"sectors": by_sector, "count": sum(len(v) for v in by_sector.values())}
+    return {
+        "sectors": by_sector,
+        "count": sum(len(v) for v in by_sector.values()),
+        "enabled": enabled_sectors(),
+    }
