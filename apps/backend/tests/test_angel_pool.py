@@ -276,9 +276,9 @@ async def test_gate_serialises_concurrent_callers():
     _patch_logins(pool)
     for acct in pool._accounts:
         acct.gate._min_interval = 0.0
-        acct.gate._capacity = 5.0
-        acct.gate._tokens = 5.0
-        acct.gate._refill_per_sec = 1000.0  # refill fast so the test is quick
+        acct.gate._minute.capacity = 5.0
+        acct.gate._minute.tokens = 5.0
+        acct.gate._minute.rate = 1000.0  # refill fast so the test is quick
 
     async def call(i):
         return await pool.execute("op", lambda c: {"status": True, "i": i})
@@ -289,6 +289,12 @@ async def test_gate_serialises_concurrent_callers():
     assert all(r["status"] for r in results)
 
 
+def _drain(gate) -> None:
+    """Empty a gate's per-minute bucket and stop it refilling."""
+    gate._minute.tokens = 0.0
+    gate._minute.rate = 0.0
+
+
 @pytest.mark.asyncio
 async def test_budget_low_is_false_while_any_account_has_headroom():
     """With two accounts, a drained primary must not make low-priority sweeps
@@ -296,14 +302,12 @@ async def test_budget_low_is_false_while_any_account_has_headroom():
     pool = AngelAccountPool(_accounts("primary", "secondary"))
     _patch_logins(pool)
 
-    pool._accounts[0].gate._tokens = 0.0
-    pool._accounts[0].gate._refill_per_sec = 0.0
-    pool._accounts[1].gate._tokens = 180.0
+    _drain(pool._accounts[0].gate)
+    # secondary keeps its full per-minute bucket
 
     assert await pool.budget_low(threshold=40.0) is False
 
-    pool._accounts[1].gate._tokens = 0.0
-    pool._accounts[1].gate._refill_per_sec = 0.0
+    _drain(pool._accounts[1].gate)
     assert await pool.budget_low(threshold=40.0) is True
 
 
@@ -312,10 +316,26 @@ async def test_budget_low_ignores_parked_accounts():
     pool = AngelAccountPool(_accounts("primary", "secondary"), cooldown_seconds=60)
     _patch_logins(pool)
 
-    pool._accounts[0].gate._tokens = 0.0
-    pool._accounts[0].gate._refill_per_sec = 0.0
+    _drain(pool._accounts[0].gate)
     # Secondary has budget on paper but is parked, so it cannot serve traffic.
-    pool._accounts[1].gate._tokens = 180.0
     pool._accounts[1].park(60)
 
     assert await pool.budget_low(threshold=40.0) is True
+
+
+@pytest.mark.asyncio
+async def test_gate_hourly_bucket_caps_sustained_rate():
+    """The hourly bucket is a hard ceiling under Angel's 5,000/hour cap."""
+    from app.data.angel_pool import _RateGate
+
+    gate = _RateGate(min_interval=0.0, max_per_min=1000, max_per_hour=3)
+    for _ in range(3):
+        await gate.wait()
+    assert await gate.tokens_available() < 1.0
+
+
+def test_default_pacing_stays_under_angel_hourly_cap():
+    from app.data import angel_pool
+
+    assert 3600 / angel_pool._MIN_REQUEST_INTERVAL <= 5000
+    assert angel_pool._MAX_REQUESTS_PER_HOUR < 5000

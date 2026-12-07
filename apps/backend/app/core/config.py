@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     # burst windows clear in well under a minute; 60s is deliberately
     # conservative so we don't flap back onto a still-limited account.
     angel_account_cooldown_seconds: int = 60
+    # REST pacing per Angel account (see app/data/angel_pool.py). Defaults keep
+    # every account under Angel's 5,000/hour cap: 1 call / 750 ms = 80/min =
+    # 4,800/hour. Calls over budget wait in a queue; nothing is dropped.
+    angel_rest_min_interval_ms: int = 750
+    angel_rest_max_per_min: int = 80
+    angel_rest_max_per_hour: int = 4800
 
     # --- Live WebSocket feed (SmartWebSocketV2) -------------------------------
     # Angel allows 3 WS connections per client code, 1000 (token, mode) pairs

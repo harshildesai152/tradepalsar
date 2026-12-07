@@ -863,10 +863,12 @@ async def _consume_feed(app: FastAPI) -> None:
                             logger.exception("Pre-open prev-close OI scheduling failed for %s", index)
                 if in_fetch_window:
                     # --- FETCH ---
-                    budget_ok = not (
-                        hasattr(source, "rest_budget_low")
-                        and await source.rest_budget_low()
-                    )
+                    # Never skip a bucket for budget: wait (bounded) for
+                    # headroom, then fetch -- the REST gate queues calls, so a
+                    # busy budget only delays this bucket, it can't drop it.
+                    if hasattr(source, "wait_for_rest_budget"):
+                        await source.wait_for_rest_budget(max_wait=45.0)
+                    budget_ok = True
                     fetched_analytics_this_bucket: dict[str, dict] = {}
                     for index in OPT_INDICES:
                         try:

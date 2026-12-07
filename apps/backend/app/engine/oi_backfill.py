@@ -24,8 +24,8 @@ Deduplication / cooldown:
 Rate-limit safety:
   * The fetch goes through the same `fetch_option_chain_multi` path (which uses
     the account pool), so no Angel rate limits are bypassed.
-  * The job checks `rest_budget_low()` first and defers (clears its cooldown) so
-    a later request retries rather than hammering a near-empty budget.
+  * The job first waits (bounded) for REST headroom via `wait_for_rest_budget()` so
+    a busy budget delays the job instead of dropping it.
   * On a rate-limit error the cooldown is cleared so the job can be re-scheduled.
 
 This is a fallback only. The full-expiry collector (`collect_full_oi_history`)
@@ -224,9 +224,10 @@ async def _fetch_one(app, key: tuple[str, str]) -> None:
         # Respect the shared Angel REST budget -- never bypass rate limits. If
         # the budget is low, defer (leave the cooldown clear) so a later request
         # re-schedules this job instead of hammering a nearly-spent budget.
-        if hasattr(source, "rest_budget_low") and await source.rest_budget_low():
-            logger.info("OI backfill: REST budget low; deferring %s %s", index, expiry)
-            return
+        # Wait (bounded) for headroom rather than deferring: the gate queues
+        # calls, so going ahead only delays them; deferring lost the backfill.
+        if hasattr(source, "wait_for_rest_budget"):
+            await source.wait_for_rest_budget(max_wait=60.0)
 
         spot = orch.indices.get(index, {}).get("ltp", 0.0)
         chain = await source.fetch_option_chain_multi(

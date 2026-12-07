@@ -104,11 +104,17 @@ class AngelOneDataSource:
             self.settings.angel_oi_account,
             cooldown_seconds=self.settings.angel_account_cooldown_seconds,
             name="Angel-OI",
+            min_interval=self.settings.angel_rest_min_interval_ms / 1000.0,
+            max_per_min=self.settings.angel_rest_max_per_min,
+            max_per_hour=self.settings.angel_rest_max_per_hour,
         )
         self._general_pool = AngelAccountPool(
             self.settings.angel_general_account,
             cooldown_seconds=self.settings.angel_account_cooldown_seconds,
             name="Angel-General",
+            min_interval=self.settings.angel_rest_min_interval_ms / 1000.0,
+            max_per_min=self.settings.angel_rest_max_per_min,
+            max_per_hour=self.settings.angel_rest_max_per_hour,
         )
         self._ws = None             # SmartWebSocketV2 client
         # "INDEX:EXPIRY" -> trading day the prev_day_oi baseline closed on.
@@ -251,6 +257,36 @@ class AngelOneDataSource:
         general = await self._general_pool.budget_low(threshold, priority)
         oi = await self._oi_pool.budget_low(threshold, priority)
         return general and oi
+
+    async def _execute_retry_once(self, pool, op: str, fn, retry_on_rate_limit: bool = False,
+                                  max_wait: float = 45.0):
+        """pool.execute() with ONE extra attempt if Angel throttles the call.
+
+        Without it a single AB1021 left that batch's strikes out of the bucket.
+        The retry is bounded to `max_wait` so a late answer can never be stamped
+        onto the wrong (next) 3-minute bucket.
+        """
+        try:
+            return await pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit)
+        except Exception as e:  # noqa: BLE001 -- only throttles are retried
+            if not (is_rate_limited(e) or "rate-limited" in str(e)):
+                raise
+            logger.info("%s throttled; one in-bucket retry", op)
+            return await asyncio.wait_for(
+                pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit), timeout=max_wait)
+
+    async def wait_for_rest_budget(self, max_wait: float = 60.0, threshold: float = 40.0) -> None:
+        """Wait (bounded) until the REST budget has headroom, then return.
+
+        Replaces "budget low -> skip this cycle": a skipped OI/sectorial cycle
+        is a missing data point, while a short wait only delays it. Returns
+        after `max_wait` even if the budget is still low -- the pool's gate then
+        queues the calls, it never drops them.
+        """
+        waited = 0.0
+        while waited < max_wait and await self.rest_budget_low(threshold=threshold):
+            await asyncio.sleep(2.0)
+            waited += 2.0
 
     # --- instruments ----------------------------------------------------------
 
@@ -677,15 +713,14 @@ class AngelOneDataSource:
         fetched: dict[str, dict] = {}
 
         # OI-specific call: routes to _oi_pool with dedicated OI credentials.
-        # retry_on_rate_limit=False: AB1021 marks the bucket failed; no retry
-        # fetch at 10:26 to fill a 10:25 bucket. Next OI request only at next
-        # 3-minute collection cycle.
+        # One in-bucket retry on AB1021 (bounded to 45s, see
+        # _execute_retry_once) so a single throttle doesn't blank the bucket;
+        # never a late fetch at 10:26 to fill a 10:25 bucket.
         for i in range(0, len(tokens), 50):
-            md = await self._oi_pool.execute(
-                "getMarketData:OI",
+            md = await self._execute_retry_once(
+                self._oi_pool, "getMarketData:OI",
                 lambda c, ex=exchange, toks=tokens[i:i + 50]:
                     c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
-                retry_on_rate_limit=False,
             )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 fetched[str(d.get("symbolToken"))] = d
@@ -812,11 +847,10 @@ class AngelOneDataSource:
         all_tokens = list(all_tokens_set)
         fetched: dict[str, dict] = {}
         # fetch_option_chain_multi is an OI workload: dedicated _oi_pool.
-        # retry_on_rate_limit=False: AB1021 marks the bucket failed; no
-        # retry fetch. Next OI request only at the next 3-minute cycle.
+        # One bounded in-bucket retry on AB1021 (_execute_retry_once).
         for i in range(0, len(all_tokens), 50):
-            md = await self._oi_pool.execute(
-                "getMarketData:OI",
+            md = await self._execute_retry_once(
+                self._oi_pool, "getMarketData:OI",
                 lambda c, ex=exchange, toks=all_tokens[i:i + 50]:
                     c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
                 retry_on_rate_limit=retry_on_rate_limit,
@@ -1043,8 +1077,8 @@ class AngelOneDataSource:
             try:
                 # General pool: this sweep must not drain the OI key that the
                 # 3-min index-OI buckets depend on.
-                md = await self._general_pool.execute(
-                    "getMarketData:OI",
+                md = await self._execute_retry_once(
+                    self._general_pool, "getMarketData:OI",
                     lambda c, toks=batch: c.getMarketData(mode="FULL", exchangeTokens={"NFO": toks}),
                     retry_on_rate_limit=retry_on_rate_limit,
                 )
@@ -1548,7 +1582,23 @@ class AngelOneDataSource:
 
     # A futures read is part of a page poll: give up on a parked pool instead
     # of waiting out its 60s cooldown (the page keeps its last good value).
-    _FUT_CALL_TIMEOUT_S = 8.0
+    _FUT_CALL_TIMEOUT_S = 15.0  # room for the 750 ms REST queue
+
+    async def _fut_call(self, op: str, fn):
+        """Page-request REST call: bounded wait, ONE retry on a throttle/timeout
+        (a single AB1021 used to blank the futures panel for that poll)."""
+        last: BaseException | None = None
+        for attempt in range(2):
+            try:
+                return await asyncio.wait_for(
+                    self._general_pool.execute(op, fn, retry_on_rate_limit=False),
+                    timeout=self._FUT_CALL_TIMEOUT_S,
+                )
+            except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001
+                last = e
+                if attempt == 0:
+                    await asyncio.sleep(1.5)
+        raise last  # type: ignore[misc]
 
     async def fetch_index_futures(self, index: str, opt_expiry: str, day) -> dict:
         """Index futures + spot quote and the futures' 3-min series for `day`.
@@ -1585,11 +1635,8 @@ class AngelOneDataSource:
         fq: dict = {}
         sq: dict = {}
         try:
-            md = await asyncio.wait_for(self._general_pool.execute(
-                "getMarketData",
-                lambda c: c.getMarketData(mode="FULL", exchangeTokens=tokens),
-                retry_on_rate_limit=False,
-            ), timeout=self._FUT_CALL_TIMEOUT_S)
+            md = await self._fut_call(
+                "getMarketData", lambda c: c.getMarketData(mode="FULL", exchangeTokens=tokens))
             quotes = {str(d.get("symbolToken")): d for d in ((md or {}).get("data") or {}).get("fetched") or []}
             fq, sq = quotes.get(str(fut["token"]), {}), quotes.get(spot.get("token"), {})
         except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to series-only
@@ -1601,9 +1648,7 @@ class AngelOneDataSource:
         }
         rows: list = []
         try:
-            r = await asyncio.wait_for(self._general_pool.execute(
-                "getCandleData", lambda c: c.getCandleData(params), retry_on_rate_limit=False,
-            ), timeout=self._FUT_CALL_TIMEOUT_S)
+            r = await self._fut_call("getCandleData", lambda c: c.getCandleData(params))
             ok = isinstance(r, dict) and r.get("status") is not False
             rows = (r.get("data") or []) if ok else []
         except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to quote-only

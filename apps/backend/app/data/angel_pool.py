@@ -48,14 +48,19 @@ from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
-# Angel's documented historical ceiling is ~3 req/s; stay just under it.
-_MIN_REQUEST_INTERVAL = 0.34  # seconds between any two REST calls, per account
-# Hard per-minute budget ON TOP of the spacing. Spacing caps the BURST rate but
-# not total volume: steady-state load is ~130 calls/min, but overlapping bursts
-# (pre-sweep 210, SP reconciles 210 each, restart backfill) push demand past
-# 300/min and Angel then rejects EVERYTHING. This bucket clips those spikes.
-# Calibration knob -- lower it if 429s persist.
-_MAX_REQUESTS_PER_MIN = 180
+# Per-account REST pacing. Angel's caps per client code are ~3/s burst,
+# 180/min and -- the one that actually bites -- 5,000/HOUR per endpoint. The
+# old 0.34s / 180-per-min pacing allowed 10,800/hour, so a busy session spent
+# the hourly allowance in ~28 min and Angel then rejected everything (AB1021).
+# Defaults: one call every 0.75s (= 80/min = 4,800/hour), plus explicit
+# per-minute and per-hour buckets as a hard ceiling. Calls that hit a bucket
+# WAIT in the queue; they are never dropped. Override via ANGEL_REST_* env.
+_MIN_REQUEST_INTERVAL = 0.75  # seconds between any two REST calls, per account
+_MAX_REQUESTS_PER_MIN = 80
+_MAX_REQUESTS_PER_HOUR = 4800
+# rest_budget_low() thresholds in callers were written for a 180/min bucket;
+# they are scaled to the configured per-minute capacity.
+_THRESHOLD_BASE_PER_MIN = 180.0
 
 _MAX_ATTEMPTS = 4
 
@@ -106,33 +111,50 @@ def is_invalid_token(err: object) -> bool:
     return "invalid token" in low or "ag8001" in low or "ag8002" in low
 
 
+class _Bucket:
+    """Token bucket: `capacity` tokens, refilled evenly over `period` seconds."""
+
+    def __init__(self, capacity: int, period: float) -> None:
+        self.capacity = float(max(1, capacity))
+        self.tokens = self.capacity
+        self.rate = self.capacity / period
+        self.last = time.monotonic()
+
+    def refill(self, now: float) -> None:
+        self.tokens = min(self.capacity, self.tokens + (now - self.last) * self.rate)
+        self.last = now
+
+    def wait_seconds(self) -> float:
+        return 0.0 if self.tokens >= 1.0 else (1.0 - self.tokens) / self.rate
+
+
 class _RateGate:
-    """Async gate enforcing minimum spacing plus a per-minute token budget.
+    """Async gate: minimum spacing + per-minute bucket + per-hour bucket.
 
     One instance per account. Serialises via a lock and sleeps out whatever time
-    remains before the next call is allowed; monotonic clock so it's immune to
-    NTP steps.
+    remains before the next call is allowed (a call is delayed, never dropped);
+    monotonic clock so it's immune to NTP steps.
     """
 
     def __init__(
         self,
         min_interval: float = _MIN_REQUEST_INTERVAL,
         max_per_min: int = _MAX_REQUESTS_PER_MIN,
+        max_per_hour: int = _MAX_REQUESTS_PER_HOUR,
     ) -> None:
         self._min_interval = min_interval
         self._lock = asyncio.Lock()
         self._next_allowed = 0.0
-        self._capacity = float(max_per_min)
-        self._tokens = float(max_per_min)
-        self._refill_per_sec = max_per_min / 60.0
-        self._last_refill = time.monotonic()
+        self._minute = _Bucket(max_per_min, 60.0)
+        self._hour = _Bucket(max_per_hour, 3600.0)
+
+    @property
+    def per_min_capacity(self) -> float:
+        return self._minute.capacity
 
     def _refill(self, now: float) -> None:
-        self._tokens = min(
-            self._capacity,
-            self._tokens + (now - self._last_refill) * self._refill_per_sec,
-        )
-        self._last_refill = now
+        self._minute.refill(now)
+        self._hour.refill(now)
 
     async def wait(self) -> None:
         """Block until this account may issue one more call, then spend a token."""
@@ -140,35 +162,37 @@ class _RateGate:
             while True:
                 now = time.monotonic()
                 self._refill(now)
-                if self._tokens < 1.0:
-                    # Per-minute budget spent: sleep until one token refills.
-                    await asyncio.sleep((1.0 - self._tokens) / self._refill_per_sec)
+                bucket_wait = max(self._minute.wait_seconds(), self._hour.wait_seconds())
+                if bucket_wait > 0:
+                    await asyncio.sleep(bucket_wait)
                     continue
                 wait_for = self._next_allowed - now
                 if wait_for > 0:
                     await asyncio.sleep(wait_for)
                     continue
-                self._tokens -= 1.0
+                self._minute.tokens -= 1.0
+                self._hour.tokens -= 1.0
                 self._next_allowed = time.monotonic() + self._min_interval
                 return
 
     async def tokens_available(self) -> float:
-        """Per-minute budget left, refilled to now. Non-consuming."""
+        """Calls this account may make right now (tighter of the two buckets),
+        refilled to now. Non-consuming."""
         async with self._lock:
             self._refill(time.monotonic())
-            return self._tokens
+            return min(self._minute.tokens, self._hour.tokens)
 
 
 class _Account:
     """One Angel login: its credentials, its SmartConnect client, its own gate."""
 
-    def __init__(self, cfg: dict[str, str]) -> None:
+    def __init__(self, cfg: dict[str, str], pacing: dict | None = None) -> None:
         self.name = cfg["name"]
         self.api_key = cfg["api_key"]
         self.client_id = cfg["client_id"]
         self.password = cfg["password"]
         self.totp_secret = cfg["totp_secret"]
-        self.gate = _RateGate()
+        self.gate = _RateGate(**(pacing or {}))
         self._client: Any = None
         self._login_lock = asyncio.Lock()
         # monotonic deadline before which this account must not be used.
@@ -219,9 +243,18 @@ class AngelAccountPool:
     recovery, and cross-account failover.
     """
 
-    def __init__(self, accounts: list[dict[str, str]], cooldown_seconds: int = 60, name: str = "Angel") -> None:
+    def __init__(
+        self,
+        accounts: list[dict[str, str]],
+        cooldown_seconds: int = 60,
+        name: str = "Angel",
+        min_interval: float = _MIN_REQUEST_INTERVAL,
+        max_per_min: int = _MAX_REQUESTS_PER_MIN,
+        max_per_hour: int = _MAX_REQUESTS_PER_HOUR,
+    ) -> None:
         self.name = name
-        self._accounts = [_Account(a) for a in accounts]
+        pacing = {"min_interval": min_interval, "max_per_min": max_per_min, "max_per_hour": max_per_hour}
+        self._accounts = [_Account(a, pacing) for a in accounts]
         self._cooldown = float(cooldown_seconds)
         # Index of the sticky-active account; only moves on throttle/failure.
         self._active = 0
@@ -392,7 +425,10 @@ class AngelAccountPool:
         effective = 10.0 if priority == "HIGH" else threshold
         now = time.monotonic()
         for acct in self._accounts:
-            if acct.is_available(now) and await acct.gate.tokens_available() >= effective:
+            # Thresholds are expressed against a 180/min bucket; scale them to
+            # this account's real per-minute capacity.
+            scaled = effective * acct.gate.per_min_capacity / _THRESHOLD_BASE_PER_MIN
+            if acct.is_available(now) and await acct.gate.tokens_available() >= scaled:
                 return False
         return True
 

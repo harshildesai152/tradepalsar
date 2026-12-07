@@ -462,14 +462,12 @@ class SectorialOIService:
             try:
                 now = datetime.now(IST)
                 if now.weekday() < 5 and MARKET_OPEN <= now.time() <= MARKET_CLOSE:
-                    low = False
-                    if hasattr(source, "rest_budget_low"):
-                        low = await source.rest_budget_low()
-                    if low:
-                        logger.warning("[Sectorial] REST budget low; skipping cycle")
-                    else:
-                        stored = await self.collect_once(source, get_spots() or {})
-                        logger.info("[Sectorial] stored %d rows at %s", stored, now.strftime("%H:%M"))
+                    # Wait (bounded) for REST headroom instead of skipping the
+                    # cycle -- a skipped cycle is a missing 5-min point.
+                    if hasattr(source, "wait_for_rest_budget"):
+                        await source.wait_for_rest_budget(max_wait=90.0)
+                    stored = await self.collect_once(source, get_spots() or {})
+                    logger.info("[Sectorial] stored %d rows at %s", stored, now.strftime("%H:%M"))
                 elif (
                     now.weekday() < 5
                     and now.time() > MARKET_CLOSE
