@@ -359,12 +359,17 @@ async def _consume_feed(app: FastAPI) -> None:
                         len(missing),
                         missing[:10],
                     )
-                orch.run_sector_scope()
-                orch.run_sp(finalized=_dt2.now(_IST2).time() >= SP_SNAPSHOTS[Timeframe.H1])
-                orch.run_breakout_filter()
-                orch.run_cz()
-                orch.run_mpi()
-                orch.run_dmpe()
+                def _recompute() -> None:
+                    orch.run_sector_scope()
+                    orch.run_sp(finalized=_dt2.now(_IST2).time() >= SP_SNAPSHOTS[Timeframe.H1])
+                    orch.run_breakout_filter()
+                    orch.run_cz()
+                    orch.run_mpi()
+                    orch.run_dmpe()
+
+                # Off the event loop, like the rehydration recompute: on Render's
+                # 0.1 CPU this blocked /api/health past its 5s timeout -> restarts.
+                await asyncio.to_thread(_recompute)
                 from app.db.persistence import repersist_sp
 
                 await repersist_sp(orch)
@@ -1372,6 +1377,43 @@ async def _consume_feed(app: FastAPI) -> None:
         await asyncio.sleep(5)
 
 
+def _start_loop_stall_watchdog(loop: asyncio.AbstractEventLoop, threshold: float = 3.0) -> None:
+    """Log what the event loop is running whenever it stalls past `threshold`s.
+
+    Render restarts the instance when /api/health misses its 5s timeout, which
+    only happens while sync code holds the loop. This names that code in the
+    logs (one stack per stall) instead of leaving it to guesswork.
+    """
+    import sys
+    import threading
+    import traceback
+
+    loop_thread = threading.get_ident()  # called from the loop's own thread
+    last_beat = [_time.monotonic()]
+
+    def _beat() -> None:
+        last_beat[0] = _time.monotonic()
+
+    def _watch() -> None:
+        reported = False
+        while True:
+            _time.sleep(1)
+            try:
+                loop.call_soon_threadsafe(_beat)
+            except RuntimeError:  # loop closed on shutdown
+                return
+            lag = _time.monotonic() - last_beat[0]
+            if lag > threshold and not reported:
+                frame = sys._current_frames().get(loop_thread)
+                stack = "".join(traceback.format_stack(frame)[-15:]) if frame else "<no frame>"
+                logger.warning("event loop blocked ~%.1fs; running:\n%s", lag, stack)
+                reported = True
+            elif lag <= threshold:
+                reported = False
+
+    threading.Thread(target=_watch, name="loop-stall-watchdog", daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -1411,6 +1453,7 @@ async def lifespan(app: FastAPI):
     # broadcast must be marshalled onto the main loop via call_soon_threadsafe --
     # asyncio.create_task() would raise "no running event loop" from the thread.
     main_loop = asyncio.get_running_loop()
+    _start_loop_stall_watchdog(main_loop)
 
     def on_update(event: str):
         payload = {"event": event, "updated_at": str(orch.state.updated_at)}

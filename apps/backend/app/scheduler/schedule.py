@@ -132,7 +132,9 @@ def build_scheduler(
                 "to avoid overwriting FINAL SP (09:15-%02d:%02d)", sp_end_h, sp_end_m)
             return
 
-        orch.run_sp(finalized=finalized)
+        # Engine runs in a thread (as the sync cron jobs already do) so the event
+        # loop keeps answering /api/health on Render's 0.1 CPU.
+        await asyncio.to_thread(orch.run_sp, finalized)
         logger.info("sp_reconcile: re-ran SP from broker candles (09:15-%02d:%02d)", sp_end_h, sp_end_m)
         if on_update:
             on_update("sp_reconcile")
@@ -278,7 +280,7 @@ def build_scheduler(
                 except Exception:
                     logger.exception("pre-sweep failed")
         if swept and now.time() >= CZ_START:
-            orch.run_cz()
+            await asyncio.to_thread(orch.run_cz)
             logger.info("pre-sweep: re-ran CZ after book repair")
             if on_update:
                 on_update("cz")
@@ -377,7 +379,7 @@ def build_scheduler(
                 except Exception:
                     logger.exception("hl-detector: repair failed for %s", to_fix)
             if fixed and now.time() >= CZ_START:
-                orch.run_cz()
+                await asyncio.to_thread(orch.run_cz)
                 logger.info("hl-detector: re-ran CZ after repair of %s", to_fix)
                 if on_update:
                     on_update("cz")
