@@ -152,6 +152,12 @@ flush, auto-backfill, feed watchdog, and a `warm_ping` that defeats Render
 free-tier spin-down. Startup boots even if the DB is unreachable (3 retries) so
 non-DB traffic still serves.
 
+**Journal** (`api/routes/journal.py`, page `/journal` → `components/journal/TradeJournalPro.jsx`):
+trades + legs, notes, setups and trade screenshots in their own tables; everything
+else the page keeps (settings, `day:DATE` entries, `review:week:/month:` reviews,
+`note:ID` / `trade:ID` extras) is per-user JSON in `journal_store`, and journal
+images in `journal_image`. Both tables are additive, so `create_all` adds them.
+
 **Persistence:** async SQLAlchemy; SQLite locally, Neon Postgres in prod.
 `candle_1m` is the only TTL table (`CANDLE_RETENTION_DAYS`, default 4) — signal
 tables (CZ / breakout / SP / sector) are never auto-deleted. Optional Redis

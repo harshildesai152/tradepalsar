@@ -488,6 +488,41 @@ class JournalScreenshot(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class JournalStore(Base):
+    """Per-user JSON records for the journal page that have no table of their own.
+
+    Keys (see app/api/routes/journal.py, STORE_KEY_RE):
+      settings            setup lists, daily risk limits, charge rates
+      day:YYYY-MM-DD      daily journal entry (plan, review, mood, rules, grade, ...)
+      review:week:DATE    weekly review / review:month:YYYY-MM monthly review
+      note:ID             note extras (type tag, pinned, linked trade)
+      trade:ID            trade extras (charges estimated automatically)
+    """
+    __tablename__ = "journal_store"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String(80))
+    value: Mapped[Any] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "key", name="uq_journal_store_user_key"),
+    )
+
+
+class JournalImage(Base):
+    """Journal images not tied to one trade row (daily-entry and trade screenshots
+    uploaded before the trade is saved). Served at GET /api/journal/images/{id}."""
+    __tablename__ = "journal_image"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    content_type: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 # --- Signals -----------------------------------------------------------------
 
 class Signal(Base):
