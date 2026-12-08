@@ -2311,19 +2311,33 @@ class AngelOneDataSource:
             out[symbol] = round((last - op) / op * 100.0, 2)
         return out
 
-    async def close(self) -> None:
-        # Stop the supervisor FIRST so it doesn't reconnect after we close the
-        # socket, then close the client we captured (the runner may reassign
-        # self._ws on a concurrent reconnect).
+    def close_ws(self) -> int:
+        """Close every Angel WebSocket right now; returns how many were closed.
+
+        Called as the FIRST shutdown step (before tasks are cancelled and
+        awaited): on Render a deploy / restart often ends in a SIGKILL before
+        the rest of shutdown finishes, and a socket that is never closed keeps
+        counting against the account's 3-socket limit on Angel's side for a
+        while -> the next process gets "Connection Limit Exceeded".
+        Stops the supervisors first so nothing reconnects. Safe to call twice.
+        """
         self._ws_stop = True
         clients = list(self._ws_clients.values()) or ([self._ws] if self._ws is not None else [])
+        n = 0
         for ws in clients:
             try:
-                await asyncio.to_thread(ws.close_connection)
-            except Exception:  # pragma: no cover
+                ws.close_connection()
+                n += 1
+            except Exception:  # pragma: no cover - already closed
                 pass
         self._ws_clients.clear()
+        self._ws_open_slots.clear()
         self._ws_threads_started = False
+        return n
+
+    async def close(self) -> None:
+        # Sockets first (no-op if close_ws already ran at the start of shutdown).
+        await asyncio.to_thread(self.close_ws)
         # Close both independent pools (no cross-consumption between them).
         await self._general_pool.aclose()
         await self._oi_pool.aclose()

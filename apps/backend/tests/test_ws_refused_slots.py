@@ -173,3 +173,23 @@ def test_refused_slots_rejoin_when_the_account_frees_its_sockets(monkeypatch):
     for ws in list(src._ws_clients.values()):
         ws.close_connection()
     assert src._ws_refused == set()
+
+
+def test_close_ws_closes_every_socket_and_stops_reconnecting():
+    src = _source()
+    closed = []
+
+    class _Sock:
+        def __init__(self, k):
+            self.k = k
+
+        def close_connection(self):
+            closed.append(self.k)
+
+    src._ws_clients = {0: _Sock(0), 3: _Sock(3), 4: _Sock(4)}
+    src._ws_open_slots = {0, 3, 4}
+    src._ws_threads_started = True
+    assert src.close_ws() == 3
+    assert sorted(closed) == [0, 3, 4]
+    assert src._ws_stop is True and src._ws_clients == {} and src._ws_open_slots == set()
+    assert src.close_ws() == 0  # second call is a no-op
