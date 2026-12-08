@@ -1,0 +1,140 @@
+"""OI Analytics dashboard maths (`app.engine.oi_dashboard`): totals, build-up,
+PCR, strike range and expiry choices. Mirrors the rules the page used to run in
+the browser (`lib/oiAnalyticsTransform.js`)."""
+from __future__ import annotations
+
+from datetime import date, time
+
+from app.engine.oi_dashboard import build_dashboard, expiry_options
+
+
+def _b(hhmm: str) -> str:
+    return f"2026-12-08T{hhmm}:00+05:30"
+
+
+def _sum(hhmm, expiry, call, put, spot=25590.0, atm=25600.0):
+    return {"bucket": _b(hhmm), "expiry": expiry, "spot": spot, "atm_strike": atm,
+            "total_call_oi": call, "total_put_oi": put, "max_pain": 25500}
+
+
+def _k(hhmm, expiry, strike, call, put, cchg=0, pchg=0):
+    return {"bucket": _b(hhmm), "expiry": expiry, "strike": strike,
+            "call_oi": call, "put_oi": put, "call_oi_change": cchg, "put_oi_change": pchg}
+
+
+def _chain(hhmm, expiry="08DEC2026", scale=1.0):
+    # strike: (call, put, call_chg, put_chg)
+    rows = {
+        25500: (100, 400, -20, 150),
+        25550: (200, 300, 50, -30),
+        25600: (300, 200, 120, 40),
+        25650: (500, 100, 80, -10),
+    }
+    return [_k(hhmm, expiry, k, c * scale, p * scale, cc * scale, pc * scale)
+            for k, (c, p, cc, pc) in rows.items()]
+
+
+def test_totals_buildup_and_pcr_at_window_end():
+    summary = [_sum("09:15", "08DEC2026", 1000, 900), _sum("09:18", "08DEC2026", 1100, 1000)]
+    strikes = _chain("09:15", scale=0.5) + _chain("09:18")
+    d = build_dashboard("NIFTY 50", summary, strikes)
+
+    assert d["has_data"] and d["baseline_known"]
+    assert d["end_time"] == "09:18"
+    put, call = d["flow"]["put"], d["flow"]["call"]
+    # call: oi 1100, changes -20 +50 +120 +80 -> net 230, buildup 250, unwinding 20
+    assert call["current"] == 1100 and call["net"] == 230
+    assert call["buildup"] == 250 and call["unwinding"] == 20
+    assert call["prev"] == 870
+    assert call["buildup_pct"] == round(250 / 870 * 100, 2)
+    assert call["unwinding_pct"] == round(20 / 870 * 100, 2)
+    # put: oi 1000, changes +150 -30 +40 -10 -> net 150, buildup 190, unwinding 40
+    assert put["current"] == 1000 and put["net"] == 150 and put["prev"] == 850
+    t = d["totals"]
+    assert t["pcr"] == round(1000 / 1100, 2)
+    assert t["prev_pcr"] == round(850 / 870, 2)
+    assert t["pcr_change"] == round(t["pcr"] - t["prev_pcr"], 2)
+    assert t["total_oi"] == 2100 and t["call_pct"] == round(1100 / 2100 * 100, 1)
+    n = d["net"]
+    assert n["total"] == 380 and n["total_pct"] == round(380 / 1720 * 100, 2)
+    assert n["put_share_pct"] == round(150 / 380 * 100, 2)
+    assert n["call_share_pct"] == round(230 / 380 * 100, 2)
+
+
+def test_window_end_follows_to_time():
+    summary = [_sum("09:15", "08DEC2026", 500, 450), _sum("09:18", "08DEC2026", 1100, 1000)]
+    strikes = _chain("09:15", scale=0.5) + _chain("09:18")
+    d = build_dashboard("NIFTY 50", summary, strikes, to_time=time(9, 16))
+    assert d["end_time"] == "09:15"
+    assert d["flow"]["call"]["current"] == 550
+
+
+def test_multi_expiry_rows_are_summed():
+    summary = [_sum("09:18", "08DEC2026", 1100, 1000), _sum("09:18", "15DEC2026", 1100, 1000)]
+    strikes = _chain("09:18") + _chain("09:18", expiry="15DEC2026")
+    d = build_dashboard("NIFTY 50", summary, strikes)
+    assert d["flow"]["call"]["current"] == 2200
+    assert d["flow"]["call"]["net"] == 460
+    assert {s["strike"]: s["call_oi"] for s in d["strikes"]}[25650] == 1000
+
+
+def test_baseline_recovered_from_earlier_bucket():
+    # End bucket stored with no baseline (all-zero changes): prev = oi - chg of 09:15.
+    summary = [_sum("09:15", "08DEC2026", 1100, 1000), _sum("09:18", "08DEC2026", 1200, 1000)]
+    early = _chain("09:15")
+    late = [{**r, "bucket": _b("09:18"), "call_oi_change": 0, "put_oi_change": 0} for r in _chain("09:15")]
+    late[3]["call_oi"] += 100  # 25650 call +100 since 09:15
+    d = build_dashboard("NIFTY 50", summary, early + late)
+    assert d["baseline_known"]
+    assert d["flow"]["call"]["net"] == 330  # 230 vs prev close + 100 more
+    assert d["flow"]["call"]["prev"] == 870
+
+
+def test_no_baseline_reports_prev_as_unknown():
+    summary = [_sum("09:18", "08DEC2026", 1100, 1000)]
+    strikes = [{**r, "call_oi_change": 0, "put_oi_change": 0} for r in _chain("09:18")]
+    d = build_dashboard("NIFTY 50", summary, strikes)
+    assert d["baseline_known"] is False
+    assert d["flow"]["call"]["prev"] == 0 and d["flow"]["call"]["net_pct"] == 0.0
+    assert d["totals"]["prev_pcr"] is None and d["totals"]["pcr_change"] is None
+
+
+def test_strike_count_limits_chart_and_totals():
+    summary = [_sum("09:18", "08DEC2026", 1100, 1000)]
+    d = build_dashboard("NIFTY 50", summary, _chain("09:18"), strike_count=1)
+    assert [s["strike"] for s in d["strikes"]] == [25550, 25600, 25650]
+    assert d["atm_strike"] == 25600
+    assert d["flow"]["call"]["current"] == 1000  # 200 + 300 + 500
+    assert d["totals"]["max_pain"] in (25550, 25600, 25650)
+
+
+def test_side_with_falling_oi_adds_nothing_to_the_split():
+    summary = [_sum("09:18", "08DEC2026", 1100, 1000)]
+    strikes = [{**r, "put_oi_change": -abs(r["put_oi_change"])} for r in _chain("09:18")]
+    d = build_dashboard("NIFTY 50", summary, strikes)
+    assert d["flow"]["put"]["net"] < 0
+    assert d["net"]["put_share_pct"] == 0.0 and d["net"]["call_share_pct"] == 100.0
+
+
+def test_empty_history_has_no_data():
+    assert build_dashboard("NIFTY 50", [], []) == {"index": "NIFTY 50", "has_data": False}
+
+
+def test_expiry_options_weekly_index_offers_three():
+    exps = ["08DEC2026", "15DEC2026", "22DEC2026", "29DEC2026", "05JAN2027", "26JAN2027", "01DEC2026"]
+    opts = expiry_options(exps, date(2026, 12, 2), stored={"08DEC2026"})
+    assert [o["expiry"] for o in opts] == ["08DEC2026", "15DEC2026", "22DEC2026"]
+    assert [o["type"] for o in opts] == ["Weekly", "Weekly", "Weekly"]
+    assert [o["has_data"] for o in opts] == [True, False, False]
+    assert opts[0]["label"] == "08 Dec 2026"
+
+
+def test_expiry_options_monthly_index_offers_two_and_marks_monthly():
+    opts = expiry_options(["29DEC2026", "25JAN2027", "23FEB2027"], date(2026, 12, 2))
+    assert [o["expiry"] for o in opts] == ["29DEC2026", "25JAN2027"]
+    assert all(o["type"] == "Monthly" for o in opts)
+
+
+def test_expiry_options_flags_month_end_contract_of_weekly_index():
+    opts = expiry_options(["22DEC2026", "29DEC2026", "05JAN2027", "26JAN2027"], date(2026, 12, 20))
+    assert [o["type"] for o in opts] == ["Weekly", "Monthly", "Weekly"]
