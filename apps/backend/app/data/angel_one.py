@@ -24,6 +24,7 @@ import threading
 import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from datetime import time as dtime
 from pathlib import Path
 
 import httpx
@@ -100,10 +101,8 @@ class AngelOneDataSource:
         # is reached. `_oi_pool` / `_general_pool` are kept as aliases so the
         # call sites read as before; they are the same router.
         st = self.settings
-        self._rest_pool = AngelAccountPool(
-            st.angel_rest_accounts,
+        common = dict(
             cooldown_seconds=st.angel_account_cooldown_seconds,
-            name="Angel-REST",
             min_interval=st.angel_rest_min_interval_ms / 1000.0,
             max_per_min=st.angel_rest_max_per_min,
             max_per_hour=st.angel_rest_max_per_hour,
@@ -112,8 +111,24 @@ class AngelOneDataSource:
             reduced_seconds=st.angel_rest_reduced_seconds,
             access_denied_pause=st.angel_rest_access_denied_pause_seconds,
         )
-        self._oi_pool = self._rest_pool
-        self._general_pool = self._rest_pool
+        if st.angel_router_enabled:
+            self._rest_pool = AngelAccountPool(st.angel_rest_accounts, name="Angel-REST", **common)
+            self._oi_pool = self._rest_pool
+            self._general_pool = self._rest_pool
+            self._pools = [self._rest_pool]
+        else:
+            # Rollback switch (ANGEL_ROUTER_ENABLED=false): the previous split --
+            # index OI on the primary account only, everything else on the rest.
+            self._oi_pool = AngelAccountPool(st.angel_oi_account, name="Angel-OI", **common)
+            self._general_pool = AngelAccountPool(st.angel_general_account, name="Angel-General", **common)
+            self._rest_pool = self._general_pool
+            self._pools = [self._oi_pool, self._general_pool]
+        # (symbol, from, to, error) of candle fetches that failed; drained into
+        # the persisted retry queue by the recovery worker in main.py.
+        self.failed_candle_fetches: list[tuple] = []
+        # (gap start, gap end) windows with no stock price ticks; see _on_tick.
+        self.ws_gaps: list[tuple] = []
+        self._last_price_tick_at = None
         self._ws = None             # SmartWebSocketV2 client
         # "INDEX:EXPIRY" -> trading day the prev_day_oi baseline closed on.
         self.prev_oi_date: dict[str, object] = {}
@@ -252,31 +267,71 @@ class AngelOneDataSource:
         index board, WS-stall fallback). Checks both pools: low only if
         _general_pool AND _oi_pool are drained.
         """
-        return await self._rest_pool.budget_low(threshold, priority)
+        for pool in self._pools:
+            if not await pool.budget_low(threshold, priority):
+                return False
+        return True
 
     def rest_snapshot(self) -> dict:
         """Per-account / per-endpoint REST load and health (no secrets)."""
-        return self._rest_pool.snapshot()
+        snaps = [p.snapshot() for p in self._pools]
+        return {
+            "router_enabled": len(self._pools) == 1,
+            "pools": [s["pool"] for s in snaps],
+            "accounts": [a for s in snaps for a in s["accounts"]],
+        }
+
+    def ws_health(self) -> dict:
+        """WebSocket feed health for the ops view."""
+        sig = self._ws_last_plan_log or ()
+        last = self._last_price_tick_at
+        return {
+            "sockets_open": len(self._ws_clients),
+            "slots_total": self._ws_total_slots() if self._ws_sessions else 0,
+            "refused_slots": sorted(self._ws_refused_now()),
+            "tokens_planned": sig[2] if len(sig) > 2 else None,
+            "last_price_tick_age_s": round((datetime.now(IST) - last).total_seconds(), 1) if last else None,
+            "gaps_waiting_recovery": len(self.ws_gaps),
+        }
+
+    def drain_request_log(self) -> list[dict]:
+        """Completed per-minute call aggregates from every pool."""
+        return [r for p in self._pools for r in p.stats.drain_minutes()]
+
+    WS_GAP_SECONDS = 90
 
     async def _execute_retry_once(self, pool, op: str, fn, retry_on_rate_limit: bool = False,
-                                  max_wait: float = 45.0, priority: int | None = None):
+                                  max_wait: float = 45.0, priority: int | None = None,
+                                  deadline: float | None = None):
         """pool.execute() with ONE extra attempt if Angel throttles the call.
 
         Without it a single AB1021 left that batch's strikes out of the bucket.
-        The retry is bounded to `max_wait` so a late answer can never be stamped
-        onto the wrong (next) 3-minute bucket.
+        The retry waits a jittered 0.5-2 s, lands on another account (the
+        router cooled the throttled one) and is bounded by `max_wait` and by the
+        caller's `deadline` (a time.monotonic() value, e.g. the bucket end), so
+        a late answer can never be stamped onto the wrong bucket.
         """
+        import random as _random
+        import time as _time
+
         try:
-            return await pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit, priority=priority)
+            return await pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit,
+                                      priority=priority, deadline=deadline)
         except Exception as e:  # noqa: BLE001 -- only throttles are retried
             if not (is_rate_limited(e) or "rate-limited" in str(e)):
                 raise
-            # The router has already cooled the throttled account, so this
-            # retry lands on another account with room.
+            pause = 0.5 + 1.5 * _random.random()
+            budget = max_wait
+            if deadline is not None:
+                budget = min(budget, deadline - _time.monotonic() - pause)
+            if budget <= 1.0:
+                raise
             logger.info("%s throttled; one in-bucket retry on another account", op)
+            await asyncio.sleep(pause)
             return await asyncio.wait_for(
-                pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit, priority=priority),
-                timeout=max_wait)
+                pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit,
+                             priority=priority, deadline=deadline),
+                timeout=budget)
 
     async def wait_for_rest_budget(self, max_wait: float = 60.0, threshold: float = 40.0) -> None:
         """Wait (bounded) until the REST budget has headroom, then return.
@@ -579,6 +634,9 @@ class AngelOneDataSource:
                 if not is_rate_limited(e):
                     logger.warning("backfill %s failed: %s", inst.symbol, e)
                 skipped += 1
+                # Candles stay available on Angel: queue the interval so the
+                # recovery worker re-fetches it (persisted, survives restarts).
+                self.failed_candle_fetches.append((inst.symbol, from_dt, to_dt, str(e)[:200]))
             # on_candles is intentionally outside the API retry block so a
             # processing error (bad sink logic) is logged with its own traceback
             # and doesn't get retried as if it were a rate-limit rejection.
@@ -681,7 +739,8 @@ class AngelOneDataSource:
                 self.restart_ws()
 
     async def fetch_option_chain(
-        self, index: str, strikes_around: int | None = None, spot: float | None = None
+        self, index: str, strikes_around: int | None = None, spot: float | None = None,
+        deadline: float | None = None,
     ) -> dict:
         """Fetch the strike-wise Call/Put OI chain for an index's nearest expiry.
 
@@ -725,6 +784,7 @@ class AngelOneDataSource:
                 lambda c, ex=exchange, toks=tokens[i:i + 50]:
                     c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
                 priority=1,  # index-OI bucket: ahead of sweeps and backfill
+                deadline=deadline,
             )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 fetched[str(d.get("symbolToken"))] = d
@@ -779,7 +839,7 @@ class AngelOneDataSource:
 
     async def fetch_option_chain_multi(
         self, index: str, expiries: list[str], strikes_around: int | None = None, spot: float | None = None,
-        retry_on_rate_limit: bool = False,
+        retry_on_rate_limit: bool = False, deadline: float | None = None,
     ) -> dict:
         """Fetch the strike-wise Call/Put OI chain for an index for MULTIPLE expiries.
 
@@ -859,6 +919,7 @@ class AngelOneDataSource:
                     c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
                 retry_on_rate_limit=retry_on_rate_limit,
                 priority=1,  # index-OI bucket: ahead of sweeps and backfill
+                deadline=deadline,
             )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 fetched[str(d.get("symbolToken"))] = d
@@ -1487,6 +1548,20 @@ class AngelOneDataSource:
                                symbol, rejects, prev_ltp, ltp)
             self._spike_rejects[symbol] = 0
             self._last_price[symbol] = ltp
+            # Feed-gap detector: a silence of > WS_GAP_SECONDS between stock
+            # price ticks in market hours means 1-min candles were missed; the
+            # recovery worker re-fetches that window from getCandleData.
+            prev_tick = self._last_price_tick_at
+            self._last_price_tick_at = now_ist
+            if (
+                prev_tick is not None
+                and (now_ist - prev_tick).total_seconds() > self.WS_GAP_SECONDS
+                and dtime(9, 15) <= now_ist.time() <= dtime(15, 30)
+                and prev_tick.date() == now_ist.date()
+            ):
+                self.ws_gaps.append((prev_tick, now_ist))
+                logger.warning("WS price feed gap %s -> %s queued for candle recovery",
+                               prev_tick.strftime("%H:%M:%S"), now_ist.strftime("%H:%M:%S"))
             # Exchange day quote for this symbol (official high/low/prev close),
             # read by fetch_day_high_low / stock-OI prices instead of REST.
             self._ws_quote[symbol] = {

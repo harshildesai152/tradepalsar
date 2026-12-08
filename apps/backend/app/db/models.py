@@ -648,3 +648,74 @@ class SectorialOIBaseline(Base):
         Index("ix_sectorial_baseline_date", "trade_date"),
     )
 
+
+
+# --- Angel data-collection operations (router ledger) --------------------------
+
+class AngelRequestLog(Base):
+    """Angel REST calls aggregated per minute x account x endpoint x outcome.
+
+    One row per minute bucket, not one per call (~6k rows/day); kept 14 days.
+    `account` is the internal name (primary, extra-3 ...), never a credential.
+    """
+    __tablename__ = "angel_request_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    minute: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    account: Mapped[str] = mapped_column(String(32))
+    endpoint: Mapped[str] = mapped_column(String(16))
+    status: Mapped[str] = mapped_column(String(16))
+    count: Mapped[int] = mapped_column(Integer, default=0)
+    p95_ms: Mapped[float] = mapped_column(Float, default=0.0)
+
+    __table_args__ = (
+        UniqueConstraint("minute", "account", "endpoint", "status", name="uq_angel_request_log"),
+    )
+
+
+class CollectionBucket(Base):
+    """Ledger of every time-bucketed collection: complete, partial or missed.
+
+    A missed live-OI bucket cannot be recovered later (Angel's quote API only
+    returns the current value), so it is recorded instead of silently skipped.
+    """
+    __tablename__ = "collection_bucket"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    trade_date: Mapped[date] = mapped_column(Date, index=True)
+    job: Mapped[str] = mapped_column(String(32))
+    key: Mapped[str] = mapped_column(String(48))
+    bucket: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16))  # complete | partial | missed
+    rows_stored: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+
+    __table_args__ = (
+        UniqueConstraint("job", "key", "bucket", name="uq_collection_bucket"),
+        Index("ix_collection_bucket_date_status", "trade_date", "status"),
+    )
+
+
+class FailedFetch(Base):
+    """Persisted retry queue for recoverable fetches (candle intervals).
+
+    Survives restarts; bounded and pruned daily. Live OI is never queued here
+    because a past OI value cannot be fetched again.
+    """
+    __tablename__ = "failed_fetch"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str] = mapped_column(String(16), default="candle")
+    symbol: Mapped[str] = mapped_column(String(32))
+    from_dt: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    to_dt: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str] = mapped_column(String(200), default="")
+    done: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("kind", "symbol", "from_dt", "to_dt", name="uq_failed_fetch"),
+    )

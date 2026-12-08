@@ -59,6 +59,9 @@ class Settings(BaseSettings):
     # REST pacing per Angel account (see app/data/angel_pool.py). Defaults keep
     # every account under Angel's 5,000/hour cap: 1 call / 750 ms = 80/min =
     # 4,800/hour. Calls over budget wait in a queue; nothing is dropped.
+    # One REST router over every account (Dec 2026). false = previous split
+    # pools (index OI on primary only), kept as a rollback switch.
+    angel_router_enabled: bool = True
     angel_rest_min_interval_ms: int = 750
     angel_rest_max_per_min: int = 80
     angel_rest_max_per_hour: int = 4000

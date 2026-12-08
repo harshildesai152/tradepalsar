@@ -413,13 +413,16 @@ class _Account:
 
 
 class _Stats:
-    """Per account x endpoint counters for the ops endpoint (in memory)."""
+    """Per account x endpoint counters: live rates for the ops endpoint, and
+    per-minute aggregates that a background task drains into Postgres."""
 
     def __init__(self) -> None:
         self.calls: dict[tuple[str, str], deque] = {}
         self.totals: dict[tuple[str, str], dict[str, int]] = {}
+        # (epoch minute, account, endpoint, outcome) -> latencies in ms
+        self._minutes: dict[tuple[int, str, str, str], list[float]] = {}
 
-    def record(self, acct: str, family: str, outcome: str) -> None:
+    def record(self, acct: str, family: str, outcome: str, latency_ms: float = 0.0) -> None:
         key = (acct, family)
         now = time.monotonic()
         q = self.calls.setdefault(key, deque())
@@ -428,6 +431,25 @@ class _Stats:
             q.popleft()
         t = self.totals.setdefault(key, {"ok": 0, "throttled": 0, "denied": 0, "error": 0, "auth": 0})
         t[outcome] = t.get(outcome, 0) + 1
+        minute = int(time.time() // 60)
+        self._minutes.setdefault((minute, acct, family, outcome), []).append(latency_ms)
+
+    def drain_minutes(self) -> list[dict]:
+        """Pop every completed minute as rows for `angel_request_log`."""
+        from datetime import datetime, timezone
+
+        current = int(time.time() // 60)
+        rows = []
+        for key in [k for k in self._minutes if k[0] < current]:
+            lat = sorted(self._minutes.pop(key))
+            minute, acct, family, outcome = key
+            p95 = lat[min(len(lat) - 1, int(0.95 * len(lat)))] if lat else 0.0
+            rows.append({
+                "minute": datetime.fromtimestamp(minute * 60, tz=timezone.utc),
+                "account": acct, "endpoint": family, "status": outcome,
+                "count": len(lat), "p95_ms": round(p95, 1),
+            })
+        return rows
 
     def rates(self, acct: str, family: str) -> dict[str, int]:
         now = time.monotonic()
@@ -612,6 +634,7 @@ class AngelAccountPool:
             acct = await self._acquire(family, deadline)
             await self._wait_gates(acct, family, prio, deadline)
 
+            t0 = time.monotonic()
             try:
                 client = await acct.client()
                 result = await asyncio.to_thread(fn, client)
@@ -659,7 +682,7 @@ class AngelAccountPool:
                 last_err = RuntimeError(f"{op} invalid token: {result}")
                 continue
 
-            self.stats.record(acct.name, family, "ok")
+            self.stats.record(acct.name, family, "ok", (time.monotonic() - t0) * 1000.0)
             logger.debug("[%s] %s ok via %s (priority %d)", self.name, op, acct.name, prio)
             return result
 

@@ -372,6 +372,23 @@ export function Sidebar({
           <path d="M3 20.5 C3 16.5 6.5 13.5 12 13.5 C17.5 13.5 21 16.5 21 20.5" stroke="url(#account-grad)" strokeWidth="2" strokeLinecap="round" />
         </svg>
       )
+    },
+    {
+      id: "Ops",
+      label: "DATA HEALTH",
+      number: "11",
+      onClick: () => {
+        if (currentPage === "ops") {
+          setActiveSidebarTab("Ops");
+        } else {
+          router.push("/ops");
+        }
+      },
+      icon: (active) => (
+        <svg className="w-[22px] h-[22px]" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <path d="M3 12 H7 L9.5 6 L14.5 18 L17 12 H21" stroke={active ? "#2563eb" : "#475569"} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      )
     }
   ];
 

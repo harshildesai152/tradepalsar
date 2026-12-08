@@ -1006,9 +1006,33 @@ async def stock_candles(
 
 @router.get("/ops/angel")
 async def angel_ops(request: Request) -> dict:
-    """Angel REST router health: per account and per endpoint load, headroom,
-    throttles and cool-downs. Never includes credentials (client ids masked)."""
+    """Angel data-collection health in one view: REST router load per account
+    and endpoint, today's bucket ledger (complete / partial / missed), data
+    freshness per dataset, the recovery queue and the WebSocket feed. Never
+    includes credentials (client ids masked)."""
+    from datetime import datetime as _dt, timedelta as _td
+
+    from app.core.config import get_settings
+    from app.core.timeframes import IST
+    from app.db import ops_repo
+
     source = request.app.state.data_source
-    if not hasattr(source, "rest_snapshot"):
-        return {"pool": None, "accounts": []}
-    return source.rest_snapshot()
+    out: dict = {"router": None, "websocket": None, "buckets": None,
+                 "freshness_s": None, "recovery_queue": None, "calls_last_hour": None}
+    if hasattr(source, "rest_snapshot"):
+        out["router"] = source.rest_snapshot()
+    if hasattr(source, "ws_health"):
+        out["websocket"] = source.ws_health()
+    if get_settings().persistence_enabled:
+        now = _dt.now(IST)
+        for key, coro in (
+            ("buckets", ops_repo.bucket_summary(now.date())),
+            ("freshness_s", ops_repo.freshness(now)),
+            ("recovery_queue", ops_repo.failed_fetch_counts()),
+            ("calls_last_hour", ops_repo.request_log_summary(now - _td(hours=1))),
+        ):
+            try:
+                out[key] = await coro
+            except Exception as e:  # noqa: BLE001 -- one failing table must not hide the rest
+                out[key] = {"error": repr(e)[:200]}
+    return out

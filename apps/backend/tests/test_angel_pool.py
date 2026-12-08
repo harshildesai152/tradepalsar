@@ -466,3 +466,16 @@ async def test_snapshot_masks_client_ids_and_counts_calls():
     assert acct["endpoints"]["quote"]["ok"] == 1
     assert acct["endpoints"]["quote"]["last_minute"] == 1
     assert "password" not in str(snap) and "totp" not in str(snap)
+
+
+def test_request_log_drains_completed_minutes_only():
+    from app.data.angel_pool import _Stats
+
+    stats = _Stats()
+    past = int(time.time() // 60) - 1
+    stats._minutes[(past, "a1", "quote", "ok")] = [10.0, 20.0, 30.0]
+    stats.record("a1", "quote", "ok", 5.0)  # current minute: stays
+    rows = stats.drain_minutes()
+    assert len(rows) == 1
+    assert rows[0]["count"] == 3 and rows[0]["account"] == "a1" and rows[0]["p95_ms"] == 30.0
+    assert stats.drain_minutes() == []

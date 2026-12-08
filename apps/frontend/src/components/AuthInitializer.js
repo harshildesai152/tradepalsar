@@ -25,6 +25,7 @@ export function AuthInitializer({ children }) {
         pathname.startsWith("/cz") ||
         pathname.startsWith("/signals") ||
         pathname.startsWith("/journal") ||
+        pathname.startsWith("/ops") ||
         pathname.startsWith("/watchlist") ||
         pathname.startsWith("/dmpe") ||
         pathname.startsWith("/stock") ||

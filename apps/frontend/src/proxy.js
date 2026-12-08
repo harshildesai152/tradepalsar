@@ -14,6 +14,7 @@ const PROTECTED_PREFIXES = [
   "/watchlist",
   "/dmpe",
   "/stock",
+  "/ops",
 ];
 
 export function proxy(request) {
@@ -64,5 +65,6 @@ export const config = {
     "/watchlist/:path*",
     "/dmpe/:path*",
     "/stock/:path*",
+    "/ops/:path*",
   ],
 };

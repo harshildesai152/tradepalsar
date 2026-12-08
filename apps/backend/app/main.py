@@ -337,8 +337,42 @@ async def _consume_feed(app: FastAPI) -> None:
                 for round_no in range(4):
                     _now = _dt2.now(_IST2)
                     frm = _now.replace(hour=9, minute=15, second=0, microsecond=0)
-                    syms = None if round_no == 0 else _missing_first_hour()
-                    if round_no > 0 and not syms:
+                    if round_no == 0:
+                        # Only the gap: candles already rehydrated from Postgres
+                        # are not fetched again. Symbols with nothing stored get
+                        # the whole session; the rest resume from the earliest
+                        # last-stored minute among them.
+                        ends = {}
+                        for inst in orch.instruments:
+                            book = orch.books.get(inst.symbol)
+                            ends[inst.symbol] = book.latest_minute_end() if book else None
+                        empty = [sym for sym, e in ends.items() if e is None]
+                        have = [e for e in ends.values() if e is not None]
+                        total = 0
+                        if empty and have:
+                            total += await source.fetch_historical_candles(
+                                frm, _now, symbols=empty, on_candles=_ingest
+                            )
+                        if have:
+                            gap_from = _now.replace(hour=min(have).hour, minute=min(have).minute,
+                                                    second=0, microsecond=0)
+                            if (_now - gap_from).total_seconds() > 120:
+                                total += await source.fetch_historical_candles(
+                                    gap_from, _now,
+                                    symbols=[sym for sym, e in ends.items() if e is not None],
+                                    on_candles=_ingest,
+                                )
+                            syms = f"gap from {gap_from.strftime('%H:%M')} + {len(empty)} empty"
+                        else:
+                            total += await source.fetch_historical_candles(
+                                frm, _now, symbols=None, on_candles=_ingest
+                            )
+                            syms = None
+                        logger.info("Auto-backfill round 0: ingested %d candles (%s)", total, syms or "all")
+                        await asyncio.sleep(5)
+                        continue
+                    syms = _missing_first_hour()
+                    if not syms:
                         break  # first-hour zone fully rebuilt
                     total = await source.fetch_historical_candles(
                         frm, _now, symbols=syms, on_candles=_ingest
@@ -378,6 +412,70 @@ async def _consume_feed(app: FastAPI) -> None:
                 logger.exception("auto-backfill failed")
 
         app.state.tasks.append(asyncio.create_task(auto_backfill()))
+
+        async def angel_ops_worker():
+            """Router ledger + recovery, once a minute:
+
+            * drain per-minute Angel call aggregates into `angel_request_log`;
+            * queue failed candle fetches and WS feed gaps into `failed_fetch`
+              (persisted, so a restart loses nothing);
+            * re-fetch queued candle intervals at the lowest priority, with
+              2 s / 4 s / 8 s backoff, max 3 attempts;
+            * prune the ledger after the close, once a day.
+            """
+            from datetime import timedelta as _tdo
+
+            from app.data.angel_pool import angel_priority
+            from app.db import ops_repo
+
+            await asyncio.sleep(45)
+            pruned_day = None
+            backoff = {0: 0, 1: 2, 2: 4, 3: 8}
+
+            def _ingest(candles):
+                for c in candles:
+                    orch.ingest_minute(c, source="backfill")
+
+            while True:
+                try:
+                    if settings.persistence_enabled:
+                        rows = source.drain_request_log()
+                        if rows:
+                            await ops_repo.save_request_log(rows)
+                        while source.failed_candle_fetches:
+                            sym, frm, to, err = source.failed_candle_fetches.pop(0)
+                            await ops_repo.add_failed_fetch("candle", sym, frm, to, err)
+                        while source.ws_gaps:
+                            g0, g1 = source.ws_gaps.pop(0)
+                            await ops_repo.add_failed_fetch(
+                                "candle", "*", g0 - _tdo(minutes=1), g1, "WS price feed gap")
+                        now = _dt2.now(_IST2)
+                        if now.weekday() < 5 and now.time() <= _MC2:
+                            for row in await ops_repo.pending_failed_fetches("candle", max_attempts=3, limit=10):
+                                await asyncio.sleep(backoff.get(row.attempts, 8))
+                                try:
+                                    with angel_priority(4):
+                                        n = await source.fetch_historical_candles(
+                                            row.from_dt.astimezone(_IST2), row.to_dt.astimezone(_IST2),
+                                            symbols=None if row.symbol == "*" else [row.symbol],
+                                            on_candles=_ingest,
+                                        )
+                                    # A symbol that failed again was re-queued by
+                                    # the fetch itself; this row is done.
+                                    await ops_repo.update_failed_fetch(row.id, done=True)
+                                    logger.info("candle recovery %s %s-%s: %d candles", row.symbol,
+                                                row.from_dt.astimezone(_IST2).strftime("%H:%M"),
+                                                row.to_dt.astimezone(_IST2).strftime("%H:%M"), n)
+                                except Exception as e:  # noqa: BLE001
+                                    await ops_repo.update_failed_fetch(row.id, done=False, error=repr(e))
+                        if now.time().hour >= 16 and pruned_day != now.date():
+                            await ops_repo.prune(now)
+                            pruned_day = now.date()
+                except Exception:
+                    logger.exception("angel ops worker cycle failed")
+                await asyncio.sleep(60)
+
+        app.state.tasks.append(asyncio.create_task(angel_ops_worker()))
 
     async def refresh_market_data():
         # snapshot_pct_changes() is in-memory (reads WS-fed prices, no network),
@@ -948,6 +1046,12 @@ async def _consume_feed(app: FastAPI) -> None:
                                 "index-OI %s bucket ended before its data arrived; left missing",
                                 bucket.strftime("%H:%M"),
                             )
+                            from app.db import ops_repo as _ops_oa
+                            for _idx in fetched_analytics_this_bucket:
+                                await _ops_oa.record_bucket(
+                                    "index_oi", _idx, bucket, "missed",
+                                    note="REST fallback finished after the bucket ended",
+                                )
                             should_persist = False
 
                         if should_persist:
@@ -1000,7 +1104,12 @@ async def _consume_feed(app: FastAPI) -> None:
         async def collect_full_oi_history():
             nonlocal _col_opt_indices
             await asyncio.sleep(15)  # Fast startup alignment
-            from datetime import datetime as _dtcol, time as _timecol
+            import time as _t_col
+            from datetime import datetime as _dtcol, time as _timecol, timedelta as _td_col
+
+            from app.core.timeframes import OI_BUCKET_MINUTES
+            from app.data.angel_pool import DeadlineExceeded
+            from app.db import ops_repo as _ops_repo
 
             last_stored_1540_date = None
             _FETCH_END_TIME = _timecol(15, 41)
@@ -1027,6 +1136,16 @@ async def _consume_feed(app: FastAPI) -> None:
                     bucket = floor_to_bucket(now)
                     is_1540_bucket = bucket.time().hour == 15 and bucket.time().minute == 40
                     if bucket != done_bucket:
+                        # Record every index the ending bucket never got: a past
+                        # OI value cannot be fetched later, so it is marked
+                        # missed instead of disappearing silently.
+                        if done_bucket is not None:
+                            for _idx in _col_opt_indices:
+                                if _idx not in done:
+                                    await _ops_repo.record_bucket(
+                                        "index_oi", _idx, done_bucket, "missed",
+                                        note=f"{tries.get(_idx, 0)} attempt(s), no data before bucket end",
+                                    )
                         # An index already stored for this bucket by a REST fetch
                         # that finished late in the previous cycle is done.
                         done_bucket, tries = bucket, {}
@@ -1051,11 +1170,33 @@ async def _consume_feed(app: FastAPI) -> None:
 
                     _col_opt_indices = _col_opt_indices[1:] + _col_opt_indices[:1]
 
-                    async def _persist(snap: dict, stamp) -> bool:
+                    async def _persist(snap: dict, stamp, started=None) -> bool:
                         snap = {i: d for i, d in snap.items() if d and d.get("expiry")}
                         if not snap:
                             return False
-                        n = await _repo_col.save_index_oi_5m(stamp, snap)
+                        collected = _dtcol.now(_ISTcol)
+                        # Newest wins: never overwrite a complete bucket with an
+                        # older response.
+                        for _i in list(snap):
+                            if await _ops_repo.newer_complete_exists("index_oi", _i, stamp, collected):
+                                snap.pop(_i)
+                        if not snap:
+                            return False
+                        try:
+                            n = await _repo_col.save_index_oi_5m(stamp, snap)
+                        except Exception as _e:
+                            for _i in snap:
+                                await _ops_repo.record_bucket(
+                                    "index_oi", _i, stamp, "partial", started_at=started,
+                                    note=f"db write failed: {_e!r}"[:200],
+                                )
+                            raise
+                        for _i, _d in snap.items():
+                            _rows = len(_d.get("strikes") or [])
+                            await _ops_repo.record_bucket(
+                                "index_oi", _i, stamp, "complete" if n > 0 and _rows else "partial",
+                                rows_stored=_rows, started_at=started, finished_at=collected,
+                            )
                         if n <= 0:
                             return False
                         logger.info(
@@ -1117,11 +1258,16 @@ async def _consume_feed(app: FastAPI) -> None:
                                 done.add(index)  # nothing to fetch for this index
                                 continue
                             spot = orch.indices.get(index, {}).get("ltp", 0.0)
-                            # The pool paces the calls and waits out a throttle
-                            # instead of dropping the bucket.
+                            # Index OI is priority 1 in the router; the deadline
+                            # (bucket end - 10 s) stops a fetch that could only
+                            # arrive after its bucket.
+                            _started = _dtcol.now(_ISTcol)
+                            _bucket_end = bucket + _td_col(minutes=OI_BUCKET_MINUTES)
+                            _deadline = _t_col.monotonic() + max(
+                                1.0, (_bucket_end - _started).total_seconds() - 10.0)
                             chain = await source.fetch_option_chain_multi(
                                 index, target_expiries, strikes_around=None, spot=spot,
-                                retry_on_rate_limit=True,
+                                retry_on_rate_limit=True, deadline=_deadline,
                             )
                             if not chain.get("strikes_by_expiry"):
                                 continue
@@ -1129,11 +1275,16 @@ async def _consume_feed(app: FastAPI) -> None:
                             stamp = floor_to_bucket(_dtcol.now(_ISTcol))
                             if stamp != bucket and stamp.time() > _MCcol:
                                 stamp = bucket  # finished after the close: keep its own bucket
-                            if await _persist({index: orch.state.oi_analytics.get(index, chain)}, stamp):
+                            if await _persist({index: orch.state.oi_analytics.get(index, chain)}, stamp, _started):
                                 if stamp == bucket:
                                     done.add(index)
                                 else:
                                     stamped_ahead[index] = stamp
+                        except DeadlineExceeded:
+                            logger.warning(
+                                "OI history collector: %s could not be fetched before the %s bucket ended",
+                                index, bucket.strftime("%H:%M"),
+                            )
                         except Exception as e:
                             if is_rate_limited(e):
                                 logger.warning(
@@ -1224,9 +1375,22 @@ async def _consume_feed(app: FastAPI) -> None:
                 )
             if not (accepted and settings.persistence_enabled and settings.persist_candles):
                 return 0
-            n = await _repo_s.save_stock_option_oi(bucket, accepted)
+            try:
+                n = await _repo_s.save_stock_option_oi(bucket, accepted)
+            except Exception as _e:
+                from app.db import ops_repo as _ops_s
+                for sym in accepted:
+                    await _ops_s.record_bucket(f"stock_oi_{tier}", sym, bucket, "partial",
+                                               note=f"db write failed: {_e!r}"[:200])
+                raise
+            from app.db import ops_repo as _ops_s
             for sym, rec in accepted.items():
                 _soi_last_saved[sym] = float(rec["call_oi"]) + float(rec["put_oi"])
+                await _ops_s.record_bucket(f"stock_oi_{tier}", sym, bucket, "complete" if n > 0 else "partial",
+                                           rows_stored=1 if n > 0 else 0)
+            for sym in flagged:
+                await _ops_s.record_bucket(f"stock_oi_{tier}", sym, bucket, "partial",
+                                           note="OI jump held for confirmation")
             return n
 
         async def refresh_stock_option_oi():
@@ -1269,6 +1433,12 @@ async def _consume_feed(app: FastAPI) -> None:
                 async def _on_chunk(kept, dropped):
                     nonlocal saved
                     saved += await _soi_save(kept, "sweep")
+                    if dropped:
+                        from app.db import ops_repo as _ops_c
+                        _b = bucket_of(_dts.now(_ISTs), 1)
+                        for _sym in dropped:
+                            await _ops_c.record_bucket("stock_oi_sweep", _sym, _b, "partial",
+                                                       note="incomplete chain (failed batch)")
 
                 try:
                     # Only the stocks of STOCK_OI_SECTORS (None = every F&O stock):
