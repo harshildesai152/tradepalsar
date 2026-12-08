@@ -153,6 +153,49 @@ async def index_history(
     return Response(gzip.decompress(body), media_type="application/json")
 
 
+@router.get("/{index}/dashboard", summary="OI Analytics page payload, fully computed")
+async def index_dashboard(
+    index: str,
+    request: Request,
+    expiries: str | None = Query(
+        None, description="Comma-separated expiries, or 'all' / empty for every offered expiry with data."
+    ),
+    to: str | None = Query(None, description="Window end as HH:MM IST (default: latest bucket)."),
+    strikes: str | None = Query("all", description="Strikes each side of ATM: 5, 10, 15 or 'all'."),
+    user: models.User = Depends(get_current_user),
+) -> dict:
+    """Everything the OI Analytics page shows, computed server-side.
+
+    Totals, build-up / unwinding, PCR (now and previous day), max pain, the
+    strike distribution, net change split and the expiry choices (3 for weekly
+    indices, 2 for monthly-only). The page renders this as-is; no maths runs in
+    the browser. Changes are vs the previous trading day's close, so only the
+    window END (`to`) moves the numbers.
+    """
+    from app.api.params import parse_clock, parse_csv
+    from app.services import oi_dashboard
+
+    key = _normalise_index(index)
+    if key not in OPT_UNDERLYING:
+        raise HTTPException(404, f"No OI analytics for '{index}'. Supported: {sorted(OPT_UNDERLYING)}")
+    raw = (strikes or "all").strip().lower()
+    if raw in ("all", "show all", ""):
+        strike_count = None
+    elif raw.isdigit() and 1 <= int(raw) <= 50:
+        strike_count = int(raw)
+    else:
+        raise HTTPException(400, f"Invalid strikes '{strikes}', expected 5, 10, 15 or 'all'.")
+    picked = [] if (expiries or "").strip().lower() in ("", "all") else parse_csv(expiries)
+    return await oi_dashboard.load_dashboard(
+        request.app,
+        _orchestrator(request),
+        key,
+        expiries=picked or None,
+        to_time=parse_clock(to, label="to"),
+        strike_count=strike_count,
+    )
+
+
 # (index, expiry, day) -> (expires_at, payload). Each read costs 2 Angel REST
 # calls on the general pool, so a page polling every few seconds shares one.
 _FUT_TTL_S = 30
