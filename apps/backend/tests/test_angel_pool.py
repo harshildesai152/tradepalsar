@@ -101,6 +101,8 @@ def _fast_gates(pool: AngelAccountPool) -> None:
     """Remove rate-gate sleeping so tests don't wait on wall-clock spacing."""
     for acct in pool._accounts:
         acct.gate._min_interval = 0.0
+        for g in acct.gates.values():
+            g._min_interval = 0.0
 
 
 # --- failover behaviour ---------------------------------------------------
@@ -139,11 +141,8 @@ async def test_throttle_fails_over_to_second_account():
 
 @pytest.mark.asyncio
 async def test_throttled_account_is_parked_and_sticky():
-    """After failover, later calls go straight to B without retrying A.
-
-    Sticky (not round-robin) is what keeps a throttled account from being
-    re-hit every other call while it is still cooling down.
-    """
+    """After failover, later calls go straight to B without retrying A:
+    a throttled account is not re-hit while it is still cooling down."""
     pool = AngelAccountPool(_accounts("primary", "secondary"), cooldown_seconds=60)
     _patch_logins(pool)
     _fast_gates(pool)
@@ -339,3 +338,131 @@ def test_default_pacing_stays_under_angel_hourly_cap():
 
     assert 3600 / angel_pool._MIN_REQUEST_INTERVAL <= 5000
     assert angel_pool._MAX_REQUESTS_PER_HOUR < 5000
+
+
+
+# --- router: before-the-limit rotation (Dec 2026) -------------------------
+
+@pytest.mark.asyncio
+async def test_calls_rotate_across_all_accounts():
+    """With every account healthy, consecutive calls spread over all of them
+    instead of sticking to the first one until it is throttled."""
+    pool = AngelAccountPool(_accounts("a1", "a2", "a3", "a4"))
+    _patch_logins(pool)
+    seen: list[str] = []
+
+    def fn(client):
+        seen.append(client.name)
+        return {"status": True}
+
+    for _ in range(8):
+        await pool.execute("getMarketData", fn)
+
+    assert set(seen) == {"a1", "a2", "a3", "a4"}
+    assert max(seen.count(n) for n in set(seen)) <= 3
+
+
+@pytest.mark.asyncio
+async def test_account_near_its_budget_is_skipped_before_the_limit():
+    """An account with >80% of the endpoint budget used gets no new work
+    while another account has room -- the switch happens BEFORE the limit."""
+    pool = AngelAccountPool(_accounts("a1", "a2"))
+    _patch_logins(pool)
+    _fast_gates(pool)
+    hot = pool._accounts[0].gates["quote"]
+    hot._minute.tokens = hot._minute.capacity * 0.1  # 90% used
+    hot._minute.rate = 0.0
+    seen: list[str] = []
+
+    def fn(client):
+        seen.append(client.name)
+        return {"status": True}
+
+    for _ in range(4):
+        await pool.execute("getMarketData", fn)
+
+    assert seen == ["a2"] * 4
+
+
+@pytest.mark.asyncio
+async def test_throttle_cools_only_that_endpoint():
+    """A quote throttle on one account must not block its candle budget."""
+    pool = AngelAccountPool(_accounts("a1"), cooldown_seconds=60)
+    _patch_logins(pool)
+    _fast_gates(pool)
+
+    with pytest.raises(RuntimeError):
+        await pool.execute("getMarketData", lambda c: {"status": False, "errorcode": "AB1021"},
+                           retry_on_rate_limit=False)
+
+    acct = pool._accounts[0]
+    now = time.monotonic()
+    assert not acct.is_available(now, "quote")
+    assert acct.is_available(now, "candle")
+    assert acct.is_reduced(now + 61, "quote")
+    assert await pool.execute("getCandleData", lambda c: {"status": True}) == {"status": True}
+
+
+@pytest.mark.asyncio
+async def test_access_denied_pauses_endpoint_on_every_account_without_hopping():
+    pool = AngelAccountPool(_accounts("a1", "a2"), access_denied_pause=120)
+    _patch_logins(pool)
+    _fast_gates(pool)
+    calls = {"n": 0}
+
+    def fn(_client):
+        calls["n"] += 1
+        raise RuntimeError("Couldn't parse: b'<HTML><HEAD><TITLE>Access Denied</TITLE></HEAD>'")
+
+    with pytest.raises(RuntimeError, match="access denied"):
+        await pool.execute("getMarketData", fn)
+
+    assert calls["n"] == 1, "an IP-level block must not be retried on other accounts"
+    now = time.monotonic()
+    assert all(not a.is_available(now, "quote") for a in pool._accounts)
+    assert all(a.is_available(now, "candle") for a in pool._accounts)
+
+
+@pytest.mark.asyncio
+async def test_deadline_raises_instead_of_waiting_past_it():
+    from app.data.angel_pool import DeadlineExceeded
+
+    pool = AngelAccountPool(_accounts("a1"), cooldown_seconds=60)
+    _patch_logins(pool)
+    pool._accounts[0].park(60, "quote")
+
+    with pytest.raises(DeadlineExceeded):
+        await pool.execute("getMarketData", lambda c: {"status": True},
+                           deadline=time.monotonic() + 1.0)
+
+
+@pytest.mark.asyncio
+async def test_priority_lock_serves_urgent_waiters_first():
+    from app.data.angel_pool import _PriorityLock
+
+    lock = _PriorityLock()
+    await lock.acquire(3)
+    order: list[int] = []
+
+    async def waiter(p):
+        await lock.acquire(p)
+        order.append(p)
+        lock.release()
+
+    tasks = [asyncio.create_task(waiter(p)) for p in (4, 3, 1, 0)]
+    await asyncio.sleep(0)
+    lock.release()
+    await asyncio.gather(*tasks)
+    assert order == [0, 1, 3, 4]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_masks_client_ids_and_counts_calls():
+    pool = AngelAccountPool(_accounts("a1"))
+    _patch_logins(pool)
+    await pool.execute("getMarketData", lambda c: {"status": True})
+    snap = pool.snapshot()
+    acct = snap["accounts"][0]
+    assert acct["endpoints"]["quote"]["ok"] == 1
+    assert acct["endpoints"]["quote"]["last_minute"] == 1
+    assert "password" not in str(snap) and "totp" not in str(snap)

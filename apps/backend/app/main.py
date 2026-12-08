@@ -941,6 +941,15 @@ async def _consume_feed(app: FastAPI) -> None:
                             if now.time() <= _MCoa and bucket != last_idx_oi_bucket:
                                 should_persist = True
 
+                        # Never stamp data onto a bucket that ended while the
+                        # REST fallback was running: that bucket stays missing.
+                        if should_persist and not is_1540 and floor_to_bucket(_dtoa.now(_IStoa)) != bucket:
+                            logger.warning(
+                                "index-OI %s bucket ended before its data arrived; left missing",
+                                bucket.strftime("%H:%M"),
+                            )
+                            should_persist = False
+
                         if should_persist:
                             try:
                                 snapshot = {}
@@ -1304,7 +1313,9 @@ async def _consume_feed(app: FastAPI) -> None:
                 )
                 if syms:
                     try:
-                        data = await source.fetch_stock_option_oi(_soi_spots(), symbols=set(syms))
+                        from app.data.angel_pool import angel_priority as _prio
+                        with _prio(2):  # stock a user is viewing: ahead of the full sweep
+                            data = await source.fetch_stock_option_oi(_soi_spots(), symbols=set(syms))
                         n = await _soi_save(data, "focus")
                         logger.info(
                             "stock-OI focus %s: %d/%d saved (%.1fs)",

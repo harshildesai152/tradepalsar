@@ -61,7 +61,23 @@ class Settings(BaseSettings):
     # 4,800/hour. Calls over budget wait in a queue; nothing is dropped.
     angel_rest_min_interval_ms: int = 750
     angel_rest_max_per_min: int = 80
-    angel_rest_max_per_hour: int = 4800
+    angel_rest_max_per_hour: int = 4000
+    # Per-endpoint caps per account, on top of the combined one above. Angel
+    # throttles below its published caps (10/s-500/min-5000/h quote,
+    # 3/s-180/min-5000/h candles), so these sit far under them.
+    angel_rest_quote_interval_ms: int = 1500
+    angel_rest_quote_per_min: int = 30
+    angel_rest_quote_per_hour: int = 2000
+    angel_rest_candle_interval_ms: int = 1000
+    angel_rest_candle_per_min: int = 60
+    angel_rest_candle_per_hour: int = 2000
+    # Stop routing to an account once this share of an endpoint budget is used
+    # (while another account has more room): 0.8 = switch before 80%.
+    angel_rest_soft_threshold: float = 0.8
+    # After a throttle: cool that account x endpoint, then half speed this long.
+    angel_rest_reduced_seconds: int = 600
+    # Akamai "Access Denied" (IP block): pause that endpoint on all accounts.
+    angel_rest_access_denied_pause_seconds: int = 120
 
     # --- Live WebSocket feed (SmartWebSocketV2) -------------------------------
     # Angel allows 3 WS connections per client code, 1000 (token, mode) pairs
@@ -139,6 +155,40 @@ class Settings(BaseSettings):
             for n, k, c, p, t in raw
             if all([k, c, p, t])
         ]
+
+    @property
+    def angel_rest_accounts(self) -> list[dict[str, str]]:
+        """Every fully specified account, for the single REST router.
+
+        One router serves index OI, stock OI, quotes and candles alike, so idle
+        capacity on any account is usable by any workload.
+        """
+        raw = [
+            ("primary", self.angel_api_key, self.angel_client_id,
+             self.angel_password, self.angel_totp_secret),
+            ("secondary", self.angel_api_key_2, self.angel_client_id_2,
+             self.angel_password_2, self.angel_totp_secret_2),
+            ("extra-3", self.angel_api_key_3, self.angel_client_id_3,
+             self.angel_password_3, self.angel_totp_secret_3),
+            ("extra-4", self.angel_api_key_4, self.angel_client_id_4,
+             self.angel_password_4, self.angel_totp_secret_4),
+            ("extra-5", self.angel_api_key_5, self.angel_client_id_5,
+             self.angel_password_5, self.angel_totp_secret_5),
+        ]
+        return [
+            {"name": n, "api_key": k, "client_id": c, "password": p, "totp_secret": t}
+            for n, k, c, p, t in raw
+            if all([k, c, p, t])
+        ]
+
+    @property
+    def angel_rest_endpoint_limits(self) -> dict[str, tuple[float, int, int]]:
+        return {
+            "quote": (self.angel_rest_quote_interval_ms / 1000.0,
+                      self.angel_rest_quote_per_min, self.angel_rest_quote_per_hour),
+            "candle": (self.angel_rest_candle_interval_ms / 1000.0,
+                       self.angel_rest_candle_per_min, self.angel_rest_candle_per_hour),
+        }
 
     # Market timings (IST). Stored as "HH:MM" strings, parsed in core.timeframes.
     market_open: str = "09:15"

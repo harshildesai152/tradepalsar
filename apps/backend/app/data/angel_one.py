@@ -94,28 +94,26 @@ class AngelOneDataSource:
         self.settings = get_settings()
         self.sector_map_file = Path(sector_map_file)
         self._smart = None          # SmartConnect client (for the WS feed/login)
-        # Dual independent pools with strict zero cross-failover:
-        #   _oi_pool     – dedicated Primary credentials, used ONLY by
-        #                  the 3-minute OI analytics pipeline.
-        #   _general_pool – dedicated Secondary credentials, used by ALL
-        #                  other Angel REST workloads (backfill, quotes,
-        #                  day high/low, etc.).  Never touches OI creds.
-        self._oi_pool = AngelAccountPool(
-            self.settings.angel_oi_account,
-            cooldown_seconds=self.settings.angel_account_cooldown_seconds,
-            name="Angel-OI",
-            min_interval=self.settings.angel_rest_min_interval_ms / 1000.0,
-            max_per_min=self.settings.angel_rest_max_per_min,
-            max_per_hour=self.settings.angel_rest_max_per_hour,
+        # ONE router for every Angel REST call (index OI, stock OI, quotes,
+        # candles) over every configured account: each call goes to the
+        # account with the most headroom for that endpoint, before any limit
+        # is reached. `_oi_pool` / `_general_pool` are kept as aliases so the
+        # call sites read as before; they are the same router.
+        st = self.settings
+        self._rest_pool = AngelAccountPool(
+            st.angel_rest_accounts,
+            cooldown_seconds=st.angel_account_cooldown_seconds,
+            name="Angel-REST",
+            min_interval=st.angel_rest_min_interval_ms / 1000.0,
+            max_per_min=st.angel_rest_max_per_min,
+            max_per_hour=st.angel_rest_max_per_hour,
+            endpoint_limits=st.angel_rest_endpoint_limits,
+            soft_headroom=max(0.0, 1.0 - st.angel_rest_soft_threshold),
+            reduced_seconds=st.angel_rest_reduced_seconds,
+            access_denied_pause=st.angel_rest_access_denied_pause_seconds,
         )
-        self._general_pool = AngelAccountPool(
-            self.settings.angel_general_account,
-            cooldown_seconds=self.settings.angel_account_cooldown_seconds,
-            name="Angel-General",
-            min_interval=self.settings.angel_rest_min_interval_ms / 1000.0,
-            max_per_min=self.settings.angel_rest_max_per_min,
-            max_per_hour=self.settings.angel_rest_max_per_hour,
-        )
+        self._oi_pool = self._rest_pool
+        self._general_pool = self._rest_pool
         self._ws = None             # SmartWebSocketV2 client
         # "INDEX:EXPIRY" -> trading day the prev_day_oi baseline closed on.
         self.prev_oi_date: dict[str, object] = {}
@@ -254,12 +252,14 @@ class AngelOneDataSource:
         index board, WS-stall fallback). Checks both pools: low only if
         _general_pool AND _oi_pool are drained.
         """
-        general = await self._general_pool.budget_low(threshold, priority)
-        oi = await self._oi_pool.budget_low(threshold, priority)
-        return general and oi
+        return await self._rest_pool.budget_low(threshold, priority)
+
+    def rest_snapshot(self) -> dict:
+        """Per-account / per-endpoint REST load and health (no secrets)."""
+        return self._rest_pool.snapshot()
 
     async def _execute_retry_once(self, pool, op: str, fn, retry_on_rate_limit: bool = False,
-                                  max_wait: float = 45.0):
+                                  max_wait: float = 45.0, priority: int | None = None):
         """pool.execute() with ONE extra attempt if Angel throttles the call.
 
         Without it a single AB1021 left that batch's strikes out of the bucket.
@@ -267,13 +267,16 @@ class AngelOneDataSource:
         onto the wrong (next) 3-minute bucket.
         """
         try:
-            return await pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit)
+            return await pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit, priority=priority)
         except Exception as e:  # noqa: BLE001 -- only throttles are retried
             if not (is_rate_limited(e) or "rate-limited" in str(e)):
                 raise
-            logger.info("%s throttled; one in-bucket retry", op)
+            # The router has already cooled the throttled account, so this
+            # retry lands on another account with room.
+            logger.info("%s throttled; one in-bucket retry on another account", op)
             return await asyncio.wait_for(
-                pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit), timeout=max_wait)
+                pool.execute(op, fn, retry_on_rate_limit=retry_on_rate_limit, priority=priority),
+                timeout=max_wait)
 
     async def wait_for_rest_budget(self, max_wait: float = 60.0, threshold: float = 40.0) -> None:
         """Wait (bounded) until the REST budget has headroom, then return.
@@ -721,6 +724,7 @@ class AngelOneDataSource:
                 self._oi_pool, "getMarketData:OI",
                 lambda c, ex=exchange, toks=tokens[i:i + 50]:
                     c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
+                priority=1,  # index-OI bucket: ahead of sweeps and backfill
             )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 fetched[str(d.get("symbolToken"))] = d
@@ -854,6 +858,7 @@ class AngelOneDataSource:
                 lambda c, ex=exchange, toks=all_tokens[i:i + 50]:
                     c.getMarketData(mode="FULL", exchangeTokens={ex: toks}),
                 retry_on_rate_limit=retry_on_rate_limit,
+                priority=1,  # index-OI bucket: ahead of sweeps and backfill
             )
             for d in ((md.get("data") or {}).get("fetched") or []):
                 fetched[str(d.get("symbolToken"))] = d
@@ -1591,7 +1596,7 @@ class AngelOneDataSource:
         for attempt in range(2):
             try:
                 return await asyncio.wait_for(
-                    self._general_pool.execute(op, fn, retry_on_rate_limit=False),
+                    self._general_pool.execute(op, fn, retry_on_rate_limit=False, priority=0),
                     timeout=self._FUT_CALL_TIMEOUT_S,
                 )
             except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001

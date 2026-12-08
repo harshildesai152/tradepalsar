@@ -1002,3 +1002,13 @@ async def stock_candles(
         "opening_range": payload[0] if payload else None,
         "candles": payload,
     }
+
+
+@router.get("/ops/angel")
+async def angel_ops(request: Request) -> dict:
+    """Angel REST router health: per account and per endpoint load, headroom,
+    throttles and cool-downs. Never includes credentials (client ids masked)."""
+    source = request.app.state.data_source
+    if not hasattr(source, "rest_snapshot"):
+        return {"pool": None, "accounts": []}
+    return source.rest_snapshot()
