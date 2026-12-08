@@ -26,9 +26,30 @@ export const apiClient = axios.create({
 const GET_RETRIES = 1;
 const RETRY_BASE_MS = 1500;
 
-// Request interceptor to attach access token
+// Render's edge proxy answers 429 (before our app sees the request) when the
+// dashboards' pollers burst together. One shared cooldown makes EVERY caller
+// back off instead of each poller hammering the proxy and extending the block.
+// Auth 429s are per-email app limits (OTP cooldown / lockout), so they never
+// set the global cooldown.
+const RATE_LIMIT_DEFAULT_MS = 5000;
+const RATE_LIMIT_MAX_MS = 60000;
+let rateLimitedUntil = 0;
+const isAuthUrl = (url) => (url || "").startsWith("/api/auth/");
+
+function rateLimitCooldownMs(response) {
+  const retryAfter = Number(response?.headers?.["retry-after"]);
+  const ms = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : RATE_LIMIT_DEFAULT_MS;
+  return Math.min(ms, RATE_LIMIT_MAX_MS);
+}
+
+// Request interceptor: wait out an active 429 cooldown, then attach the token
 apiClient.interceptors.request.use(
-  (config) => {
+  async (config) => {
+    const wait = rateLimitedUntil - Date.now();
+    if (wait > 0 && !isAuthUrl(config.url)) {
+      // Jitter so the queued requests don't all fire on the same tick.
+      await new Promise((resolve) => setTimeout(resolve, wait + Math.floor(Math.random() * 1000)));
+    }
     const token = useAuthStore.getState().accessToken;
     if (token) {
       config.headers["Authorization"] = `Bearer ${token}`;
@@ -65,6 +86,16 @@ apiClient.interceptors.response.use(
     // Cancelled requests (ERR_CANCELED from an aborted/superseded call) must
     // never be resurrected.
     const method = (originalRequest?.method || "").toLowerCase();
+
+    if (error.response?.status === 429 && originalRequest && !isAuthUrl(originalRequest.url)) {
+      rateLimitedUntil = Math.max(rateLimitedUntil, Date.now() + rateLimitCooldownMs(error.response));
+      // One retry for GETs; the request interceptor holds it until the cooldown ends.
+      if (method === "get" && !originalRequest._rateLimitRetried) {
+        originalRequest._rateLimitRetried = true;
+        return apiClient(originalRequest);
+      }
+    }
+
     const isColdStart =
       error.code !== "ERR_CANCELED" &&
       (error.code === "ECONNABORTED" || !error.response);

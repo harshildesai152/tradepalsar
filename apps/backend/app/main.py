@@ -1527,6 +1527,7 @@ app.add_middleware(
     allow_credentials="*" not in _cors,  # cannot use credentials with wildcard
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],  # lets the frontend honour 429 cooldowns
 )
 
 from fastapi import Depends  # noqa: E402
