@@ -1,11 +1,15 @@
-"""Journal module: trades (with legs), notes, setups, stats, screenshot upload.
+"""Journal module: trades (with legs), notes, setups, stats, screenshot upload,
+plus a small per-user JSON store and image upload used by the journal page.
 
 All routes are auth-gated via per-route Depends(get_current_user).
 Screenshots are stored as raw bytes in Postgres (no CDN required for MVP) and
-served at GET /api/journal/screenshots/{id}.
+served at GET /api/journal/screenshots/{id}; journal images (daily entries and
+trades) at GET /api/journal/images/{id}.
 """
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
@@ -38,7 +42,7 @@ class LegIn(BaseModel):
 
 
 class TradeIn(BaseModel):
-    market: Literal["STOCK", "OPTION", "FUTURES"]
+    market: Literal["STOCK", "OPTION", "FUTURES", "COMMODITY", "CURRENCY"]
     symbol: str = Field(min_length=1, max_length=64)
     direction: Literal["LONG", "SHORT"]
     target: float | None = None
@@ -64,7 +68,7 @@ class TradeIn(BaseModel):
 
 class NoteIn(BaseModel):
     title: str | None = Field(None, max_length=120)
-    text: str = Field(min_length=1, max_length=10000)
+    text: str = Field("", max_length=10000)  # empty allowed: a note can be title-only
 
 
 class SetupIn(BaseModel):
@@ -73,6 +77,24 @@ class SetupIn(BaseModel):
 
 class ClearBody(BaseModel):
     confirm: bool
+
+
+class StoreIn(BaseModel):
+    value: Any
+
+
+# Keys the journal page may write; anything else is rejected.
+STORE_KEY_RE = re.compile(
+    r"^(settings"
+    r"|day:\d{4}-\d{2}-\d{2}"
+    r"|review:week:\d{4}-\d{2}-\d{2}"
+    r"|review:month:\d{4}-\d{2}"
+    r"|note:\d{1,12}"
+    r"|trade:\d{1,12})$"
+)
+MAX_STORE_VALUE_BYTES = 256 * 1024
+MAX_STORE_KEYS_PER_USER = 20000
+_IMAGE_URL_RE = re.compile(r"^/api/journal/images/(\d+)$")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -167,10 +189,28 @@ async def _legs_for(s, trade_id: int) -> list:
     )).scalars().all())
 
 
-async def _delete_trade_rows(s, trade_id: int) -> None:
-    """Delete a trade and its children (legs + screenshots) explicitly."""
+def _image_ids(urls) -> list[int]:
+    """Journal image ids referenced by a trade's screenshot URL list."""
+    out = []
+    for u in urls or []:
+        m = _IMAGE_URL_RE.match(str(u))
+        if m:
+            out.append(int(m.group(1)))
+    return out
+
+
+async def _delete_trade_rows(s, trade_id: int, user_id: int | None = None, screenshots=None) -> None:
+    """Delete a trade and its children (legs, screenshots, journal images it
+    references, and its journal_store extras) explicitly."""
     await s.execute(delete(models.JournalLeg).where(models.JournalLeg.trade_id == trade_id))
     await s.execute(delete(models.JournalScreenshot).where(models.JournalScreenshot.trade_id == trade_id))
+    if user_id is not None:
+        ids = _image_ids(screenshots)
+        if ids:
+            await s.execute(delete(models.JournalImage).where(
+                models.JournalImage.user_id == user_id, models.JournalImage.id.in_(ids)))
+        await s.execute(delete(models.JournalStore).where(
+            models.JournalStore.user_id == user_id, models.JournalStore.key == f"trade:{trade_id}"))
     await s.execute(delete(models.JournalTrade).where(models.JournalTrade.id == trade_id))
 
 
@@ -443,8 +483,8 @@ async def delete_trade(
 ):
     sm = get_sessionmaker()
     async with sm() as s:
-        await _get_trade_owned(s, trade_id, user.id)
-        await _delete_trade_rows(s, trade_id)
+        trade = await _get_trade_owned(s, trade_id, user.id)
+        await _delete_trade_rows(s, trade_id, user.id, trade.screenshots)
         await s.commit()
         return {"success": True, "data": {"deletedId": trade_id}}
 
@@ -459,6 +499,15 @@ async def clear_trades(
     sm = get_sessionmaker()
     async with sm() as s:
         trade_ids_q = select(models.JournalTrade.id).where(models.JournalTrade.user_id == user.id)
+        shots = (await s.execute(
+            select(models.JournalTrade.screenshots).where(models.JournalTrade.user_id == user.id)
+        )).scalars().all()
+        image_ids = [i for urls in shots for i in _image_ids(urls)]
+        if image_ids:
+            await s.execute(delete(models.JournalImage).where(
+                models.JournalImage.user_id == user.id, models.JournalImage.id.in_(image_ids)))
+        await s.execute(delete(models.JournalStore).where(
+            models.JournalStore.user_id == user.id, models.JournalStore.key.like("trade:%")))
         await s.execute(delete(models.JournalLeg).where(models.JournalLeg.trade_id.in_(trade_ids_q)))
         await s.execute(delete(models.JournalScreenshot).where(models.JournalScreenshot.user_id == user.id))
         result = await s.execute(
@@ -609,6 +658,8 @@ async def delete_note(note_id: int, user: models.User = Depends(get_current_user
         )
         if result.rowcount == 0:
             raise HTTPException(404, detail="Note not found")
+        await s.execute(delete(models.JournalStore).where(
+            models.JournalStore.user_id == user.id, models.JournalStore.key == f"note:{note_id}"))
         await s.commit()
         return {"success": True, "data": {"deletedId": note_id}}
 
@@ -673,6 +724,104 @@ async def delete_setup(name: str, user: models.User = Depends(get_current_user))
         await s.commit()
         setups = await _setups_for(s, user.id)
         return {"success": True, "data": {"setups": setups}}
+
+
+# ── Store endpoints (journal page records) ────────────────────────────────────
+
+@router.get("/store")
+async def list_store(user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        rows = (await s.execute(
+            select(models.JournalStore.key, models.JournalStore.value)
+            .where(models.JournalStore.user_id == user.id)
+        )).all()
+        return {"success": True, "data": {"items": {k: v for k, v in rows}}}
+
+
+@router.put("/store/{key}")
+async def put_store(key: str, body: StoreIn, user: models.User = Depends(get_current_user)):
+    if not STORE_KEY_RE.match(key):
+        raise HTTPException(400, detail="Invalid key")
+    try:
+        size = len(json.dumps(body.value, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError):
+        raise HTTPException(400, detail="Value must be JSON")
+    if size > MAX_STORE_VALUE_BYTES:
+        raise HTTPException(413, detail="Value too large")
+    sm = get_sessionmaker()
+    async with sm() as s:
+        row = (await s.execute(
+            select(models.JournalStore).where(
+                models.JournalStore.user_id == user.id, models.JournalStore.key == key)
+        )).scalar_one_or_none()
+        if row is None:
+            count = (await s.execute(
+                select(func.count()).select_from(models.JournalStore)
+                .where(models.JournalStore.user_id == user.id)
+            )).scalar_one()
+            if count >= MAX_STORE_KEYS_PER_USER:
+                raise HTTPException(409, detail="Too many journal records")
+            s.add(models.JournalStore(user_id=user.id, key=key, value=body.value, updated_at=_NOW()))
+        else:
+            row.value = body.value
+            row.updated_at = _NOW()
+        await s.commit()
+        return {"success": True, "data": {"key": key}}
+
+
+@router.delete("/store/{key}")
+async def delete_store(key: str, user: models.User = Depends(get_current_user)):
+    if not STORE_KEY_RE.match(key):
+        raise HTTPException(400, detail="Invalid key")
+    sm = get_sessionmaker()
+    async with sm() as s:
+        await s.execute(delete(models.JournalStore).where(
+            models.JournalStore.user_id == user.id, models.JournalStore.key == key))
+        await s.commit()
+        return {"success": True, "data": {"deletedKey": key}}
+
+
+# ── Journal image endpoints ───────────────────────────────────────────────────
+
+@router.post("/images", status_code=201)
+async def upload_image(file: UploadFile = File(...), user: models.User = Depends(get_current_user)):
+    if file.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(400, detail="Only jpeg, png, webp allowed")
+    data = await file.read()
+    if len(data) > MAX_SCREENSHOT_BYTES:
+        raise HTTPException(400, detail="File exceeds 5 MB")
+    sm = get_sessionmaker()
+    async with sm() as s:
+        img = models.JournalImage(user_id=user.id, data=data, content_type=file.content_type, created_at=_NOW())
+        s.add(img)
+        await s.commit()
+        await s.refresh(img)
+        return {"success": True, "data": {"imageId": img.id, "url": f"/api/journal/images/{img.id}"}}
+
+
+@router.get("/images/{image_id}")
+async def serve_image(image_id: int, user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        img = (await s.execute(
+            select(models.JournalImage).where(
+                models.JournalImage.id == image_id, models.JournalImage.user_id == user.id)
+        )).scalar_one_or_none()
+        if img is None:
+            raise HTTPException(404)
+        return Response(content=img.data, media_type=img.content_type,
+                        headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.delete("/images/{image_id}")
+async def delete_image(image_id: int, user: models.User = Depends(get_current_user)):
+    sm = get_sessionmaker()
+    async with sm() as s:
+        await s.execute(delete(models.JournalImage).where(
+            models.JournalImage.id == image_id, models.JournalImage.user_id == user.id))
+        await s.commit()
+        return {"success": True}
 
 
 # ── Stats endpoint ────────────────────────────────────────────────────────────
