@@ -10,6 +10,7 @@ that re-runs in the same day overwrites rather than duplicating.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 
@@ -919,14 +920,6 @@ async def load_index_oi_history(
                 .all()
             )
 
-    # Standardize timezone post-filtering to guarantee wall-clock IST accuracy
-    if lo is not None:
-        summary = [r for r in summary if r.bucket.astimezone(IST) >= lo]
-        strikes = [r for r in strikes if r.bucket.astimezone(IST) >= lo]
-    if hi is not None:
-        summary = [r for r in summary if r.bucket.astimezone(IST) <= hi]
-        strikes = [r for r in strikes if r.bucket.astimezone(IST) <= hi]
-
     def _sum(r):
         b_dt = r.bucket.astimezone(IST)
         if b_dt.time().hour == 15 and b_dt.time().minute == 39:
@@ -978,15 +971,30 @@ async def load_index_oi_history(
     # (yesterday's total, as Sensibull shows) before folding. Rows stored with
     # the old WebSocket-% baseline are corrected on read; expiries with no
     # stored close keep their stored values. See app/engine/oi_prev_close.py.
-    raw_summary = [_sum(r) for r in summary]
-    raw_strikes = [_strk(r) for r in strikes]
+    # The row loops below are pure CPU over thousands of strike rows; on
+    # Render's 0.1 CPU they held the event loop past /api/health's 5s timeout.
+    # Same steps, same order, just in a worker thread.
+    def _to_raw(summary, strikes):
+        # Standardize timezone post-filtering to guarantee wall-clock IST accuracy
+        if lo is not None:
+            summary = [r for r in summary if r.bucket.astimezone(IST) >= lo]
+            strikes = [r for r in strikes if r.bucket.astimezone(IST) >= lo]
+        if hi is not None:
+            summary = [r for r in summary if r.bucket.astimezone(IST) <= hi]
+            strikes = [r for r in strikes if r.bucket.astimezone(IST) <= hi]
+        return [_sum(r) for r in summary], [_strk(r) for r in strikes]
+
+    def _rebase_and_fold(raw_summary, raw_strikes, bases):
+        rebase_history(raw_summary, raw_strikes, bases)
+        return fold_summary(raw_summary, interval), fold_strikes(raw_strikes, interval)
+
+    raw_summary, raw_strikes = await asyncio.to_thread(_to_raw, summary, strikes)
     bases = await index_prev_close_bases(
         index_name, {r["expiry"] for r in raw_summary} | {r["expiry"] for r in raw_strikes}, td
     )
-    rebase_history(raw_summary, raw_strikes, bases)
-
-    summary_rows = fold_summary(raw_summary, interval)
-    strike_rows = fold_strikes(raw_strikes, interval)
+    summary_rows, strike_rows = await asyncio.to_thread(
+        _rebase_and_fold, raw_summary, raw_strikes, bases
+    )
 
     return {
         "index": index_name,

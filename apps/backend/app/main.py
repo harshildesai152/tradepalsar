@@ -883,7 +883,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                 _ensure_prev_close(index, ram_chain.get("expiry", ""))
                                 # Index spot from the indices feed, not the option cache.
                                 ram_chain["spot"] = orch.indices.get(index, {}).get("ltp") or ram_chain.get("spot", 0.0)
-                                orch.update_oi_analytics(index, ram_chain)
+                                await asyncio.to_thread(orch.update_oi_analytics, index, ram_chain)  # CPU-heavy: keep the loop free
                                 fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, ram_chain)
                                 continue
 
@@ -915,12 +915,12 @@ async def _consume_feed(app: FastAPI) -> None:
                                         index, target_expiries, strikes_around=None, spot=spot
                                     )
                                     if chain.get("strikes_by_expiry"):
-                                        orch.update_oi_analytics(index, chain)
+                                        await asyncio.to_thread(orch.update_oi_analytics, index, chain)  # CPU-heavy: keep the loop free
                                         fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
                                 else:
                                     chain = await source.fetch_option_chain(index, strikes_around=None, spot=spot)
                                     if chain.get("strikes"):
-                                        orch.update_oi_analytics(index, chain)
+                                        await asyncio.to_thread(orch.update_oi_analytics, index, chain)  # CPU-heavy: keep the loop free
                                         fetched_analytics_this_bucket[index] = orch.state.oi_analytics.get(index, chain)
                         except Exception as e:
                             if is_rate_limited(e):
@@ -1081,7 +1081,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                 "strikes_by_expiry": {ws_chain.get("expiry", ""): ws_chain.get("strikes", [])},
                                 "as_of": ws_chain.get("as_of"),
                             }
-                            orch.update_oi_analytics(index, chain)
+                            await asyncio.to_thread(orch.update_oi_analytics, index, chain)  # CPU-heavy: keep the loop free
                             ws_snap[index] = orch.state.oi_analytics.get(index, chain)
                         except Exception:
                             logger.exception("OI history collector (WS) failed for %s", index)
@@ -1116,7 +1116,7 @@ async def _consume_feed(app: FastAPI) -> None:
                             )
                             if not chain.get("strikes_by_expiry"):
                                 continue
-                            orch.update_oi_analytics(index, chain)
+                            await asyncio.to_thread(orch.update_oi_analytics, index, chain)  # CPU-heavy: keep the loop free
                             stamp = floor_to_bucket(_dtcol.now(_ISTcol))
                             if stamp != bucket and stamp.time() > _MCcol:
                                 stamp = bucket  # finished after the close: keep its own bucket

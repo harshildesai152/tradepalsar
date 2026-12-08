@@ -16,6 +16,7 @@ the user's instruction that they are separate subsystems.
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timedelta
 
 from app.core.timeframes import CZ_START, IST, Timeframe
@@ -95,6 +96,8 @@ class Orchestrator:
         self.feed_source: str = "websocket"  # "websocket" | "rest_fallback"
         # In-progress fallback minute aggregation (when REST-polling LTP).
         self._fallback_building: dict[str, dict] = {}
+        # Serializes update_oi_analytics across worker threads.
+        self._oi_lock = threading.Lock()
 
     # --- ingestion ------------------------------------------------------------
 
@@ -399,6 +402,12 @@ class Orchestrator:
         return rebase_strikes(rows, base), "prev_close"
 
     def update_oi_analytics(self, index: str, chain: dict) -> None:
+        # Callers run this in worker threads (CPU-heavy); the lock keeps two
+        # loops updating the same index one at a time, as on the event loop.
+        with self._oi_lock:
+            self._update_oi_analytics(index, chain)
+
+    def _update_oi_analytics(self, index: str, chain: dict) -> None:
         """Fold a fresh option chain into PCR/MaxPain analytics + append a
         build-up snapshot for the intraday time series.
 

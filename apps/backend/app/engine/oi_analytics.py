@@ -76,19 +76,31 @@ def max_pain(strikes: list[StrikeRow]) -> float:
     """
     if not strikes:
         return 0.0
-    ks = [s.strike for s in strikes]
-    best_k, best_pain = ks[0], None
-    for expiry_price in ks:
-        pain = 0.0
-        for s in strikes:
-            # Calls ITM below expiry price pay (expiry - strike) * call_oi.
-            if expiry_price > s.strike:
-                pain += (expiry_price - s.strike) * s.call_oi
-            # Puts ITM above expiry price pay (strike - expiry) * put_oi.
-            if expiry_price < s.strike:
-                pain += (s.strike - expiry_price) * s.put_oi
+    # O(n log n) with prefix sums instead of the O(n^2) double loop, which ran
+    # ~27 chains x 260^2 every 30s on the event loop and starved /api/health on
+    # Render's 0.1 CPU. Same candidates, same order, same strict-< tie rule.
+    #   pain(E) = sum_{K<E} (E-K)*call_oi + sum_{K>E} (K-E)*put_oi
+    from bisect import bisect_left, bisect_right
+
+    rows = sorted((s.strike, s.call_oi, s.put_oi) for s in strikes)
+    ks_sorted = [k for k, _, _ in rows]
+    c_cnt, c_w, p_cnt, p_w = [0.0], [0.0], [0.0], [0.0]  # prefix sums
+    for k, c, p in rows:
+        c_cnt.append(c_cnt[-1] + c)
+        c_w.append(c_w[-1] + c * k)
+        p_cnt.append(p_cnt[-1] + p)
+        p_w.append(p_w[-1] + p * k)
+
+    best_k, best_pain = strikes[0].strike, None
+    for s in strikes:
+        e = s.strike
+        lo = bisect_left(ks_sorted, e)   # rows[:lo] have K < E (calls ITM)
+        hi = bisect_right(ks_sorted, e)  # rows[hi:] have K > E (puts ITM)
+        pain = (e * c_cnt[lo] - c_w[lo]) + (
+            (p_w[-1] - p_w[hi]) - e * (p_cnt[-1] - p_cnt[hi])
+        )
         if best_pain is None or pain < best_pain:
-            best_pain, best_k = pain, expiry_price
+            best_pain, best_k = pain, e
     return best_k
 
 

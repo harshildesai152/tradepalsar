@@ -345,9 +345,12 @@ async def load_history_gzip(app, orch, req: HistoryRequest, *, refresh: bool = F
         result.setdefault("synthesized", False)
         result.setdefault("missing_expiries", [])
         result.pop("bucket_cache", None)
-        body = gzip.compress(
-            json.dumps(result, separators=(",", ":"), default=_json_default).encode(),
-            compresslevel=5,
+        # Serialize + gzip in a thread: seconds of CPU on Render's 0.1 CPU.
+        body = await asyncio.to_thread(
+            lambda: gzip.compress(
+                json.dumps(result, separators=(",", ":"), default=_json_default).encode(),
+                compresslevel=5,
+            )
         )
         if result.get("summary"):  # never pin an empty answer
             now = _mono.monotonic()
