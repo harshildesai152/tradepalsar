@@ -1698,6 +1698,16 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        # Close the Angel WebSockets FIRST, bounded to 3s: if Render kills the
+        # process before the rest of shutdown finishes, sockets left open keep
+        # using the account's 3-socket limit and the next process is refused.
+        close_ws = getattr(app.state.data_source, "close_ws", None)
+        if close_ws is not None:
+            try:
+                closed = await asyncio.wait_for(asyncio.to_thread(close_ws), timeout=3)
+                logger.info("Shutdown: closed %d Angel WebSocket(s)", closed)
+            except Exception:
+                logger.exception("Shutdown: closing Angel WebSockets failed")
         scheduler.shutdown(wait=False)
         for t in app.state.tasks:
             t.cancel()
