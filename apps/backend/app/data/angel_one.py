@@ -257,6 +257,8 @@ class AngelOneDataSource:
         return await self._general_pool.execute(
             "getMarketData",
             lambda c: c.getMarketData(mode=mode, exchangeTokens=exchange_tokens),
+            # Two loops asking for the same tokens at once share one request.
+            dedupe_key=(mode, tuple(sorted((k, tuple(v)) for k, v in exchange_tokens.items()))),
         )
 
     async def rest_budget_low(self, threshold: float = 40.0, priority: str = "LOW") -> bool:

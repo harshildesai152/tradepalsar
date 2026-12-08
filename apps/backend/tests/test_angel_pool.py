@@ -479,3 +479,68 @@ def test_request_log_drains_completed_minutes_only():
     assert len(rows) == 1
     assert rows[0]["count"] == 3 and rows[0]["account"] == "a1" and rows[0]["p95_ms"] == 30.0
     assert stats.drain_minutes() == []
+
+
+@pytest.mark.asyncio
+async def test_identical_concurrent_calls_share_one_request():
+    pool = AngelAccountPool(_accounts("a1"))
+    _patch_logins(pool)
+    calls = {"n": 0}
+
+    def fn(_client):
+        calls["n"] += 1
+        time.sleep(0.05)
+        return {"status": True}
+
+    results = await asyncio.gather(*(
+        pool.execute("getMarketData", fn, dedupe_key=("FULL", "NSE", "1")) for _ in range(5)
+    ))
+    assert calls["n"] == 1 and all(r == {"status": True} for r in results)
+
+
+@pytest.mark.asyncio
+async def test_failed_login_takes_account_out_of_rotation_only():
+    pool = AngelAccountPool(_accounts("a1", "a2"))
+    _patch_logins(pool)
+    _fast_gates(pool)
+
+    def bad_login():
+        raise RuntimeError("Angel login failed: invalid totp")
+
+    pool._accounts[0]._login_sync = bad_login
+    seen: list[str] = []
+
+    def fn(client):
+        seen.append(client.name)
+        return {"status": True}
+
+    for _ in range(3):
+        await pool.execute("getMarketData", fn)
+    assert seen == ["a2"] * 3
+    assert pool._accounts[0].auth_status == "auth_failed"
+    assert not pool._accounts[0].is_available(time.monotonic(), "quote")
+
+
+@pytest.mark.asyncio
+async def test_long_waiting_low_priority_is_not_starved():
+    from app.data.angel_pool import _PriorityLock
+
+    lock = _PriorityLock()
+    await lock.acquire(0)
+    order: list[str] = []
+
+    async def waiter(name, p):
+        await lock.acquire(p)
+        order.append(name)
+        lock.release()
+
+    old = asyncio.create_task(waiter("backfill", 4))
+    await asyncio.sleep(0)
+    # Pretend the backfill has waited 3 minutes.
+    for seq in list(lock._enqueued):
+        lock._enqueued[seq] -= 180
+    fresh = asyncio.create_task(waiter("index-oi", 1))
+    await asyncio.sleep(0)
+    lock.release()
+    await asyncio.gather(old, fresh)
+    assert order == ["backfill", "index-oi"]

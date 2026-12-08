@@ -64,6 +64,7 @@ import heapq
 import itertools
 import logging
 import random
+import threading
 import time
 from collections import deque
 from contextlib import contextmanager
@@ -225,13 +226,16 @@ class _PriorityLock:
         self._locked = False
         self._waiters: list[tuple[int, int, asyncio.Future]] = []
         self._seq = itertools.count()
+        self._enqueued: dict[int, float] = {}
 
     async def acquire(self, priority: int = 3) -> None:
         if not self._locked and not self._waiters:
             self._locked = True
             return
         fut = asyncio.get_running_loop().create_future()
-        heapq.heappush(self._waiters, (priority, next(self._seq), fut))
+        seq = next(self._seq)
+        self._enqueued[seq] = time.monotonic()
+        heapq.heappush(self._waiters, (priority, seq, fut))
         try:
             await fut
         except BaseException:
@@ -240,12 +244,24 @@ class _PriorityLock:
                 self.release()
             raise
 
+    # Anti-starvation: every AGING_SECONDS a waiter has queued counts as one
+    # priority level better, so a backfill (4) waiting 2 min outranks a fresh
+    # index-OI call (1) and low-priority work always moves.
+    AGING_SECONDS = 30.0
+
     def release(self) -> None:
-        while self._waiters:
-            _p, _s, fut = heapq.heappop(self._waiters)
-            if not fut.done():
-                fut.set_result(True)  # ownership passes straight to that waiter
-                return
+        self._waiters = [w for w in self._waiters if not w[2].done()]
+        if self._waiters:
+            now = time.monotonic()
+            best = min(
+                self._waiters,
+                key=lambda w: (w[0] - (now - self._enqueued.get(w[1], now)) / self.AGING_SECONDS, w[1]),
+            )
+            self._waiters.remove(best)
+            heapq.heapify(self._waiters)
+            self._enqueued.pop(best[1], None)
+            best[2].set_result(True)  # ownership passes straight to that waiter
+            return
         self._locked = False
 
 
@@ -349,6 +365,8 @@ class _Account:
         self._cooling: dict[str, float] = {}
         self._reduced: dict[str, float] = {}
         self.inflight = 0  # calls picked for this account, not yet sent
+        self.auth_failures = 0
+        self.auth_status = "not_logged_in"
 
     # Back-compat: the soonest-blocking cool-down across endpoints.
     @property
@@ -382,14 +400,27 @@ class _Account:
         if reduced_for:
             self._reduced[family] = max(self._reduced.get(family, 0.0), until + reduced_for)
 
+    # loginByPassword is capped at 1/s: logins across ALL accounts are spaced.
+    _LOGIN_SPACING = 1.5
+    _login_gate = threading.Lock()
+    _last_login_at = 0.0
+
     def _login_sync(self):
         """Blocking SmartAPI login. Run in a worker thread by `client()`."""
         import pyotp
         from SmartApi import SmartConnect  # type: ignore
 
-        client = SmartConnect(api_key=self.api_key)
-        totp = pyotp.TOTP(self.totp_secret).now()
-        data = client.generateSession(self.client_id, self.password, totp)
+        cls = _Account
+        with cls._login_gate:
+            wait = cls._LOGIN_SPACING - (time.monotonic() - cls._last_login_at)
+            if wait > 0:
+                time.sleep(wait)
+            try:
+                client = SmartConnect(api_key=self.api_key)
+                totp = pyotp.TOTP(self.totp_secret).now()
+                data = client.generateSession(self.client_id, self.password, totp)
+            finally:
+                cls._last_login_at = time.monotonic()
         if not data.get("status"):
             raise RuntimeError(
                 f"Angel login failed for account '{self.name}': {data.get('message')}"
@@ -408,7 +439,20 @@ class _Account:
             if force:
                 self._client = None
             if self._client is None:
-                self._client = await asyncio.to_thread(self._login_sync)
+                try:
+                    self._client = await asyncio.to_thread(self._login_sync)
+                except Exception:
+                    # Auth failure: keep this account out of rotation with
+                    # backoff 60 s, 120 s ... 15 min; the others carry on.
+                    self.auth_failures += 1
+                    pause = min(900.0, 60.0 * 2 ** (self.auth_failures - 1))
+                    self.park(pause, "*")
+                    self.auth_status = "auth_failed"
+                    logger.warning("Angel login failed (account=%s %s); out of rotation for %.0fs",
+                                   self.name, self.masked_id, pause)
+                    raise
+                self.auth_failures = 0
+                self.auth_status = "ok"
             return self._client
 
 
@@ -495,6 +539,7 @@ class AngelAccountPool:
         self._switch_lock = asyncio.Lock()
         self.stats = _Stats()
         self._last_all_limited_log = 0.0
+        self._inflight: dict[Any, asyncio.Future] = {}
         if self._accounts:
             logger.info(
                 "[%s] Angel account pool: %d account(s) [%s]",
@@ -610,6 +655,27 @@ class AngelAccountPool:
         retry_on_rate_limit: bool = True,
         priority: int | None = None,
         deadline: float | None = None,
+        dedupe_key: Any = None,
+    ) -> Any:
+        """Route one call; identical concurrent calls (same `dedupe_key`)
+        share a single Angel request and its result."""
+        if dedupe_key is None:
+            return await self._execute(op, fn, retry_on_rate_limit, priority, deadline)
+        key = (endpoint_family(op), dedupe_key)
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.ensure_future(self._execute(op, fn, retry_on_rate_limit, priority, deadline))
+            self._inflight[key] = task
+            task.add_done_callback(lambda _t, k=key: self._inflight.pop(k, None))
+        return await asyncio.shield(task)
+
+    async def _execute(
+        self,
+        op: str,
+        fn: Callable[[Any], Any],
+        retry_on_rate_limit: bool = True,
+        priority: int | None = None,
+        deadline: float | None = None,
     ) -> Any:
         """Run one Angel REST call through the router and return its result.
 
@@ -634,9 +700,14 @@ class AngelAccountPool:
             acct = await self._acquire(family, deadline)
             await self._wait_gates(acct, family, prio, deadline)
 
-            t0 = time.monotonic()
             try:
                 client = await acct.client()
+            except Exception as e:  # noqa: BLE001 -- login failed: next account
+                last_err = e
+                self.stats.record(acct.name, family, "auth")
+                continue
+            t0 = time.monotonic()
+            try:
                 result = await asyncio.to_thread(fn, client)
             except Exception as e:  # noqa: BLE001 -- classified below
                 last_err = e
@@ -729,6 +800,7 @@ class AngelAccountPool:
                 "account": a.name,
                 "client": a.masked_id,
                 "logged_in": a._client is not None,
+                "auth_status": a.auth_status,
                 "combined_headroom_pct": round(100 * a.gate.headroom(now), 1),
                 "endpoints": eps,
             })
