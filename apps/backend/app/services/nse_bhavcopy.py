@@ -155,7 +155,9 @@ async def fetch_bhavcopy(d: date, timeout: float = 30.0) -> str | None:
     if res.status_code in (403, 404):
         return None
     res.raise_for_status()
-    return unzip_csv(res.content)
+    import asyncio
+
+    return await asyncio.to_thread(unzip_csv, res.content)
 
 
 # --- applying it -------------------------------------------------------------
@@ -216,7 +218,10 @@ async def apply_official_baselines(trade_date: date, fetch=fetch_bhavcopy) -> di
     if text is None:
         logger.info("bhavcopy %s not published yet", trade_date)
         return {"status": "not_published", "date": str(trade_date)}
-    rows = baselines_for(parse_stock_options(text), trade_date)
+    import asyncio
+
+    # ~3 s of CSV parsing: off the event loop so live feeds don't stall
+    rows = await asyncio.to_thread(lambda: baselines_for(parse_stock_options(text), trade_date))
     keep, skipped = filter_against_captured(rows, captured)
     if skipped and len(skipped) > max(5, len(keep)):
         logger.error(
