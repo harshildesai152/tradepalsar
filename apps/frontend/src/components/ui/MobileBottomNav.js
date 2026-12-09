@@ -1,7 +1,7 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
+import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 
 // The mobile bottom tab bar used by the main dashboards. The active tab is
 // supplied by the caller; all three tabs navigate via the router.
@@ -40,18 +40,22 @@ const ITEMS = [
 ];
 
 export function MobileBottomNav({ activeId }) {
-  const router = useRouter();
+  // Instant tap feedback + background prefetch (same as the sidebar).
+  const { go, pendingHref } = useMenuNavigation();
   return (
     <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-card border-t border-border flex items-center justify-around px-2 shadow-[0_-4px_12px_rgba(0,0,0,0.05)] select-none">
       {ITEMS.map((item) => {
-        const isActive = item.id === activeId;
+        const isLoading = pendingHref === item.href;
+        const isActive = item.id === activeId || isLoading;
         return (
           <button
             key={item.id}
             type="button"
-            onClick={() => router.push(item.href)}
+            onClick={() => go(item.href)}
+            aria-busy={isLoading || undefined}
             className={cn(
-              "flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-extrabold cursor-pointer transition-all duration-200 flex-1",
+              "flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-extrabold cursor-pointer transition-all duration-150 flex-1 active:scale-95",
+              isLoading && "animate-pulse",
               isActive ? "text-primary border-t-2 border-primary -mt-[2px]" : "text-muted-foreground/80 hover:text-foreground"
             )}
           >

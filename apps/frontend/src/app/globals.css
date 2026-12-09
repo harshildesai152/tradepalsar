@@ -249,3 +249,9 @@
   color: var(--foreground) !important;
   border-color: var(--border) !important;
 }
+
+/* Menu navigation feedback (Sidebar / bottom nav): busy cursor + top progress line */
+html.nav-pending, html.nav-pending * { cursor: progress !important; }
+@keyframes nav-progress { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+.nav-progress-bar { animation: nav-progress 1.1s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .nav-progress-bar { animation: none; width: 100%; opacity: .6; } }
