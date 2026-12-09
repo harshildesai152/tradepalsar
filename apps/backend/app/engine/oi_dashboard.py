@@ -421,7 +421,15 @@ def build_from_prepared(
         "strike_step": step,
         "strike_count": strike_count,
         "strikes": [
-            {"strike": k, "call_oi": round(end_map[k][0]), "put_oi": round(end_map[k][1])}
+            {
+                "strike": k,
+                "call_oi": round(end_map[k][0]),
+                "put_oi": round(end_map[k][1]),
+                # change over the selected window (vs window start, or vs the
+                # previous close); None when no baseline is known
+                "call_chg": round(chg_map.get(k, [0.0, 0.0])[0]) if known else None,
+                "put_chg": round(chg_map.get(k, [0.0, 0.0])[1]) if known else None,
+            }
             for k in shown
         ],
         "flow": {

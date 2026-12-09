@@ -416,7 +416,8 @@ export function MarketDashboard() {
                   // Previous numbers stay on screen (dimmed) while the new window loads.
                   <div className={`oi-data ${dashLoading ? "updating" : ""}`} aria-busy={dashLoading}>
                     <div className="chart-card">
-                      <StrikeChart rows={current.strikes} spot={liveSpot} atm={current.atm_strike} symbol={selectedIndex} />
+                      <StrikeChart rows={current.strikes} spot={liveSpot} atm={current.atm_strike} symbol={selectedIndex}
+                        windowStart={current.baseline === "window" ? current.start_time : null} windowEnd={current.end_time} />
                       <div className="chart-foot">
                         <div className="legend">
                           <span><i style={{ background: "var(--put)" }} />PUT OI</span>

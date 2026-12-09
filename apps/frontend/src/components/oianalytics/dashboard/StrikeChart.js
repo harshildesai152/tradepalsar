@@ -1,23 +1,31 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { fmtNum, niceMax, useWidth } from "./ui";
+import { clockLabel, fmtNum, fmtOI, fmtSignedOI, niceMax, useWidth } from "./ui";
 
-// Lakh axis/tooltip label: 33 -> "33 L", 150 -> "1.50 Cr"
+// Lakh axis label: 33 -> "33 L", 150 -> "1.50 Cr", 0.4 -> "40K"
 const fmtL = (v) => {
   const a = Math.abs(v);
+  if (a < 1) return fmtOI(a * 1e5);
   return a >= 100 ? `${(a / 100).toFixed(2)} Cr` : `${+a.toFixed(1)} L`;
 };
+
+const TT_W = 236; // tooltip width (px), used to keep it beside the hovered strike
 
 /**
  * Strike-wise Call / Put OI. `rows` come straight from the dashboard API
  * ({strike, call_oi, put_oi} in contracts); this only scales them to lakhs.
  */
-export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50" }) {
+export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart = null, windowEnd = null }) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState(null);
   const strikes = useMemo(
-    () => (rows || []).map((r) => ({ k: r.strike, put: (r.put_oi || 0) / 1e5, call: (r.call_oi || 0) / 1e5 })),
+    () => (rows || []).map((r) => ({
+      k: r.strike,
+      put: (r.put_oi || 0) / 1e5, call: (r.call_oi || 0) / 1e5,
+      putOI: r.put_oi || 0, callOI: r.call_oi || 0,
+      putChg: r.put_chg ?? null, callChg: r.call_chg ?? null,
+    })),
     [rows]
   );
   if (!strikes.length) {
@@ -95,12 +103,35 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50" }) {
       {hover !== null && strikes[hover] && (() => {
         const s = strikes[hover];
         const cx = pad.l + hover * band + band / 2;
-        const sw = (col) => <i style={{ display: "inline-block", width: 8, height: 8, borderRadius: 2, background: col, marginRight: 6 }} />;
+        // Beside the hovered strike (never on top of its bars), flipping left near the right edge.
+        const right = cx + 16 + TT_W <= width;
+        const startLbl = windowStart ? `at ${clockLabel(windowStart)}` : "at prev close";
+        const endLbl = windowEnd ? `at ${clockLabel(windowEnd)}` : "now";
+        const side = (name, color, oi, chg) => {
+          const known = chg !== null && chg !== undefined;
+          return (
+            <div className="tt-side" style={{ "--c": color }}>
+              <div className="tt-h"><i className="tt-sw" />{name} OI</div>
+              {known && (
+                <>
+                  <span className="tt-l">{startLbl}</span><b className="num">{fmtOI(oi - chg)}</b>
+                  <span className="tt-l">Change</span>
+                  <b className={`num ${chg > 0 ? "up" : chg < 0 ? "dn" : ""}`}>{chg === 0 ? "0" : fmtSignedOI(chg)}</b>
+                </>
+              )}
+              <span className="tt-l tt-end">{known ? endLbl : "Open interest"}</span><b className="num tt-end">{fmtOI(oi)}</b>
+            </div>
+          );
+        };
         return (
-          <div className="tooltip" style={{ left: Math.min(Math.max(cx, 100), width - 100), top: Math.max(70, y(Math.max(s.put, s.call, 0)) - 10) }}>
-            <div className="num" style={{ fontWeight: 800 }}>Strike {s.k}{s.k === atm && <span className="tag" style={{ marginLeft: 6 }}>ATM</span>}</div>
-            <div className="row"><span>{sw("var(--put)")}Put OI</span><b className="num">{fmtL(s.put)}</b></div>
-            <div className="row"><span>{sw("var(--call)")}Call OI</span><b className="num">{fmtL(s.call)}</b></div>
+          <div className="tooltip strike-tt" style={{
+            width: TT_W, top: pad.t + 4,
+            left: right ? cx + 16 : cx - 16,
+            transform: right ? "none" : "translateX(-100%)",
+          }}>
+            <div className="tt-title num">Strike {s.k}{s.k === atm && <span className="tag">ATM</span>}</div>
+            {side("Put", "var(--put)", s.putOI, s.putChg)}
+            {side("Call", "var(--call)", s.callOI, s.callChg)}
           </div>
         );
       })()}
