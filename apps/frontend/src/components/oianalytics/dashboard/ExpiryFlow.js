@@ -64,7 +64,9 @@ function ChangeBarCard({ side, d, bridgeMax, baseLbl }) {
   const m = SIDES[side];
   const [ref, w] = useWidth();
   const [hov, setHov] = useState(null);
-  const H = 204, pad = { l: 46, r: 6, t: 22, b: 58 };
+  // b leaves room under the deepest unwinding bar for its value chip, so the
+  // chip never runs into the "Put unwinding" label below it.
+  const H = 222, pad = { l: 46, r: 6, t: 22, b: 82 };
   const iw = Math.max(160, w - pad.l - pad.r), ih = H - pad.t - pad.b;
 
   const step = niceMax((d.buildUpVal + d.unwindVal) / 5);
