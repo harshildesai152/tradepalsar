@@ -19,6 +19,33 @@ const ITEM_HREF = {
   Ops: "/ops",
 };
 
+/**
+ * Round ">>" button that brings a collapsed menu back. The shared Header shows
+ * it next to the page title; pages with their own top bar (Sector Scope &
+ * Stocks) put this one in the top-left corner of that bar.
+ */
+export function SidebarExpandButton({ isCollapsed, setIsCollapsed, className }) {
+  if (!isCollapsed) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => setIsCollapsed(false)}
+      title="Show menu"
+      aria-label="Show menu"
+      // Inline so a page's own button reset (e.g. Sector Flux) can't square it off.
+      style={{ borderRadius: 9999, padding: 0 }}
+      className={cn(
+        "hidden md:grid place-items-center w-9 h-9 shrink-0 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-blue-600 hover:border-blue-300 dark:hover:text-blue-400 active:scale-95 shadow-sm transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500",
+        className
+      )}
+    >
+      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+        <path strokeLinecap="round" strokeLinejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+      </svg>
+    </button>
+  );
+}
+
 function NavSpinner() {
   return (
     <svg className="w-3.5 h-3.5 ml-auto shrink-0 animate-spin text-blue-600 dark:text-blue-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -419,25 +446,6 @@ export function Sidebar({
 
   return (
     <>
-    {/* Collapsed menu: a tab on the left edge brings it back on every page,
-        including pages without a header bar (e.g. Sector Scope & Stocks). */}
-    {isCollapsed && (
-      <button
-        type="button"
-        onClick={() => setIsCollapsed(false)}
-        title="Show menu"
-        aria-label="Show menu"
-        className="hidden md:flex fixed left-0 top-1/2 -translate-y-1/2 z-40 flex-col items-center gap-1.5 py-3 pl-1.5 pr-2 rounded-r-xl border border-l-0 border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-card/95 backdrop-blur shadow-md text-blue-600 dark:text-blue-400 hover:pr-3 hover:bg-blue-50 dark:hover:bg-blue-950/40 active:scale-95 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500"
-      >
-        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
-        </svg>
-        <span className="text-[9px] font-extrabold uppercase tracking-wider [writing-mode:vertical-rl] rotate-180">Menu</span>
-        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-        </svg>
-      </button>
-    )}
     {pendingHref && (
       <div className="fixed top-0 left-0 right-0 h-[3px] z-[100] overflow-hidden pointer-events-none" role="progressbar" aria-label="Opening page">
         <div className="h-full w-1/3 bg-gradient-to-r from-blue-400 via-blue-600 to-indigo-500 rounded-r-full nav-progress-bar" />

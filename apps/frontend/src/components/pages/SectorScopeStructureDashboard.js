@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { Sidebar } from "@/components/ui/Sidebar";
+import { Sidebar, SidebarExpandButton } from "@/components/ui/Sidebar";
 import { MobileBottomNav } from "@/components/ui/MobileBottomNav";
 import { apiGet } from "@/lib/api";
 import { pollInterval } from "@/lib/market";
@@ -109,6 +109,7 @@ export function SectorScopeStructureDashboard() {
           onRetry={load}
           marketClosed={!!(res && res.market_closed)}
           defaultSkin={theme === "dark" ? "dark" : "light"}
+          leading={isCollapsed ? <SidebarExpandButton isCollapsed setIsCollapsed={setIsCollapsed} /> : null}
         />
         {/* keep the page's ↑ button above the mobile tab bar (h-16, shown below md) */}
         <style>{`@media (max-width: 767px){ .sx .sx-top{ bottom: 78px; } }`}</style>

@@ -5,7 +5,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { StockLogo } from "@/components/ui/StockLogo";
 import { useTheme } from "@/lib/ThemeContext";
-import { Sidebar } from "@/components/ui/Sidebar";
+import { Sidebar, SidebarExpandButton } from "@/components/ui/Sidebar";
 import { MobileBottomNav } from "@/components/ui/MobileBottomNav";
 
 // Custom TradingView Chart Widget Component
@@ -220,17 +220,7 @@ export function MultiChartsView() {
         {/* Top Header */}
         <header className="h-16 border-b border-border bg-card/50 backdrop-blur-md flex items-center justify-between px-6 shrink-0 relative z-20">
           <div className="flex items-center gap-3">
-            {isCollapsed && (
-              <button 
-                onClick={() => setIsCollapsed(false)}
-                className="hidden md:flex p-1.5 rounded-lg bg-secondary border border-border text-muted-foreground hover:text-foreground cursor-pointer transition-colors shadow-sm focus:outline-none"
-                title="Expand Sidebar"
-              >
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-                </svg>
-              </button>
-            )}
+            <SidebarExpandButton isCollapsed={isCollapsed} setIsCollapsed={setIsCollapsed} />
             <button 
               onClick={handleBack}
               type="button"
