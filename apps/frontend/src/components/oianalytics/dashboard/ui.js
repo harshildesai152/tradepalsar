@@ -30,14 +30,17 @@ export const polar = (cx, cy, r, deg) => {
   return [cx + r * Math.cos(a), cy - r * Math.sin(a)];
 };
 
-// Raw contract count -> "17.21 Cr" / "38.3 L" / "1,234"
+// Raw OI -> "17.21 Cr" / "38.3 L" / "32K" / "8.2K" / "640".
+// Thousands are rounded and shown with K, never as a long raw number.
 export const fmtOI = (n) => {
   const v = Number(n);
   if (!Number.isFinite(v)) return "—";
   const a = Math.abs(v);
   if (a >= 1e7) return `${(a / 1e7).toFixed(2)} Cr`;
   if (a >= 1e5) return `${(a / 1e5).toFixed(1)} L`;
-  return Math.round(a).toLocaleString("en-IN");
+  if (a >= 1e4) return `${Math.round(a / 1e3)}K`;
+  if (a >= 1e3) return `${+(a / 1e3).toFixed(1)}K`;
+  return String(Math.round(a));
 };
 export const signOf = (v) => (v < 0 ? "−" : "+");
 export const fmtSignedOI = (n) => `${signOf(n)}${fmtOI(n)}`;

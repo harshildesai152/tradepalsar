@@ -177,3 +177,13 @@ def test_window_ignores_strikes_missing_at_start_and_mixed_moves():
     assert call["buildup"] == 80 and call["unwinding"] == 50 and call["net"] == 30
     assert put["buildup"] == 60 and put["unwinding"] == 0
     assert call["prev"] == 1529 - 30  # current includes the new strike; its change is 0
+
+
+def test_strike_rows_carry_window_change():
+    summary = [_sum("09:15", "08DEC2026", 1, 1), _sum("10:00", "08DEC2026", 1, 1), _sum("10:30", "08DEC2026", 1, 1)]
+    strikes = [
+        _k("10:00", "08DEC2026", 25550, 200, 300), _k("10:30", "08DEC2026", 25550, 150, 360),
+    ]
+    d = build_dashboard("NIFTY 50", summary, strikes, to_time=time(10, 30), from_time=time(10, 0))
+    row = d["strikes"][0]
+    assert row["call_oi"] == 150 and row["call_chg"] == -50 and row["put_chg"] == 60
