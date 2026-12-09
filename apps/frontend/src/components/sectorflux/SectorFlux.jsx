@@ -4066,7 +4066,7 @@ function ThemeSeg({ skin, setSkin }) {
   );
 }
 
-function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, replayMs, currency, onStockAction, onViewAll, onBulkAction, loadFonts, skin, setSkin }) {
+function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, replayMs, currency, onStockAction, onViewAll, onBulkAction, loadFonts, skin, setSkin, leading }) {
   const demo = data == null;
 
   /* ---- one data source ---- */
@@ -4221,9 +4221,12 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     <>
       <header className="sx-bar" ref={pageTopRef}>
         <div className="sx-bar-in">
-          <div className="sx-brand">
-            <h1>Sector Scope <i>&amp;</i> Stocks</h1>
-            <p>All NSE sectors overview and their stocks</p>
+          <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0 }}>
+            {leading}
+            <div className="sx-brand">
+              <h1>Sector Scope <i>&amp;</i> Stocks</h1>
+              <p>All NSE sectors overview and their stocks</p>
+            </div>
           </div>
           <div className="sx-bar-r">
             <span className="sx-chip" style={{ "--c": status[1] }} title={status[2]}><i className={status[0] === "Live" ? "is-live" : ""} />{status[0]}</span>
@@ -4402,7 +4405,7 @@ function BackTop({ pageRef, cardsRef, scopeRef, originRef }) {
 /* ------------------------------ shell: theme, fonts, loading / error / empty ------------------------------ */
 
 export default function SectorFlux({ data, stocks, performance, benchmark, loading = false, error = null, onRetry, marketClosed = false, replayMs = 1000, currency = "₹",
-  onStockAction, onViewAll, onBulkAction, loadFonts = true, defaultSkin = "auto" }) {
+  onStockAction, onViewAll, onBulkAction, loadFonts = true, defaultSkin = "auto", leading = null }) {
   /* the viewer's own choice wins; without one, the host app's theme (defaultSkin) */
   const [skin, setSkinState] = useState(() => { const p = loadPrefs(); return p.skin === "light" || p.skin === "dark" || p.skin === "auto" ? p.skin : defaultSkin; });
   const setSkin = (k) => { setSkinState(k); savePrefs({ ...loadPrefs(), skin: k }); };
@@ -4438,11 +4441,13 @@ export default function SectorFlux({ data, stocks, performance, benchmark, loadi
     );
   } else {
     body = <SectorFluxInner data={data} stocks={stocks} performance={performance} benchmark={benchmark} marketClosed={marketClosed} replayMs={replayMs} currency={currency}
-      onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} skin={skin} setSkin={setSkin} />;
+      onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} skin={skin} setSkin={setSkin} leading={leading} />;
   }
+  const fullPage = !loading && !error && !(Array.isArray(data) && data.length === 0);
   return (
     <div className="sx" data-skin={skin}>
       <style>{CSS}</style>
+      {!fullPage && leading && <div className="sx-wrap" style={{ paddingTop: 14 }}>{leading}</div>}
       {body}
     </div>
   );

@@ -1,5 +1,6 @@
 "use client";
 
+import { SidebarExpandButton } from "@/components/ui/Sidebar";
 import React, { useState, useEffect, useRef } from "react";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { NotificationsDropdown } from "./NotificationsDropdown";
@@ -125,17 +126,7 @@ export function Header({
       
       {/* Title Area */}
       <div className="flex items-center gap-3">
-        {isCollapsed && (
-          <button 
-            onClick={() => setIsCollapsed(false)}
-            className="hidden md:flex p-1.5 rounded-lg bg-secondary border border-border text-muted-foreground hover:text-foreground cursor-pointer transition-colors shadow-sm focus:outline-none"
-            title="Expand Sidebar"
-          >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
-            </svg>
-          </button>
-        )}
+        <SidebarExpandButton isCollapsed={isCollapsed} setIsCollapsed={setIsCollapsed} />
         {/* Circled Indicator */}
         {indicatorText && (
           <div className="h-6 w-6 rounded-full bg-emerald-600 dark:bg-emerald-500 text-white font-extrabold flex items-center justify-center text-xs shrink-0 shadow-sm">
