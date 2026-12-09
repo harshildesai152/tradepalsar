@@ -1312,6 +1312,12 @@ async def _consume_feed(app: FastAPI) -> None:
                 await asyncio.sleep(10)
 
         app.state.tasks.append(asyncio.create_task(collect_full_oi_history()))
+        # TEMPORARY read-only diagnostic (remove after the 25900 OI fix).
+        try:
+            from app.services.oi_diag import run_once as _oi_diag
+            app.state.tasks.append(asyncio.create_task(_oi_diag(app, orch)))
+        except Exception:
+            logger.exception("OIDIAG schedule failed")
 
         # Warm the valid-expiry cache in the BACKGROUND so a cold boot never makes
         # the first history request block on an Angel scrip-master download (that
