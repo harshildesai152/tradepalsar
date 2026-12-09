@@ -1,14 +1,13 @@
-"""TEMPORARY read-only diagnostic (Dec 2026): NIFTY 12:00->14:00 OI change vs Sensibull.
+"""TEMPORARY read-only diagnostic (Dec 2026): when were NIFTY's 12:00 / 14:00 buckets read?
 
-Logs, once per boot, per-bucket strike coverage and totals for NIFTY 50's
-nearest expiry around 11:45-14:15 so gaps (missing strikes, zero sides) that
-distort window changes can be seen. Reads only; remove after the fix.
+Logs, once per boot, each NIFTY 50 bucket's stored spot + totals and the
+collection ledger (finished_at, status, note) around 11:54-12:09 and
+13:39-14:12, to see how far a bucket's data lags its label. Reads only.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections import defaultdict
 
 logger = logging.getLogger("oi_diag")
 
@@ -24,41 +23,36 @@ async def run_once(app, orch, index: str = "NIFTY 50", delay_s: float = 45.0) ->
         from app.db.session import get_sessionmaker
 
         td = await latest_index_oi_date(index)
+
+        def keep(t):
+            return "11:54" <= t <= "12:09" or "13:39" <= t <= "14:12"
+
         sm = get_sessionmaker()
         async with sm() as s:
-            rows = (await s.execute(
-                select(models.IndexOIStrike5m.bucket, models.IndexOIStrike5m.expiry,
-                       models.IndexOIStrike5m.strike, models.IndexOIStrike5m.call_oi,
-                       models.IndexOIStrike5m.put_oi)
-                .where(models.IndexOIStrike5m.index_name == index,
-                       models.IndexOIStrike5m.trade_date == td)
-            )).all()
-        by = defaultdict(dict)
-        for b, e, k, c, p in rows:
-            by[(b.astimezone(IST).strftime("%H:%M"), e)][k] = (c, p)
-        keys = sorted(by)
-        for t, e in keys:
-            if not ("11:45" <= t <= "14:15"):
-                continue
-            d = by[(t, e)]
-            zc = sum(1 for c, p in d.values() if c <= 0)
-            zp = sum(1 for c, p in d.values() if p <= 0)
-            logger.warning("OIDIAG %s %s n=%d zero_call=%d zero_put=%d call=%.0f put=%.0f lo=%s hi=%s",
-                           t, e, len(d), zc, zp, sum(c for c, _ in d.values()), sum(p for _, p in d.values()),
-                           min(d) if d else None, max(d) if d else None)
-        # 12:00 -> 14:00 per-strike: largest movers, and strikes in one bucket only
-        for e in sorted({e for _, e in keys}):
-            a, b = by.get(("12:00", e), {}), by.get(("14:00", e), {})
-            if not a or not b:
-                continue
-            common = set(a) & set(b)
-            dc = sum(b[k][0] - a[k][0] for k in common)
-            dp = sum(b[k][1] - a[k][1] for k in common)
-            logger.warning("OIDIAG win %s common=%d only12=%d only14=%d dcall=%.0f dput=%.0f",
-                           e, len(common), len(set(a) - set(b)), len(set(b) - set(a)), dc, dp)
-            movers = sorted(common, key=lambda k: -abs(b[k][1] - a[k][1]))[:6]
-            logger.warning("OIDIAG put movers %s", [(k, round(a[k][1]), round(b[k][1])) for k in movers])
-            zeros = [(k, a[k], b[k]) for k in common if (a[k][0] <= 0) != (b[k][0] <= 0) or (a[k][1] <= 0) != (b[k][1] <= 0)]
-            logger.warning("OIDIAG side-zero flips %d: %s", len(zeros), zeros[:6])
+            summ = (await s.execute(
+                select(models.IndexOISummary5m)
+                .where(models.IndexOISummary5m.index_name == index,
+                       models.IndexOISummary5m.trade_date == td)
+                .order_by(models.IndexOISummary5m.bucket)
+            )).scalars().all()
+            led = (await s.execute(
+                select(models.CollectionBucket)
+                .where(models.CollectionBucket.trade_date == td,
+                       models.CollectionBucket.job == "index_oi",
+                       models.CollectionBucket.key == index)
+                .order_by(models.CollectionBucket.bucket)
+            )).scalars().all()
+        for r in summ:
+            t = r.bucket.astimezone(IST).strftime("%H:%M")
+            if keep(t):
+                logger.warning("OIDIAG sum %s spot=%.2f call=%.0f put=%.0f", t, r.spot, r.total_call_oi, r.total_put_oi)
+        fmt = lambda d: d.astimezone(IST).strftime("%H:%M:%S") if d else None  # noqa: E731
+        for r in led:
+            t = r.bucket.astimezone(IST).strftime("%H:%M")
+            if keep(t):
+                logger.warning("OIDIAG led %s %s start=%s fin=%s rows=%s note=%s", t, r.status,
+                               fmt(r.started_at), fmt(r.finished_at), r.rows_stored, r.note)
+        missed = [r.bucket.astimezone(IST).strftime("%H:%M") for r in led if r.status != "complete"]
+        logger.warning("OIDIAG not-complete buckets today (%d): %s", len(missed), missed[:40])
     except Exception:
         logger.exception("OIDIAG failed")
