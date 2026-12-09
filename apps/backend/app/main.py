@@ -1101,6 +1101,84 @@ async def _consume_feed(app: FastAPI) -> None:
         _col_expiry_cache: dict[str, list[str]] = {}
         _col_expiry_cache_date: dict[str, _date_col] = {}
 
+        # index -> bucket the fast WS snapshot already stored (read by the main loop).
+        _ws_fast_done: dict[str, object] = {}
+
+        async def snapshot_ws_chains_on_time():
+            """Store every WebSocket-backed index chain at the START of each 3-min bucket.
+
+            Why (Dec 2026): the main collector loop is sequential, so a slow REST
+            pass for other indices delayed the WS snapshot -- NIFTY's "14:00"
+            bucket was actually read at 14:02:45 and 13:48 / 13:57 were missed.
+            OI moves lakhs within a minute (put +20 L between 12:00 and 12:03),
+            so a late read showed different interval changes than Sensibull.
+            The WS chain lives in RAM (no Angel REST budget), so it is read right
+            at the bucket start here, independently of the REST loop.
+            """
+            from datetime import datetime as _dtw, time as _tw, timedelta as _tdw
+
+            from app.core.timeframes import OI_BUCKET_MINUTES as _OBM
+            from app.db import ops_repo as _ops_w
+
+            last = None
+            await asyncio.sleep(10)
+            while True:
+                try:
+                    now = _dtw.now(_ISTcol)
+                    if now.weekday() >= 5 or not (_MOcol <= now.time() <= _tw(15, 41)):
+                        await asyncio.sleep(5)
+                        continue
+                    bucket = floor_to_bucket(now)
+                    if bucket == last:
+                        nxt = bucket + _tdw(minutes=_OBM)
+                        await asyncio.sleep(max(0.5, min(10.0, (nxt - _dtw.now(_ISTcol)).total_seconds() + 0.5)))
+                        continue
+                    snap: dict[str, dict] = {}
+                    for index in list(_col_opt_indices):
+                        ws_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
+                        if not (ws_chain and ws_chain.get("strikes")):
+                            continue
+                        chain = {
+                            "index": index,
+                            "expiries": [ws_chain.get("expiry", "")],
+                            "spot": orch.indices.get(index, {}).get("ltp") or ws_chain.get("spot", 0.0),
+                            "strikes_by_expiry": {ws_chain.get("expiry", ""): ws_chain.get("strikes", [])},
+                            "as_of": ws_chain.get("as_of"),
+                        }
+                        try:
+                            await asyncio.to_thread(orch.update_oi_analytics, index, chain)
+                            d = orch.state.oi_analytics.get(index, chain)
+                            if d and d.get("expiry"):
+                                snap[index] = d
+                        except Exception:
+                            logger.exception("OI on-time WS snapshot failed for %s", index)
+                    last = bucket
+                    if not snap:
+                        continue
+                    read_at = _dtw.now(_ISTcol)
+                    n = await _repo_col.save_index_oi_5m(bucket, snap)
+                    for _i, _d in snap.items():
+                        _ws_fast_done[_i] = bucket
+                        await _ops_w.record_bucket(
+                            "index_oi", _i, bucket, "complete" if n > 0 else "partial",
+                            rows_stored=len(_d.get("strikes") or []), finished_at=read_at,
+                            note="ws on-time",
+                        )
+                    if n > 0:
+                        logger.info("OI on-time WS snapshot: %d rows @ %s read %s (%s)",
+                                    n, bucket.strftime("%H:%M"), read_at.strftime("%H:%M:%S"), ",".join(snap))
+                        await _warm_oi_bucket_cache(bucket, snap)
+                        try:
+                            from app.services.oi_history import schedule_rewarm as _hr
+                            from app.services.oi_dashboard import schedule_rewarm as _dr
+                            _hr(app, orch, snap.keys())
+                            _dr(app, orch, snap.keys())
+                        except Exception:
+                            logger.exception("OI on-time WS snapshot: rewarm failed")
+                except Exception:
+                    logger.exception("OI on-time WS snapshot cycle failed")
+                    await asyncio.sleep(5)
+
         async def collect_full_oi_history():
             nonlocal _col_opt_indices
             await asyncio.sleep(15)  # Fast startup alignment
@@ -1151,6 +1229,9 @@ async def _consume_feed(app: FastAPI) -> None:
                         done_bucket, tries = bucket, {}
                         done = {i for i, b in stamped_ahead.items() if b == bucket}
                         stamped_ahead.clear()
+
+                    # Already stored on time by snapshot_ws_chains_on_time.
+                    done |= {i for i, b in _ws_fast_done.items() if b == bucket}
 
                     if is_1540_bucket:
                         if last_stored_1540_date == today:
@@ -1312,6 +1393,7 @@ async def _consume_feed(app: FastAPI) -> None:
                 await asyncio.sleep(10)
 
         app.state.tasks.append(asyncio.create_task(collect_full_oi_history()))
+        app.state.tasks.append(asyncio.create_task(snapshot_ws_chains_on_time()))
         async def capture_final_close_oi():
             """Store each index's FINAL post-close option chain as the day's last bucket.
 
@@ -1404,12 +1486,6 @@ async def _consume_feed(app: FastAPI) -> None:
                     await asyncio.sleep(60)
 
         app.state.tasks.append(asyncio.create_task(capture_final_close_oi()))
-        # TEMPORARY read-only diagnostic (remove after the window-change fix).
-        try:
-            from app.services.oi_diag import run_once as _oi_diag
-            app.state.tasks.append(asyncio.create_task(_oi_diag(app, orch)))
-        except Exception:
-            logger.exception("OIDIAG schedule failed")
 
         # Warm the valid-expiry cache in the BACKGROUND so a cold boot never makes
         # the first history request block on an Angel scrip-master download (that
