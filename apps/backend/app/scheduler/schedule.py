@@ -319,6 +319,29 @@ def build_scheduler(
                 if coro is not None:
                     await coro
 
+    # Official previous-close option OI (NSE F&O bhavcopy, published ~18:00):
+    # the base of every stock / sector "OI change", the same one Sensibull uses.
+    # Retried through the evening and once more before the open; idempotent.
+    async def _official_prev_close():
+        from app.core.config import get_settings as _gs
+        if not _gs().persistence_enabled:
+            return
+        from app.services.nse_bhavcopy import apply_latest_official_baselines
+        await apply_latest_official_baselines()
+
+    scheduler.add_job(
+        _official_prev_close,
+        CronTrigger(day_of_week="mon-fri", hour="18-22", minute=20, timezone=IST),
+        id="official_prev_close_evening",
+        misfire_grace_time=1800,
+    )
+    scheduler.add_job(
+        _official_prev_close,
+        CronTrigger(day_of_week="mon-fri", hour=8, minute="35,55", timezone=IST),
+        id="official_prev_close_morning",
+        misfire_grace_time=900,
+    )
+
     scheduler.add_job(
         _pre_sweep,
         CronTrigger(day_of_week="mon-fri", hour="10-15", minute=8, timezone=IST),

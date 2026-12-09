@@ -1582,6 +1582,7 @@ def _baseline_dict(r) -> dict:
         "strikes": r.strikes,
         "trade_date": r.trade_date,
         "source_bucket": to_ist(r.source_bucket) if r.source_bucket else None,
+        "source": getattr(r, "source", None) or "angel_close",
     }
 
 
@@ -1712,6 +1713,7 @@ async def save_stock_option_oi_baseline(data: dict[str, dict], trade_date: date 
                 "expiry": r.get("expiry"),
                 "strikes": strikes_json(parse_strikes(strikes)) if strikes else None,
                 "source_bucket": r.get("bucket"),
+                "source": r.get("source") or "angel_close",
                 "captured_at": now,
             }
             stmt, idx = _upsert_stmt(models.StockOptionOIBaseline, ["symbol", "trade_date"])
@@ -1721,6 +1723,24 @@ async def save_stock_option_oi_baseline(data: dict[str, dict], trade_date: date 
             await session.execute(stmt)
         await session.commit()
     return len(data)
+
+
+async def stock_oi_baseline_sources(trade_date: date) -> dict[str, tuple[str, float]]:
+    """{symbol: (source, call_oi + put_oi)} of the baselines stored for one session."""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (
+            await session.execute(
+                select(models.StockOptionOIBaseline).where(
+                    models.StockOptionOIBaseline.trade_date == trade_date,
+                    models.StockOptionOIBaseline.strikes.is_not(None),
+                )
+            )
+        ).scalars().all()
+    return {
+        r.symbol: (getattr(r, "source", None) or "angel_close", float(r.call_oi or 0) + float(r.put_oi or 0))
+        for r in rows
+    }
 
 
 async def load_stock_option_oi_baseline(symbol: str, before: date | None = None) -> dict | None:

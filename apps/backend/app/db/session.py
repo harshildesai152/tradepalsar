@@ -125,6 +125,7 @@ async def init_models() -> None:
                 "ALTER TABLE stock_option_oi ADD COLUMN IF NOT EXISTS fut_prev DOUBLE PRECISION DEFAULT 0",
                 "ALTER TABLE stock_option_oi_baseline ADD COLUMN IF NOT EXISTS strikes TEXT",
                 "ALTER TABLE stock_option_oi_baseline ADD COLUMN IF NOT EXISTS source_bucket TIMESTAMPTZ",
+                "ALTER TABLE stock_option_oi_baseline ADD COLUMN IF NOT EXISTS source VARCHAR(16)",
                 "ALTER TABLE watchlist DROP CONSTRAINT IF EXISTS uq_watchlist_user_symbol",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_watchlist_entry "
                 "ON watchlist(watchlist_id, symbol) WHERE watchlist_id IS NOT NULL",

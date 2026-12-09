@@ -1582,6 +1582,11 @@ async def _consume_feed(app: FastAPI) -> None:
                     await _repo_s.ensure_stock_option_oi_baseline()
                 except Exception:
                     logger.exception("stock-OI: startup purge / baseline backfill failed")
+                # Replace the captured close with NSE's official one if it is out
+                # (the instance often restarts, so do not rely on the cron alone).
+                from app.services.nse_bhavcopy import apply_latest_official_baselines as _bhav
+
+                await _bhav()
 
             # Jitter so the heaviest sweep doesn't phase-align with the others.
             await asyncio.sleep(40 + random.uniform(0, 10))  # let refresh_oi populate spots first
@@ -1593,10 +1598,11 @@ async def _consume_feed(app: FastAPI) -> None:
                 now = _dts.now(_ISTs)
                 if last_day != now.date():
                     last_start, last_day, close_done = None, now.date(), False
-                # After 15:30 OI no longer changes: ONE closing pass (until 16:30
-                # at the latest) records the true close and writes tomorrow's
-                # baseline right away, even if the instance woke up late.
-                closing = now.weekday() < 5 and _tm(15, 30) <= now.time() <= _tm(16, 30)
+                # ONE closing pass records the close and writes tomorrow's
+                # baseline (a fallback: NSE's bhavcopy replaces it ~18:00). It
+                # starts at 15:45, not 15:30: the exchange's final OI lands a few
+                # minutes after the close (Dec 8 2026: a 15:31 read was stale).
+                closing = now.weekday() < 5 and _tm(15, 45) <= now.time() <= _tm(16, 45)
                 if closing:
                     due = not close_done
                 else:

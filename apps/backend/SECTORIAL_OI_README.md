@@ -14,6 +14,12 @@ This module provides real-time and historical Open Interest (OI) analytics aggre
   such as ₹11,613 Cr for PHARMA; removed.) Spot is used only for the sector price change.
 * Build-up / unwinding are per strike vs the previous day's close (baseline table
   `stock_option_oi_baseline.strikes`), never summed bucket by bucket.
+* The previous close comes from **NSE's official F&O bhavcopy** (one file per day,
+  ~18:00 IST, `app/services/nse_bhavcopy.py`), the same base Sensibull and NSE's
+  option chain use. Our own post-close snapshot (closing pass from 15:45) is only
+  the fallback until the file is applied (cron 18:20-22:20 and 08:35/08:55, plus
+  at startup for the last two sessions). `stock_option_oi_baseline.source` says
+  which one is stored (`nse_bhavcopy` / `angel_close`).
 * The previous close is used only if it was captured on the **previous trading
   session** (weekends and `NSE_HOLIDAYS` skipped). A missed close (Dec 4 2026) used
   to make the next day silently compare against an older close; now the first

@@ -319,6 +319,9 @@ class StockOptionOIBaseline(Base):
     strikes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Bucket the baseline was taken from (15:30 when the session ran to the end).
     source_bucket: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Where the close came from: "nse_bhavcopy" (official, same as Sensibull /
+    # NSE option chain) or "angel_close" (our own post-close snapshot, fallback).
+    source: Mapped[str | None] = mapped_column(String(16), nullable=True)
     captured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
