@@ -32,14 +32,14 @@ const barPath = (x, y0, w, h, up, r = 6) => {
   return `M${x},${y0}V${b - r}Q${x},${b} ${x + r},${b}H${x + w - r}Q${x + w},${b} ${x + w},${b - r}V${y0}Z`;
 };
 
-function OIBridge({ side, d, scaleMax }) {
+function OIBridge({ side, d, scaleMax, baseLbl }) {
   const m = SIDES[side];
   const max = scaleMax > 0 ? scaleMax : 1;
   const pct = (v) => Math.max(0, (v / max) * 100);
   const prevW = pct(d.prevVal), buildW = pct(d.buildUpVal), unwindW = pct(d.unwindVal);
   const curX = Math.min(100, pct(d.currentVal));
   return (
-    <section className="bridge" aria-label={`${m.name} OI bridge: previous ${d.prev}, plus ${d.buildUp} build up, minus ${d.unwind} unwinding, equals ${d.current}`}>
+    <section className="bridge" aria-label={`${m.name} OI bridge: ${baseLbl ? `at ${baseLbl}` : "previous"} ${d.prev}, plus ${d.buildUp} build up, minus ${d.unwind} unwinding, equals ${d.current}`}>
       <div className="bridge-head">
         <span className="bridge-title">OI bridge</span>
         <span className="bridge-now">Now <b className="num">{d.current}</b></span>
@@ -52,7 +52,7 @@ function OIBridge({ side, d, scaleMax }) {
         <div className="bridge-mark now" style={{ left: `${curX}%` }} />
       </div>
       <dl className="bridge-legend">
-        <div><dt><i className="sw-prev" />Prev</dt><dd className="num">{d.prev}</dd></div>
+        <div><dt><i className="sw-prev" />{baseLbl ? `At ${baseLbl}` : "Prev"}</dt><dd className="num">{d.prev}</dd></div>
         <div><dt><i className="sw-build" />Build up</dt><dd className="num build">+{d.buildUp}</dd></div>
         <div><dt><i className="sw-unwind" />Unwinding</dt><dd className="num">−{d.unwind}</dd></div>
       </dl>
@@ -60,7 +60,7 @@ function OIBridge({ side, d, scaleMax }) {
   );
 }
 
-function ChangeBarCard({ side, d, bridgeMax }) {
+function ChangeBarCard({ side, d, bridgeMax, baseLbl }) {
   const m = SIDES[side];
   const [ref, w] = useWidth();
   const [hov, setHov] = useState(null);
@@ -169,20 +169,20 @@ function ChangeBarCard({ side, d, bridgeMax }) {
               : { left: Math.max(8, Math.min(cx - 105, w - 222)), top: pad.t }}>
               <div className="cc-tip-h"><span style={{ background: hov === 0 ? `linear-gradient(${m.a}, ${m.b})` : `repeating-linear-gradient(135deg, rgba(255,255,255,.3) 0 1.5px, transparent 1.5px 4px), linear-gradient(color-mix(in srgb, ${m.color} 55%, transparent), color-mix(in srgb, ${m.color} 22%, transparent))`, boxShadow: `inset 0 0 0 1.5px ${m.color}` }} />{cap(b.lbl)}</div>
               <div className="cc-tip-v num">{b.txt}</div>
-              <div className="cc-tip-r"><span>Change vs prev total</span><b className="num">{b.pct}</b></div>
+              <div className="cc-tip-r"><span>{baseLbl ? `Change vs ${baseLbl} total` : "Change vs prev total"}</span><b className="num">{b.pct}</b></div>
               <div className="cc-tip-n">{b.tag}: {b.note.toLowerCase()}</div>
             </div>
           );
         })()}
       </div>
 
-      <OIBridge side={side} d={d} scaleMax={bridgeMax} />
+      <OIBridge side={side} d={d} scaleMax={bridgeMax} baseLbl={baseLbl} />
     </article>
   );
 }
 
 // Put / call share of net OI added and the combined net change — all from the API.
-function NetSplitDonut({ put, call, net }) {
+function NetSplitDonut({ put, call, net, baseLbl }) {
   const segs = [
     { k: "put", ...SIDES.put, pct: Number(net?.put_share_pct) || 0, d: put },
     { k: "call", ...SIDES.call, pct: Number(net?.call_share_pct) || 0, d: call },
@@ -242,7 +242,7 @@ function NetSplitDonut({ put, call, net }) {
           })}
           <text x={c} y={c - 16} textAnchor="middle" fontSize="12" fontWeight="600" fill="var(--muted)">Net change</text>
           <text x={c} y={c + 12} textAnchor="middle" fontSize="23" fontWeight="800" fill="var(--text)" className="num" letterSpacing="-0.5">{fmtSignedOI(net?.total || 0)}</text>
-          <text x={c} y={c + 32} textAnchor="middle" fontSize="12" fontWeight="700" fill="var(--muted)" className="num">{fmtPct(net?.total_pct || 0)} vs prev</text>
+          <text x={c} y={c + 32} textAnchor="middle" fontSize="12" fontWeight="700" fill="var(--muted)" className="num">{fmtPct(net?.total_pct || 0)} {baseLbl ? `vs ${baseLbl}` : "vs prev"}</text>
         </svg>
       </div>
 
@@ -262,10 +262,10 @@ function NetSplitDonut({ put, call, net }) {
 function FlowTable({ ex }) {
   const { put, call } = ex;
   const rows = [
-    { key: "prev", op: "", label: "Prev total", sub: "Previous day close", v: (d) => d.prev, n: (d) => d.prevVal },
+    { key: "prev", op: "", label: ex.baseLbl ? "Start total" : "Prev total", sub: ex.baseLbl ? `OI at ${ex.baseLbl}` : "Previous day close", v: (d) => d.prev, n: (d) => d.prevVal },
     { key: "build", op: "+", label: "Build up", sub: "Positions added", v: (d) => `+${d.buildUp}`, p: (d) => d.buildUpPct, n: (d) => d.buildUpVal },
     { key: "unwind", op: "−", label: "Unwinding", sub: "Positions removed", v: (d) => `−${d.unwind}`, p: (d) => d.unwindPct, n: (d) => d.unwindVal },
-    { key: "current", op: "=", label: "Current total", sub: "Prev + net change", v: (d) => d.current, n: (d) => d.currentVal },
+    { key: "current", op: "=", label: "Current total", sub: ex.baseLbl ? "Start + net change" : "Prev + net change", v: (d) => d.current, n: (d) => d.currentVal },
     { key: "net", op: "Δ", label: "Net change", sub: "Build up − unwinding", v: (d) => d.net, p: (d) => d.netPct, n: (d) => Math.abs(d.netVal) },
   ];
   const cell = (r, d, side) => {
@@ -314,7 +314,7 @@ export function ExpiryFlow({ ex }) {
           <span className="tag">{ex.tag || "EXPIRY"}</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <span className="muted" style={{ fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>OI change vs previous day <Icon name="info" size={14} /></span>
+          <span className="muted" style={{ fontSize: 12.5, display: "flex", alignItems: "center", gap: 6 }}>{ex.windowLbl ? `OI change ${ex.windowLbl}` : "OI change vs previous day"} <Icon name="info" size={14} /></span>
           <div className="seg" role="tablist" aria-label="View">
             <button type="button" role="tab" aria-selected={view === "chart"} className={view === "chart" ? "on" : ""} onClick={() => setView("chart")}>Chart</button>
             <button type="button" role="tab" aria-selected={view === "table"} className={view === "table" ? "on" : ""} onClick={() => setView("table")}>Table</button>
@@ -329,9 +329,9 @@ export function ExpiryFlow({ ex }) {
       )}
       {view === "chart" ? (
         <div className="xgrid">
-          <ChangeBarCard side="put" d={ex.put} bridgeMax={bridgeMax} />
-          <ChangeBarCard side="call" d={ex.call} bridgeMax={bridgeMax} />
-          <NetSplitDonut put={ex.put} call={ex.call} net={ex.net} />
+          <ChangeBarCard side="put" d={ex.put} bridgeMax={bridgeMax} baseLbl={ex.baseLbl} />
+          <ChangeBarCard side="call" d={ex.call} bridgeMax={bridgeMax} baseLbl={ex.baseLbl} />
+          <NetSplitDonut put={ex.put} call={ex.call} net={ex.net} baseLbl={ex.baseLbl} />
         </div>
       ) : <FlowTable ex={ex} />}
     </div>

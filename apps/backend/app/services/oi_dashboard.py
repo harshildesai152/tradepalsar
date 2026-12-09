@@ -69,6 +69,7 @@ async def load_dashboard(
     expiries: list[str] | None,
     to_time: time | None,
     strike_count: int | None,
+    from_time: time | None = None,
 ) -> dict:
     """The full OI Analytics payload. `expiries=None` means every offered expiry with data."""
     from app.services import oi_history
@@ -104,7 +105,7 @@ async def load_dashboard(
                 "missing_expiries": [o["expiry"] for o in options]}
 
     key = (index, tuple(sorted(selected)), to_time.strftime("%H:%M") if to_time else "",
-           strike_count, floor_to_bucket(now, OI_BUCKET_MINUTES).strftime("%Y%m%d%H%M"))
+           from_time.strftime("%H:%M") if from_time else "", strike_count, floor_to_bucket(now, OI_BUCKET_MINUTES).strftime("%Y%m%d%H%M"))
     hit = _cache.get(key)
     if hit and hit[0] > _mono.monotonic():
         return {**hit[1], **meta}
@@ -112,7 +113,7 @@ async def load_dashboard(
     req = oi_history.HistoryRequest(
         index=index,
         trade_date=None,          # today, else the last session with data
-        from_time=MARKET_OPEN,    # only the window END matters; the start is the open
+        from_time=MARKET_OPEN,    # whole day: the window start is a bucket inside it
         to_time=to_time,
         include_strikes=True,
         expiries=list(selected),
@@ -123,7 +124,9 @@ async def load_dashboard(
     want = set(selected)
     summary = [r for r in history.get("summary") or [] if str(r.get("expiry", "")).upper() in want]
     strikes = [r for r in history.get("strikes") or [] if str(r.get("expiry", "")).upper() in want]
-    payload = engine.build_dashboard(index, summary, strikes, to_time=to_time, strike_count=strike_count)
+    payload = engine.build_dashboard(
+        index, summary, strikes, to_time=to_time, from_time=from_time, strike_count=strike_count
+    )
 
     loaded = sorted({str(r.get("expiry", "")).upper() for r in summary if r.get("expiry")},
                     key=lambda e: engine.parse_expiry(e) or date.max)
