@@ -1,8 +1,32 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
+import { useMenuNavigation } from "@/hooks/useMenuNavigation";
+
+// Page each main menu item opens (used to mark the clicked item while loading).
+const ITEM_HREF = {
+  "OI Analytics": "/oianalytics",
+  Scanners: "/sectorscope",
+  "CZ Scanner": "/cz",
+  DMPE: "/dmpe",
+  Watchlist: "/watchlist",
+  Signals: "/signals",
+  "Tip Chat": "/oianalytics?tab=Tip Chat",
+  Journal: "/journal",
+  News: "/oianalytics?tab=News",
+  Account: "/account",
+  Ops: "/ops",
+};
+
+function NavSpinner() {
+  return (
+    <svg className="w-3.5 h-3.5 ml-auto shrink-0 animate-spin text-blue-600 dark:text-blue-400" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity=".25" strokeWidth="3" />
+      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+    </svg>
+  );
+}
 
 export function Sidebar({
   currentPage, // "oianalytics" | "signals" | "sectorscope" | "sectorscopestructure" | "journal"
@@ -11,7 +35,8 @@ export function Sidebar({
   isCollapsed,
   setIsCollapsed
 }) {
-  const router = useRouter();
+  // Instant click feedback + background prefetch of every menu page.
+  const { go, pendingHref } = useMenuNavigation();
   const [time, setTime] = useState("");
   const [isMarketOpen, setIsMarketOpen] = useState(false);
   const [isOiDropdownOpen, setIsOiDropdownOpen] = useState(
@@ -113,7 +138,7 @@ export function Sidebar({
         } else {
           setIsOiDropdownOpen(true);
           localStorage.setItem("sidebar_oi_open", "true");
-          router.push("/oianalytics");
+          go("/oianalytics");
         }
       },
       icon: (active) => (
@@ -151,7 +176,7 @@ export function Sidebar({
         } else {
           setIsSpDropdownOpen(true);
           localStorage.setItem("sidebar_sp_open", "true");
-          router.push("/sectorscope");
+          go("/sectorscope");
         }
       },
       icon: (active) => (
@@ -178,7 +203,7 @@ export function Sidebar({
         if (currentPage === "cz") {
           setActiveSidebarTab("CZ Scanner");
         } else {
-          router.push("/cz");
+          go("/cz");
         }
       },
       icon: (active) => (
@@ -204,7 +229,7 @@ export function Sidebar({
         if (currentPage === "dmpe") {
           setActiveSidebarTab("DMPE");
         } else {
-          router.push("/dmpe");
+          go("/dmpe");
         }
       },
       icon: (active) => (
@@ -227,7 +252,7 @@ export function Sidebar({
         if (currentPage === "watchlist") {
           setActiveSidebarTab("Watchlist");
         } else {
-          router.push("/watchlist");
+          go("/watchlist");
         }
       },
       icon: (active) => (
@@ -250,7 +275,7 @@ export function Sidebar({
         if (currentPage === "signals") {
           setActiveSidebarTab("Signals");
         } else {
-          router.push("/signals");
+          go("/signals");
         }
       },
       icon: (active) => (
@@ -279,7 +304,7 @@ export function Sidebar({
         if (["oianalytics", "signals", "sectorscope", "cz"].includes(currentPage)) {
           setActiveSidebarTab("Tip Chat");
         } else {
-          router.push("/oianalytics?tab=Tip Chat");
+          go("/oianalytics?tab=Tip Chat");
         }
       },
       icon: (active) => (
@@ -305,7 +330,7 @@ export function Sidebar({
         if (currentPage === "journal") {
           setActiveSidebarTab("Journal");
         } else {
-          router.push("/journal");
+          go("/journal");
         }
       },
       icon: (active) => (
@@ -330,7 +355,7 @@ export function Sidebar({
         if (["oianalytics", "signals", "sectorscope", "cz"].includes(currentPage)) {
           setActiveSidebarTab("News");
         } else {
-          router.push("/oianalytics?tab=News");
+          go("/oianalytics?tab=News");
         }
       },
       icon: (active) => (
@@ -357,7 +382,7 @@ export function Sidebar({
         if (currentPage === "account") {
           setActiveSidebarTab("Account");
         } else {
-          router.push("/account");
+          go("/account");
         }
       },
       icon: (active) => (
@@ -381,7 +406,7 @@ export function Sidebar({
         if (currentPage === "ops") {
           setActiveSidebarTab("Ops");
         } else {
-          router.push("/ops");
+          go("/ops");
         }
       },
       icon: (active) => (
@@ -393,6 +418,12 @@ export function Sidebar({
   ];
 
   return (
+    <>
+    {pendingHref && (
+      <div className="fixed top-0 left-0 right-0 h-[3px] z-[100] overflow-hidden pointer-events-none" role="progressbar" aria-label="Opening page">
+        <div className="h-full w-1/3 bg-gradient-to-r from-blue-400 via-blue-600 to-indigo-500 rounded-r-full nav-progress-bar" />
+      </div>
+    )}
     <aside
       className={cn(
         "hidden md:flex flex-col border-r border-border bg-white dark:bg-card z-30 shrink-0 transition-all duration-300 ease-in-out overflow-hidden shadow-sm",
@@ -403,7 +434,7 @@ export function Sidebar({
       <div className="flex items-center gap-2.5 px-4 py-5 border-b border-slate-100 dark:border-slate-800/80">
         {/* Slanted Astroid Star Logo */}
         <div
-          onClick={() => router.push("/")}
+          onClick={() => go("/")}
           className="cursor-pointer shrink-0 transition-transform duration-300 hover:scale-105"
           style={{ transform: "rotate(-10deg)" }}
         >
@@ -442,36 +473,41 @@ export function Sidebar({
       <nav className="flex-1 py-3 overflow-y-auto no-scrollbar flex flex-col w-full">
         {sidebarItems.map((item, index) => {
           const isActive = item.id === activeSidebarTab;
+          const isLoading = pendingHref !== null && pendingHref === ITEM_HREF[item.id];
 
           return (
             <React.Fragment key={item.id}>
               <button
                 type="button"
                 onClick={item.onClick}
+                aria-busy={isLoading || undefined}
                 className={cn(
-                  "w-full flex items-center py-3 px-4 cursor-pointer transition-all duration-200 relative group select-none",
-                  isActive
-                    ? "bg-gradient-to-r from-blue-50/50 to-transparent dark:from-blue-950/15 dark:to-transparent"
-                    : "hover:bg-slate-50/40 dark:hover:bg-slate-800/10"
+                  "w-full flex items-center py-3 px-4 cursor-pointer transition-all duration-150 relative group select-none active:scale-[0.98] active:bg-blue-50 dark:active:bg-blue-950/30 focus-visible:outline-2 focus-visible:outline-blue-500 focus-visible:-outline-offset-2",
+                  isActive || isLoading
+                    ? "bg-gradient-to-r from-blue-50/70 to-transparent dark:from-blue-950/25 dark:to-transparent"
+                    : "hover:bg-slate-100/70 dark:hover:bg-slate-800/40"
                 )}
                 title={item.label}
               >
                 {/* Active left blue vertical indicator bar */}
-                {isActive && (
-                  <div className="absolute left-0 top-0 bottom-0 w-[4.5px] bg-blue-600 dark:bg-blue-500 rounded-r-md animate-fade-in" />
+                {(isActive || isLoading) && (
+                  <div className={cn(
+                    "absolute left-0 top-0 bottom-0 w-[4.5px] rounded-r-md animate-fade-in",
+                    isLoading ? "bg-blue-400 animate-pulse" : "bg-blue-600 dark:bg-blue-500"
+                  )} />
                 )}
 
                 {/* Icon + Label Row */}
                 <div className="flex items-center gap-2.5">
                   <span className={cn(
                     "transition-transform duration-200 group-hover:scale-105 shrink-0",
-                    isActive ? "text-blue-600 dark:text-blue-400" : "text-slate-500 dark:text-slate-400"
+                    isActive || isLoading ? "text-blue-600 dark:text-blue-400" : "text-slate-500 dark:text-slate-400"
                   )}>
-                    {item.icon(isActive)}
+                    {item.icon(isActive || isLoading)}
                   </span>
                   <span className={cn(
                     "text-[10.5px] font-extrabold tracking-wider font-sans uppercase transition-colors duration-200",
-                    isActive
+                    isActive || isLoading
                       ? "text-blue-600 dark:text-blue-400 font-extrabold"
                       : "text-slate-700 dark:text-slate-350"
                   )}>
@@ -479,8 +515,10 @@ export function Sidebar({
                   </span>
                 </div>
 
+                {isLoading && <NavSpinner />}
+
                 {/* Dropdown caret for OI Analytics */}
-                {item.id === "OI Analytics" && (
+                {item.id === "OI Analytics" && !isLoading && (
                   <svg
                     className={cn(
                       "w-3.5 h-3.5 ml-auto text-slate-400 transition-transform duration-200",
@@ -496,7 +534,7 @@ export function Sidebar({
                 )}
 
                 {/* Dropdown caret for SP ENGINE */}
-                {item.id === "Scanners" && (
+                {item.id === "Scanners" && !isLoading && (
                   <svg
                     className={cn(
                       "w-3.5 h-3.5 ml-auto text-slate-400 transition-transform duration-200",
@@ -519,45 +557,48 @@ export function Sidebar({
                     type="button"
                     onClick={() => {
                       if (currentPage !== "oianalytics") {
-                        router.push("/oianalytics");
+                        go("/oianalytics");
                       }
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
-                      currentPage === "oianalytics"
+                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
+                      currentPage === "oianalytics" || pendingHref === "/oianalytics"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}
                   >
                     Analytics Dashboard
+                    {pendingHref === "/oianalytics" && <NavSpinner />}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      router.push("/oianalytics/buildup");
+                      go("/oianalytics/buildup");
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
-                      currentPage === "buildup"
+                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
+                      currentPage === "buildup" || pendingHref === "/oianalytics/buildup"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}
                   >
                     OI Build-Up
+                    {pendingHref === "/oianalytics/buildup" && <NavSpinner />}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      router.push("/oianalytics/stock-oi");
+                      go("/oianalytics/stock-oi");
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
-                      currentPage === "stock-oi"
+                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
+                      currentPage === "stock-oi" || pendingHref === "/oianalytics/stock-oi"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}
                   >
                     Stock OI
+                    {pendingHref === "/oianalytics/stock-oi" && <NavSpinner />}
                   </button>
                 </div>
               )}
@@ -569,49 +610,52 @@ export function Sidebar({
                     type="button"
                     onClick={() => {
                       if (currentPage !== "sectorscope") {
-                        router.push("/sectorscope");
+                        go("/sectorscope");
                       }
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
-                      currentPage === "sectorscope"
+                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
+                      currentPage === "sectorscope" || pendingHref === "/sectorscope"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}
                   >
                     Sector Flux
+                    {pendingHref === "/sectorscope" && <NavSpinner />}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       if (currentPage !== "spstructure") {
-                        router.push("/sectorscope/sp-structure");
+                        go("/sectorscope/sp-structure");
                       }
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
-                      currentPage === "spstructure"
+                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
+                      currentPage === "spstructure" || pendingHref === "/sectorscope/sp-structure"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}
                   >
                     SP Structure
+                    {pendingHref === "/sectorscope/sp-structure" && <NavSpinner />}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       if (currentPage !== "sectorscopestructure") {
-                        router.push("/sectorscopestructure");
+                        go("/sectorscopestructure");
                       }
                     }}
                     className={cn(
-                      "w-full text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap",
-                      currentPage === "sectorscopestructure"
+                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
+                      currentPage === "sectorscopestructure" || pendingHref === "/sectorscopestructure"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}
                   >
                     Sector Scope &amp; Stocks
+                    {pendingHref === "/sectorscopestructure" && <NavSpinner />}
                   </button>
                 </div>
               )}
@@ -681,5 +725,6 @@ export function Sidebar({
         </button>
       </div>
     </aside>
+    </>
   );
 }
