@@ -1697,12 +1697,23 @@ async def _consume_feed(app: FastAPI) -> None:
     # per flush, not one per candle. A task-per-candle exhausted the Neon pool
     # (QueuePool limit reached) under 210-stock live load.
     candle_buffer: list = []
+    # Live minutes completed by a late piece (merged in the book): the first
+    # piece is already stored, and the normal flush is ON CONFLICT DO NOTHING,
+    # so these go out with overwrite=True.
+    merged_buffer: list = []
     if settings.persistence_enabled and settings.persist_candles:
         from app.db import repository
 
         async def flush_candles():
             while True:
                 await asyncio.sleep(10)
+                if merged_buffer:
+                    fixes = merged_buffer[:]
+                    merged_buffer.clear()
+                    try:
+                        await repository.save_candles_bulk(fixes, overwrite=True)
+                    except Exception:
+                        logger.exception("merged-candle flush failed (%d candles)", len(fixes))
                 if not candle_buffer:
                     continue
                 batch = candle_buffer[:]
@@ -1725,10 +1736,13 @@ async def _consume_feed(app: FastAPI) -> None:
     while True:
         try:
             async for candle in source.stream_minute_candles():
-                orch.ingest_minute(candle)
+                stored = orch.ingest_minute(candle)
                 if settings.persistence_enabled and settings.persist_candles:
-                    candle_buffer.append(candle)
-                await chart_manager.push_candle(candle)
+                    if stored is not None and stored is not candle:
+                        merged_buffer.append(stored)   # completes an earlier piece
+                    else:
+                        candle_buffer.append(candle)
+                await chart_manager.push_candle(stored or candle)
         except Exception:
             logger.exception("candle stream crashed")
         if settings.replay_mode:

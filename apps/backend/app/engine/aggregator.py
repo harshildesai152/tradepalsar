@@ -89,15 +89,28 @@ class SymbolCandleBook:
         # concurrent insert can't raise "list changed size during iteration" or
         # hand a reader a torn view.
         self._lock = threading.Lock()
+        # Minutes written by an authoritative source (getCandleData reconcile /
+        # backfill). A late live-feed piece of such a minute is ignored.
+        self._exact: set = set()
 
-    def add_minute(self, candle: Candle) -> None:
-        """Add a completed 1-minute candle (kept in chronological order).
+    def add_minute(self, candle: Candle, live: bool = False) -> Candle:
+        """Add a 1-minute candle (kept in chronological order); returns what is
+        now stored for that minute.
 
-        Same-minute re-ingest REPLACES the stored candle instead of appending a
-        duplicate. Rehydrate + auto-backfill + live WS can all deliver the same
-        minute after a restart; without dedup the book accumulates duplicates,
-        double-counts volume in fold(), and makes every CZ/SP re-run
-        non-reproducible. Last write wins (backfill is authoritative).
+        Never a duplicate per minute. What happens to a minute that is already
+        stored depends on where the new candle comes from:
+
+        - authoritative (``live=False``: getCandleData reconcile / backfill):
+          REPLACES it -- the broker's OHLC is the truth.
+        - live feed (``live=True``: WebSocket ticks, REST-LTP fallback, DB
+          rehydrate of live candles): MERGED into it with ``Candle.merge``
+          (first open, highest high, lowest low, later close, summed volume).
+          The live builder can close the same minute twice -- the idle flusher
+          closes it while late ticks for it are still queued on a slow CPU, and
+          those ticks then form a second, partial candle. Replacing used to drop
+          the minute's real high/low and leave close == high, which made SP read
+          100 (seen 2026-12-09: 25-40% of 5M candles after 09:20). A live piece of
+          a minute already made exact by the broker is ignored.
         """
         import bisect
 
@@ -105,17 +118,27 @@ class SymbolCandleBook:
             m = self._minutes
             if not m or candle.start > m[-1].start:
                 m.append(candle)
-                return
+                if not live:
+                    self._exact.add(candle.start)
+                return candle
             if candle.start == m[-1].start:
-                m[-1] = candle
-                return
-            # Rare: out-of-order arrival for an earlier minute -- replace/insert.
-            starts = [c.start for c in m]
-            i = bisect.bisect_left(starts, candle.start)
-            if i < len(m) and m[i].start == candle.start:
-                m[i] = candle
+                i = len(m) - 1
             else:
-                m.insert(i, candle)
+                # Out-of-order arrival for an earlier minute.
+                starts = [c.start for c in m]
+                i = bisect.bisect_left(starts, candle.start)
+                if not (i < len(m) and m[i].start == candle.start):
+                    m.insert(i, candle)
+                    if not live:
+                        self._exact.add(candle.start)
+                    return candle
+            # Same minute already stored.
+            if not live:
+                m[i] = candle
+                self._exact.add(candle.start)
+            elif candle.start not in self._exact:
+                m[i] = m[i].merge(candle)
+            return m[i]
 
     def _slice(self, start: time, end: time) -> list[Candle]:
         """1-min candles whose start falls in [start, end) by IST wall clock,
