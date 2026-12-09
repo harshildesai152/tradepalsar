@@ -22,7 +22,7 @@ import { RangePanel } from "@/components/oianalytics/dashboard/RangePanel";
 import { StrikeChart } from "@/components/oianalytics/dashboard/StrikeChart";
 import { ExpiryFlow } from "@/components/oianalytics/dashboard/ExpiryFlow";
 import { MarketSnapshot } from "@/components/oianalytics/dashboard/MarketSnapshot";
-import { Icon, sideView } from "@/components/oianalytics/dashboard/ui";
+import { Icon, clockLabel, sideView } from "@/components/oianalytics/dashboard/ui";
 
 const INDEX_SLUG = {
   "NIFTY 50": "nifty-50",
@@ -202,6 +202,9 @@ export function MarketDashboard() {
 
   // ---- fetch the computed dashboard (debounced; stale responses dropped)
   const toTime = intradayTimes[Math.min(endIndex, intradayTimes.length - 1)] || marketTo;
+  // Window start: at the open the backend measures vs the previous close;
+  // a later start gives the change between the two times (Sensibull-style).
+  const fromTime = startIndex > 0 ? intradayTimes[Math.min(startIndex, intradayTimes.length - 1)] : "";
   const reqId = useRef(0);
   useEffect(() => {
     const slug = INDEX_SLUG[selectedIndex];
@@ -213,6 +216,7 @@ export function MarketDashboard() {
       const qs = new URLSearchParams({
         expiries: expirySel === "all" ? "all" : expirySel,
         to: toTime,
+        ...(fromTime ? { from: fromTime } : {}),
         strikes: strikeCount === "Show All" ? "all" : String(strikeCount),
       });
       apiGet(`/api/oi/index/${slug}/dashboard?${qs.toString()}`, { signal: controller.signal })
@@ -237,7 +241,7 @@ export function MarketDashboard() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [selectedIndex, expirySel, toTime, strikeCount, refreshTick]);
+  }, [selectedIndex, expirySel, toTime, fromTime, strikeCount, refreshTick]);
 
   const handleRefresh = () => {
     setIsRefreshing(true);
@@ -255,8 +259,13 @@ export function MarketDashboard() {
   const missingOpts = expirySel === "all" ? options.filter((o) => !o.has_data) : [];
   const liveSpot = Number(indicesData[selectedIndex]?.price) || Number(current?.spot) || 0;
 
+  const inWindow = current?.baseline === "window" && current?.start_time;
+  const baseLbl = inWindow ? clockLabel(current.start_time) : null;
   const ex = current?.has_data
     ? {
+        // null = previous day close; else the window start clock ("10:00 AM")
+        baseLbl,
+        windowLbl: inWindow ? `${clockLabel(current.start_time)} – ${clockLabel(current.end_time)}` : null,
         label: expirySel === "all"
           ? `${selectedIndex} ALL EXPIRIES`
           : `${selectedIndex} ${(selectedOpt?.label || expirySel).toUpperCase()}`,

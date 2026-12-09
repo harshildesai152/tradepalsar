@@ -138,3 +138,42 @@ def test_expiry_options_monthly_index_offers_two_and_marks_monthly():
 def test_expiry_options_flags_month_end_contract_of_weekly_index():
     opts = expiry_options(["22DEC2026", "29DEC2026", "05JAN2027", "26JAN2027"], date(2026, 12, 20))
     assert [o["type"] for o in opts] == ["Weekly", "Monthly", "Weekly"]
+
+
+def test_interval_window_measures_change_between_start_and_end_buckets():
+    # 10:00 -> 11:00 like Sensibull: change = OI@11:00 - OI@10:00 per strike.
+    summary = [_sum("09:15", "08DEC2026", 500, 450), _sum("10:00", "08DEC2026", 550, 500),
+               _sum("11:00", "08DEC2026", 1100, 1000)]
+    strikes = _chain("09:15", scale=0.5) + _chain("10:00", scale=0.5) + _chain("11:00")
+    d = build_dashboard("NIFTY 50", summary, strikes, to_time=time(11, 0), from_time=time(10, 0))
+
+    assert d["baseline"] == "window" and d["start_time"] == "10:00" and d["end_time"] == "11:00"
+    call, put = d["flow"]["call"], d["flow"]["put"]
+    # every strike doubled from 10:00 to 11:00, so change = half the 11:00 OI
+    assert call["prev"] == 550 and call["current"] == 1100 and call["net"] == 550
+    assert call["buildup"] == 550 and call["unwinding"] == 0
+    assert put["prev"] == 500 and put["net"] == 500
+    # previous-day PCR still comes from the previous close, not 10:00
+    assert d["totals"]["prev_pcr"] == round(850 / 870, 2)
+
+
+def test_window_start_at_open_falls_back_to_previous_close():
+    summary = [_sum("09:15", "08DEC2026", 1000, 900), _sum("09:18", "08DEC2026", 1100, 1000)]
+    strikes = _chain("09:15", scale=0.5) + _chain("09:18")
+    d = build_dashboard("NIFTY 50", summary, strikes, to_time=time(9, 18), from_time=time(9, 15))
+    assert d["baseline"] == "prev_close" and d["start_time"] is None
+    assert d["flow"]["call"]["net"] == 230
+
+
+def test_window_ignores_strikes_missing_at_start_and_mixed_moves():
+    summary = [_sum("09:15", "08DEC2026", 1, 1), _sum("10:00", "08DEC2026", 1, 1), _sum("10:30", "08DEC2026", 1, 1)]
+    strikes = [
+        _k("10:00", "08DEC2026", 25550, 200, 300), _k("10:00", "08DEC2026", 25600, 300, 200),
+        _k("10:30", "08DEC2026", 25550, 150, 360), _k("10:30", "08DEC2026", 25600, 380, 200),
+        _k("10:30", "08DEC2026", 25700, 999, 999),   # entered the range after 10:00
+    ]
+    d = build_dashboard("NIFTY 50", summary, strikes, to_time=time(10, 30), from_time=time(10, 0))
+    call, put = d["flow"]["call"], d["flow"]["put"]
+    assert call["buildup"] == 80 and call["unwinding"] == 50 and call["net"] == 30
+    assert put["buildup"] == 60 and put["unwinding"] == 0
+    assert call["prev"] == 1529 - 30  # current includes the new strike; its change is 0

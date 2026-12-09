@@ -9,9 +9,12 @@ max pain, the strike distribution. Strategy maths belongs in the backend, so
 that logic now lives here and the page only renders the result. The rules are
 ported 1:1 from the old JS so the numbers do not move:
 
-  * Only the END of the selected time window matters. Every change is measured
-    against the previous trading day's close (the history rows are already
-    rebased on it by `oi_prev_close`), so the window start never changes a total.
+  * Window: with no start (or a start at/before the first bucket of the day)
+    every change is measured against the previous trading day's close (the
+    history rows are already rebased on it by `oi_prev_close`). With a later
+    start (e.g. 10:00 -> 11:00, like Sensibull) the change is OI at the end
+    bucket minus OI at the start bucket, per strike. Previous-day PCR always
+    stays on the previous close.
   * Multi-expiry: rows of the same bucket are summed across expiries.
   * A bucket stored while no prev-close baseline was known carries all-zero
     changes. The baseline is constant for the day, so it is recovered from the
@@ -178,6 +181,25 @@ def _changes_vs_prev_close(labels: list[str], strikes_by: dict, end_idx: int) ->
     return sum_by(end_rows, lambda r: (0.0, 0.0)), False
 
 
+def _changes_in_window(strikes_by: dict, start_label: str, end_rows: list[dict]) -> dict:
+    """Per-strike change between the start bucket and the end bucket, summed across expiries.
+
+    A strike missing from the start bucket (it entered the stored range later)
+    has no known start OI: its change is 0, never its whole OI.
+    """
+    start: dict[float, list[float]] = {}
+    for r in strikes_by.get(start_label, []):
+        cur = start.setdefault(r["strike"], [0.0, 0.0])
+        cur[0] += r["call_oi"]
+        cur[1] += r["put_oi"]
+    end: dict[float, list[float]] = {}
+    for r in end_rows:
+        cur = end.setdefault(r["strike"], [0.0, 0.0])
+        cur[0] += r["call_oi"]
+        cur[1] += r["put_oi"]
+    return {k: ([c - start[k][0], p - start[k][1]] if k in start else [0.0, 0.0]) for k, (c, p) in end.items()}
+
+
 def _empty(index: str) -> dict:
     return {"index": index, "has_data": False}
 
@@ -188,6 +210,7 @@ def build_dashboard(
     strikes: list[dict],
     *,
     to_time: time | None = None,
+    from_time: time | None = None,
     strike_count: int | None = None,
 ) -> dict:
     """Everything the OI Analytics page shows for one index, window end and strike range.
@@ -266,7 +289,21 @@ def build_dashboard(
         cur = end_map.setdefault(r["strike"], [0.0, 0.0])
         cur[0] += r["call_oi"]
         cur[1] += r["put_oi"]
-    chg_map, known = _changes_vs_prev_close(labels, strikes_by, ke)
+    close_map, close_known = _changes_vs_prev_close(labels, strikes_by, ke)
+
+    # ---- window start: the latest bucket with strike rows at or before `from`.
+    # At/before the first bucket of the day the baseline is the previous close.
+    start_label = None
+    if from_time is not None:
+        limit = from_time.hour * 60 + from_time.minute
+        if limit > _mins(labels[0]):
+            cands = [i for i, t in enumerate(labels) if _mins(t) <= limit and i < ke and strikes_by.get(t)]
+            if cands:
+                start_label = labels[cands[-1]]
+    if start_label is not None:
+        chg_map, known, baseline = _changes_in_window(strikes_by, start_label, end_rows), True, "window"
+    else:
+        chg_map, known, baseline = close_map, close_known, "prev_close"
 
     # ---- ATM and the strike range
     all_strikes = sorted(end_map)
@@ -321,6 +358,14 @@ def build_dashboard(
 
     prev_call = max(0.0, call_oi - call_chg) if known else 0.0
     prev_put = max(0.0, put_oi - put_chg) if known else 0.0
+    # Previous-day PCR always comes from the previous close, whatever the window.
+    if baseline == "window":
+        cc_sum = sum(close_map.get(k, [0.0, 0.0])[0] for k in shown)
+        pc_sum = sum(close_map.get(k, [0.0, 0.0])[1] for k in shown)
+        close_call = max(0.0, call_oi - cc_sum) if close_known else 0.0
+        close_put = max(0.0, put_oi - pc_sum) if close_known else 0.0
+    else:
+        close_call, close_put = prev_call, prev_put
     total_oi = call_oi + put_oi
 
     def side(cur, prev, net, bu, uw):
@@ -336,7 +381,7 @@ def build_dashboard(
         }
 
     pcr = round(put_oi / call_oi, 2) if call_oi > 0 else 0.0
-    prev_pcr = round(prev_put / prev_call, 2) if known and prev_call > 0 else None
+    prev_pcr = round(close_put / close_call, 2) if close_known and close_call > 0 else None
     net_total = call_chg + put_chg
     prev_total = prev_call + prev_put
     put_add, call_add = max(0.0, put_chg), max(0.0, call_chg)
@@ -346,6 +391,8 @@ def build_dashboard(
         "index": index,
         "has_data": True,
         "baseline_known": known,
+        "baseline": baseline,                 # "prev_close" | "window"
+        "start_time": start_label,            # window start bucket (None = previous close)
         "end_time": labels[ke],
         "as_of": end_row.get("bucket"),
         "spot": spot,

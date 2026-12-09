@@ -161,6 +161,11 @@ async def index_dashboard(
         None, description="Comma-separated expiries, or 'all' / empty for every offered expiry with data."
     ),
     to: str | None = Query(None, description="Window end as HH:MM IST (default: latest bucket)."),
+    from_: str | None = Query(
+        None, alias="from",
+        description="Window start as HH:MM IST. Omitted / market open = change vs previous close; "
+                    "later = change between the start and end buckets.",
+    ),
     strikes: str | None = Query("all", description="Strikes each side of ATM: 5, 10, 15 or 'all'."),
     user: models.User = Depends(get_current_user),
 ) -> dict:
@@ -169,8 +174,9 @@ async def index_dashboard(
     Totals, build-up / unwinding, PCR (now and previous day), max pain, the
     strike distribution, net change split and the expiry choices (3 for weekly
     indices, 2 for monthly-only). The page renders this as-is; no maths runs in
-    the browser. Changes are vs the previous trading day's close, so only the
-    window END (`to`) moves the numbers.
+    the browser. With no `from` (or `from` at the open) changes are vs the
+    previous trading day's close; with a later `from` they are the change
+    between the `from` and `to` buckets (Sensibull-style interval change).
     """
     from app.api.params import parse_clock, parse_csv
     from app.services import oi_dashboard
@@ -192,6 +198,7 @@ async def index_dashboard(
         key,
         expiries=picked or None,
         to_time=parse_clock(to, label="to"),
+        from_time=parse_clock(from_, label="from"),
         strike_count=strike_count,
     )
 
