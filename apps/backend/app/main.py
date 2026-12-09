@@ -1206,6 +1206,11 @@ async def _consume_feed(app: FastAPI) -> None:
                         await _warm_oi_bucket_cache(stamp, snap)
                         from app.services.oi_history import schedule_rewarm
                         schedule_rewarm(app, orch, snap.keys())
+                        try:
+                            from app.services.oi_dashboard import schedule_rewarm as _dash_rewarm
+                            _dash_rewarm(app, orch, snap.keys())
+                        except Exception:
+                            logger.exception("oi dashboard: rewarm schedule failed")
                         return True
 
                     # Phase 1 -- WS snap-quote chains cost no REST budget: store

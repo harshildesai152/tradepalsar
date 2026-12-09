@@ -413,7 +413,8 @@ export function MarketDashboard() {
                     )}
                   </div>
                 ) : current?.has_data ? (
-                  <>
+                  // Previous numbers stay on screen (dimmed) while the new window loads.
+                  <div className={`oi-data ${dashLoading ? "updating" : ""}`} aria-busy={dashLoading}>
                     <div className="chart-card">
                       <StrikeChart rows={current.strikes} spot={liveSpot} atm={current.atm_strike} symbol={selectedIndex} />
                       <div className="chart-foot">
@@ -429,7 +430,7 @@ export function MarketDashboard() {
                     <ExpiryFlow ex={ex} />
 
                     <MarketSnapshot totals={current.totals} />
-                  </>
+                  </div>
                 ) : null}
               </section>
             </div>

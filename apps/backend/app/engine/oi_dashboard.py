@@ -204,22 +204,12 @@ def _empty(index: str) -> dict:
     return {"index": index, "has_data": False}
 
 
-def build_dashboard(
-    index: str,
-    summary: list[dict],
-    strikes: list[dict],
-    *,
-    to_time: time | None = None,
-    from_time: time | None = None,
-    strike_count: int | None = None,
-) -> dict:
-    """Everything the OI Analytics page shows for one index, window end and strike range.
+def prepare_rows(summary: list[dict], strikes: list[dict]) -> dict:
+    """Index a day of history rows by clock time (summed across expiries).
 
-    `summary` / `strikes` are history rows (`load_index_oi_history` shape),
-    already rebased on the previous close. `strike_count` = strikes each side of
-    ATM, or None for all strikes. OI values are raw contract counts.
+    Done once per loaded day; every window / strike-range query then reads
+    this in-memory index instead of re-reading the whole day.
     """
-    # ---- index the rows by clock time, summing across expiries
     sum_by: dict[str, dict] = {}
     for s in summary or []:
         t = _clock(s.get("bucket"))
@@ -253,8 +243,39 @@ def build_dashboard(
             "call_oi_change": _num(r.get("call_oi_change")),
             "put_oi_change": _num(r.get("put_oi_change")),
         })
+    return {"sum_by": sum_by, "strikes_by": dict(strikes_by), "labels": sorted(sum_by)}
 
-    labels = sorted(sum_by)
+
+def build_dashboard(
+    index: str,
+    summary: list[dict],
+    strikes: list[dict],
+    *,
+    to_time: time | None = None,
+    from_time: time | None = None,
+    strike_count: int | None = None,
+) -> dict:
+    """Everything the OI Analytics page shows for one index, window and strike range.
+
+    `summary` / `strikes` are history rows (`load_index_oi_history` shape),
+    already rebased on the previous close. `strike_count` = strikes each side of
+    ATM, or None for all strikes. OI values are raw contract counts.
+    """
+    return build_from_prepared(index, prepare_rows(summary, strikes),
+                               to_time=to_time, from_time=from_time, strike_count=strike_count)
+
+
+def build_from_prepared(
+    index: str,
+    prep: dict,
+    *,
+    to_time: time | None = None,
+    from_time: time | None = None,
+    strike_count: int | None = None,
+) -> dict:
+    """`build_dashboard` on rows already indexed by `prepare_rows` (read-only)."""
+    sum_by, labels = prep["sum_by"], prep["labels"]
+    strikes_by = prep["strikes_by"]
     if not labels:
         return _empty(index)
 
