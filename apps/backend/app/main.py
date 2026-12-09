@@ -1312,12 +1312,98 @@ async def _consume_feed(app: FastAPI) -> None:
                 await asyncio.sleep(10)
 
         app.state.tasks.append(asyncio.create_task(collect_full_oi_history()))
-        # TEMPORARY read-only diagnostic (remove after the 25900 OI fix).
-        try:
-            from app.services.oi_diag import run_once as _oi_diag
-            app.state.tasks.append(asyncio.create_task(_oi_diag(app, orch)))
-        except Exception:
-            logger.exception("OIDIAG schedule failed")
+        async def capture_final_close_oi():
+            """Store each index's FINAL post-close option chain as the day's last bucket.
+
+            Why (Dec 2026): a collector pass takes ~4-5 min, so the last bucket it
+            managed to store was 15:36 (written at 15:40:57) and the fetch window
+            closes at 15:41. OI keeps falling into the close and the exchange's
+            final OI arrives after it, so the page ended on a stale reading
+            (NIFTY 25900 put 51.6 L vs the final 46.38 L that Angel's own option
+            chain and Sensibull show). That stale bucket was also tomorrow's
+            "previous close" baseline.
+
+            After the close the REST budget is idle: fetch the full chain once at
+            15:45+ and again from 16:15 (late exchange updates), and store it in
+            the 15:39 bucket, which the read path labels 15:40 (the day's close).
+            Only on a day the collector actually stored data (never on holidays).
+            """
+            from datetime import datetime as _dtf, time as _tf
+
+            from app.db import ops_repo as _ops_f
+
+            passes = (_tf(15, 45), _tf(16, 15))
+            done_passes: dict = {}  # date -> set of pass indexes stored
+            await asyncio.sleep(30)
+            while True:
+                try:
+                    now = _dtf.now(_ISTcol)
+                    today = now.date()
+                    due = [i for i, t in enumerate(passes)
+                           if now.time() >= t and i not in done_passes.get(today, set())]
+                    if now.weekday() >= 5 or now.time() > _tf(23, 30) or not due:
+                        await asyncio.sleep(60)
+                        continue
+                    first = _col_opt_indices[0] if _col_opt_indices else None
+                    if first is None or await _repo_col.latest_index_oi_date(first) != today:
+                        done_passes.setdefault(today, set()).update(range(len(passes)))  # holiday / no data today
+                        continue
+                    stamp = now.replace(hour=15, minute=39, second=0, microsecond=0)
+                    stored = []
+                    for index in _col_opt_indices:
+                        try:
+                            all_exp = await source.get_available_expiries(index)
+                            targets = await resolve_target_expiries(source, index, all_exp)
+                            if not targets:
+                                continue
+                            chain = await source.fetch_option_chain_multi(
+                                index, targets, strikes_around=None,
+                                spot=orch.indices.get(index, {}).get("ltp", 0.0),
+                                retry_on_rate_limit=True,
+                            )
+                            if not chain.get("strikes_by_expiry"):
+                                continue
+                            # A mostly-zero answer (e.g. BFO AB1012) must never
+                            # replace the day's close.
+                            from app.engine.oi_prev_close import official_prev_close_usable as _usable
+                            if not all(
+                                _usable({r["strike"]: r for r in rows})
+                                for rows in chain["strikes_by_expiry"].values() if rows
+                            ):
+                                logger.warning("Final close OI: %s answer mostly empty, skipped", index)
+                                continue
+                            await asyncio.to_thread(orch.update_oi_analytics, index, chain)
+                            snap = {index: orch.state.oi_analytics.get(index, chain)}
+                            snap = {i: d for i, d in snap.items() if d and d.get("expiry")}
+                            if not snap:
+                                continue
+                            n = await _repo_col.save_index_oi_5m(stamp, snap)
+                            await _ops_f.record_bucket(
+                                "index_oi", index, stamp, "complete" if n > 0 else "partial",
+                                rows_stored=n, finished_at=_dtf.now(_ISTcol),
+                                note="final post-close chain",
+                            )
+                            if n > 0:
+                                stored.append(index)
+                        except Exception:
+                            logger.exception("Final close OI: %s failed", index)
+                    # Every pass already due is covered by this one fetch.
+                    done_passes.setdefault(today, set()).update(due)
+                    logger.info("Final close OI pass %d stored for %s @ 15:40: %s",
+                                due[-1] + 1, today, ", ".join(stored) or "none")
+                    if stored:
+                        try:
+                            from app.services.oi_history import schedule_rewarm as _hr
+                            from app.services.oi_dashboard import schedule_rewarm as _dr
+                            _hr(app, orch, stored)
+                            _dr(app, orch, stored)
+                        except Exception:
+                            logger.exception("Final close OI: rewarm failed")
+                except Exception:
+                    logger.exception("Final close OI cycle failed")
+                    await asyncio.sleep(60)
+
+        app.state.tasks.append(asyncio.create_task(capture_final_close_oi()))
 
         # Warm the valid-expiry cache in the BACKGROUND so a cold boot never makes
         # the first history request block on an Angel scrip-master download (that
