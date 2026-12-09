@@ -99,6 +99,14 @@ def build_scheduler(
     # books, but snapshots at 9:20-9:45 have no repair before they run. Each
     # reconcile takes ~90s (210 symbols × 0.45s pace) and serialises behind
     # sweep_lock so it never conflicts with the hl-detector or pre-sweep.
+    # Each SP reconcile must finish before the next snapshot needs the lock: on
+    # 2026-12-09 the 09:21 reconcile ran 77 min under REST throttling (210
+    # symbols, up to ~30s of budget wait each) and every later reconcile queued
+    # behind it, so no SP was ever repaired. Past the deadline the fetch is
+    # cancelled; minutes already pulled stay in the books and SP is re-run with
+    # them (a partial repair beats none). The 1H one gets a longer window.
+    SP_RECONCILE_BUDGET_S = {False: 4 * 60, True: 15 * 60}
+
     async def _sp_reconcile(sp_end_h: int, sp_end_m: int, finalized: bool) -> None:
         if source is None or not hasattr(source, "fetch_historical_candles"):
             return
@@ -116,15 +124,37 @@ def build_scheduler(
         collected: list = []
         async with sweep_lock:
             if frm is not None:  # None -> books already exact through the close
+                failed = getattr(source, "failed_candle_fetches", None)
+                failed_before = len(failed) if failed is not None else 0
+                complete = False
                 try:
-                    await source.fetch_historical_candles(
-                        frm, to, on_candles=_repair_sink(collected), pace=0.45)
-                    await _save_chunked(collected)
-                    _advance_hwm(now, to)
+                    await asyncio.wait_for(
+                        source.fetch_historical_candles(
+                            frm, to, on_candles=_repair_sink(collected), pace=0.45),
+                        timeout=SP_RECONCILE_BUDGET_S[finalized],
+                    )
+                    # failed_candle_fetches only grows during the pass unless the
+                    # recovery worker drained it meanwhile -- then we can't tell,
+                    # so treat the pass as incomplete (safe: next job re-fetches).
+                    complete = failed is None or len(failed) == failed_before
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "sp_reconcile: %ds budget used up (09:15-%02d:%02d); "
+                        "re-running SP with the %d candles fetched so far",
+                        SP_RECONCILE_BUDGET_S[finalized], sp_end_h, sp_end_m, len(collected))
                 except Exception:
                     logger.exception("sp_reconcile failed (%s-%02d:%02d)",
                                      frm.strftime("%H:%M"), sp_end_h, sp_end_m)
-                    return
+                    if not collected:
+                        return
+                try:
+                    await _save_chunked(collected)
+                except Exception:
+                    logger.exception("sp_reconcile: saving repaired candles failed")
+                # Only a complete pass may move the high-water mark: symbols that
+                # were skipped or cut off must be re-fetched by the next job.
+                if complete:
+                    _advance_hwm(now, to)
 
         if orch.state.sp_finalized != finalized_before:
             logger.warning(

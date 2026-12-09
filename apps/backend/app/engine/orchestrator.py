@@ -106,15 +106,24 @@ class Orchestrator:
         for inst in instruments:
             self.books.setdefault(inst.symbol, SymbolCandleBook(inst.symbol))
 
-    def ingest_minute(self, candle, source: str = "websocket") -> None:
+    # Sources whose OHLC is the broker's own (getCandleData): they replace a
+    # stored minute. Everything else is the live feed and merges into it.
+    AUTHORITATIVE_SOURCES = frozenset({"reconcile", "backfill"})
+
+    def ingest_minute(self, candle, source: str = "websocket"):
+        """Store a 1-minute candle; returns the candle now stored for that
+        minute (the merged one when a live piece completed an earlier piece)."""
         book = self.books.get(candle.symbol)
         if book is None:
             book = SymbolCandleBook(candle.symbol)
             self.books[candle.symbol] = book
-        book.add_minute(candle)
-        self.last_prices[candle.symbol] = candle.close
+        stored = book.add_minute(candle, live=source not in self.AUTHORITATIVE_SOURCES)
+        # close of the NEWEST minute: a late piece of an older minute must not
+        # roll the last price back
+        self.last_prices[candle.symbol] = book.last_price
         self.last_candle_at = datetime.now(IST)
         self.feed_source = source
+        return stored
 
     def ingest_ltp_snapshot(self, snapshot: dict[str, dict]) -> int:
         """REST fallback: fold an LTP snapshot into the current minute candle.

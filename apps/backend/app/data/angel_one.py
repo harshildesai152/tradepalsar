@@ -1886,6 +1886,8 @@ class AngelOneDataSource:
             return
         loop.call_soon_threadsafe(self._candle_queue.put_nowait, candle)
 
+    IDLE_FLUSH_GRACE_SECONDS = 5
+
     def flush_stale_building(self, now: datetime) -> int:
         """Flush any in-progress candle whose minute has already closed.
 
@@ -1897,10 +1899,14 @@ class AngelOneDataSource:
         Shares _building_lock with the WS tick path so the two never double-flush
         or race the dict.
         """
-        cutoff = now.astimezone(IST).replace(second=0, microsecond=0)
+        # Wait a few seconds past the minute before closing it: on a slow CPU
+        # the WS thread is still working through that minute's last ticks.
+        # (Ticks that come even later now MERGE into the stored minute, so this
+        # only cuts down how often that happens.)
+        cutoff = now.astimezone(IST) - timedelta(minutes=1, seconds=self.IDLE_FLUSH_GRACE_SECONDS)
         with self._building_lock:
             due = [(sym, agg) for sym, agg in self._building.items()
-                   if agg["start"] < cutoff]
+                   if agg["start"] <= cutoff]
             for sym, _ in due:
                 del self._building[sym]
             for sym, agg in due:
