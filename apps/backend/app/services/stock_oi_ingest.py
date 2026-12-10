@@ -166,3 +166,97 @@ def parse_strikes(raw) -> dict[str, list[float]]:
     except (TypeError, ValueError):
         return {}
     return val if isinstance(val, dict) else {}
+
+
+# --- Gap backfill from Angel's historical OI ---------------------------------
+# A focused stock is collected live every minute, but nothing exists for the
+# minutes before anyone opened its page (or across an outage). Angel's
+# getOIData returns each contract's OI per minute, so the missing snapshots can
+# be rebuilt from exchange data instead of being left as a cut in the chart.
+# Kept pure (no Angel / DB) so the rules are unit-tested.
+
+
+def missing_minutes(have: set[int], last_minute: int, first_minute: int = OPEN_MINUTE) -> list[int]:
+    """Session minutes in [first_minute, last_minute] with no stored snapshot."""
+    last_minute = min(last_minute, CLOSE_MINUTE)
+    return [m for m in range(first_minute, last_minute + 1) if m not in have]
+
+
+def rebuild_minutes(
+    contracts: list[dict],
+    history: dict[str, list[tuple[int, float]]],
+    baseline: dict[str, list],
+    minutes: list[int],
+) -> dict[int, dict]:
+    """Per-minute chain snapshots rebuilt from per-contract OI history.
+
+    contracts: [{token, strike, type: "CE"/"PE"}] -- the full chain.
+    history:   token -> [(minute of day, oi), ...] ascending (Angel getOIData).
+    baseline:  previous-close strikes {strike_key: [ce_oi, pe_oi, ...]}: a
+               contract's OI before its first history row today is its
+               previous close (OI only changes on trades).
+    Returns minute -> {call_oi, put_oi, strikes {key: [ce, pe, None, None]}}.
+    LTP is unknown from OI history, so it is stored as null (never 0 or a
+    copied price); the premium value of such a row is reported as unavailable.
+    """
+    out: dict[int, dict] = {}
+    if not minutes:
+        return out
+    idx = {c["token"]: 0 for c in contracts}
+    cur: dict[str, float] = {}
+    for c in contracts:
+        prev = (baseline.get(strike_key(c["strike"])) or [0, 0])
+        cur[c["token"]] = float(prev[0 if c["type"] == "CE" else 1] or 0)
+    for m in sorted(minutes):
+        for c in contracts:
+            tok = c["token"]
+            rows = history.get(tok) or []
+            i = idx[tok]
+            while i < len(rows) and rows[i][0] <= m:
+                cur[tok] = float(rows[i][1] or 0)
+                i += 1
+            idx[tok] = i
+        strikes: dict[str, list] = {}
+        call = put = 0.0
+        for c in contracts:
+            row = strikes.setdefault(strike_key(c["strike"]), [0.0, 0.0, None, None])
+            oi = cur[c["token"]]
+            if c["type"] == "CE":
+                row[0] = oi
+                call += oi
+            else:
+                row[1] = oi
+                put += oi
+        out[m] = {"call_oi": call, "put_oi": put, "strikes": strikes}
+    return out
+
+
+def overlap_check(
+    rebuilt: dict[int, dict],
+    live: dict[int, tuple[float, float]],
+    tol_pct: float = 1.0,
+) -> tuple[bool, int, float]:
+    """Do the rebuilt totals agree with the live snapshots of the same minutes?
+
+    live: minute -> (call_oi, put_oi) of stored snapshots. Returns
+    (ok, minutes compared, median abs deviation %). ok needs at least one
+    common minute and a median deviation <= tol_pct on both sides; it guards
+    against a unit mismatch or an incomplete history ever being stored.
+    """
+    devs_c, devs_p = [], []
+    for m, (lc, lp) in live.items():
+        r = rebuilt.get(m)
+        if not r or lc <= 0 or lp <= 0:
+            continue
+        devs_c.append(abs(r["call_oi"] - lc) / lc * 100)
+        devs_p.append(abs(r["put_oi"] - lp) / lp * 100)
+    if not devs_c:
+        return False, 0, float("inf")
+
+    def _med(v: list[float]) -> float:
+        s = sorted(v)
+        n = len(s)
+        return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+    worst = max(_med(devs_c), _med(devs_p))
+    return worst <= tol_pct, len(devs_c), worst

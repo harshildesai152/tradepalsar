@@ -47,10 +47,17 @@ def side_total(strikes: dict, side: str) -> float:
     return float(sum(float(v[i] or 0) for v in strikes.values()))
 
 
-def side_value(strikes: dict, side: str) -> float:
-    """₹ premium value of one side: sum(oi * ltp)."""
+def side_value(strikes: dict, side: str) -> float | None:
+    """₹ premium value of one side: sum(oi * ltp).
+
+    None when the snapshot carries no LTP at all (a row rebuilt from Angel's
+    OI history knows the OI per strike but not the premium).
+    """
     i = _IDX[side]
-    return float(sum(float(v[i] or 0) * float(v[i + 2] or 0) for v in strikes.values() if len(v) >= 4))
+    vals = [v for v in strikes.values() if len(v) >= 4]
+    if vals and all(v[i + 2] is None for v in vals):
+        return None
+    return float(sum(float(v[i] or 0) * float(v[i + 2] or 0) for v in vals))
 
 
 def strike_changes(end: dict, start: dict, side: str) -> tuple[float, float]:

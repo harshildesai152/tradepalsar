@@ -104,6 +104,25 @@ async def record_bucket(
         logger.warning("collection ledger write failed for %s/%s @ %s", job, key, bucket, exc_info=True)
 
 
+async def recent_keys(job: str, day: date, limit: int = 10) -> list[str]:
+    """Keys (symbols) `job` wrote on `day`, oldest last write first.
+
+    Used to restore the Stock OI focus tier after a restart, so a stock that
+    was being collected every minute keeps being collected.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        last = func.max(models.CollectionBucket.bucket)
+        rows = (await session.execute(
+            select(models.CollectionBucket.key, last)
+            .where(models.CollectionBucket.job == job, models.CollectionBucket.trade_date == day)
+            .group_by(models.CollectionBucket.key)
+            .order_by(last.desc())
+            .limit(limit)
+        )).all()
+    return [k for k, _ in reversed(rows)]
+
+
 async def bucket_summary(day: date) -> dict:
     """Counts per job x status for `day`, plus the missed/partial rows."""
     sm = get_sessionmaker()

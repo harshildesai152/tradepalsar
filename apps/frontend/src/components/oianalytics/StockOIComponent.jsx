@@ -247,6 +247,7 @@ async function fetchStockSeries(symbol, signal, since, expiries, date) {
       tradeDate: raw.tradeDate ?? null, // differs from the requested date when the backend fell back to the last session
       baselineSource: raw.baselineSource ?? null,
       updateMode: raw.updateMode ?? null,
+      snapshots: Number.isFinite(Number(raw.snapshots)) ? Number(raw.snapshots) : null, // all stored snapshots of the day
     };
   } catch (e) {
     if (e.response?.status === 404) return null;
@@ -262,14 +263,22 @@ function useStockSeries(symbol, expiries, date, live) {
   useEffect(() => {
     if (!symbol || expiries === undefined) { setSt({ status: "idle", series: null }); return undefined; } // wait until the expiries are known
     const ac = new AbortController();
-    let alive = true, timer = null, series = null;
+    let alive = true, timer = null, series = null, known = 0; // known: server snapshots already accounted for
     setSt({ status: "loading", series: null });
     const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
     const run = async () => {
       try {
         const last = series && series.points.length ? series.points[series.points.length - 1].m : null;
-        const r = await fetchStockSeries(symbol, ac.signal, last, expiries, date);
+        let r = await fetchStockSeries(symbol, ac.signal, last, expiries, date);
         if (!alive) return;
+        // The backend fills minutes nobody collected (before the first view, an outage) behind the polling cursor:
+        // when the day now holds more snapshots than this page has, reload the whole day once.
+        if (r && series && last != null && r.snapshots != null && r.snapshots > known + r.points.length) {
+          r = await fetchStockSeries(symbol, ac.signal, null, expiries, date);
+          if (!alive) return;
+          if (r) series = null;
+        }
+        if (r) known = last == null || !series ? (r.snapshots ?? r.points.length) : known + r.points.length;
         if (!r || (!series && !r.points.length)) { setSt({ status: "na", series: null }); return; }
         const byMin = new Map((series?.points ?? []).map((p) => [p.m, p]));
         r.points.forEach((p) => byMin.set(p.m, p));
@@ -754,9 +763,10 @@ const CSS = `
 .s5-rbf{position:absolute;left:0;top:0;bottom:0;border-radius:4px;opacity:.35}
 .s5-rb0{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;background:${C.ink};opacity:.5}
 .s5-rbm{position:absolute;top:-4px;width:16px;height:16px;margin-left:-8px;border-radius:50%;background:#fff;border:3px solid}
-.s5-rbl{position:relative;display:flex;justify-content:space-between;font-size:11.5px;color:${C.mute};padding-top:16px}
+.s5-rbl{position:relative;display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-size:11.5px;color:${C.mute};padding-top:18px}
+.s5-rbl span{white-space:nowrap}
 .s5-rbl b{color:${C.ink}}
-.s5-rbl em{position:absolute;top:0;left:var(--lp);transform:translateX(-50%);font-style:normal;font-weight:600;color:${C.ink}}
+.s5-rbl em{position:absolute;top:0;left:var(--lp);transform:translateX(var(--tx,-50%));white-space:nowrap;line-height:14px;font-style:normal;font-weight:600;color:${C.ink}}
 `;
 
 const COLORS = { ...C, greenSoft: "#E7F6EE", redSoft: "#FDECEA" };
@@ -1068,7 +1078,9 @@ function RangeBlock({ name, color, vals, times, fmtV }) {
   for (let i = mx; i < n; i++) { if (vals[i] > vals[mx]) mx = i; if (vals[i] < vals[mn]) mn = i; }
   const hi = vals[mx], lo = vals[mn], last = vals[n - 1];
   const pos = (v) => (hi === lo ? 50 : ((v - lo) / (hi - lo)) * 100);
-  const lp = Math.min(94, Math.max(6, pos(last)));
+  const lp = Math.min(100, Math.max(0, pos(last)));
+  // keep the "at HH:MM" tag inside the card: centred on the marker, pinned to the edge near either end
+  const tx = lp > 82 ? "-100%" : lp < 18 ? "0%" : "-50%";
   return (
     <div className="s5-rb">
       <div className="s5-rbh"><span><i style={{ background: color }} />{name}</span><b className="num" style={{ color }}>{fmtV(last)}</b></div>
@@ -1077,7 +1089,7 @@ function RangeBlock({ name, color, vals, times, fmtV }) {
         {lo < 0 && hi > 0 && <div className="s5-rb0" style={{ left: `${pos(0)}%` }} title="0" />}
         <div className="s5-rbm" style={{ left: `${pos(last)}%`, borderColor: color }} />
       </div>
-      <div className="s5-rbl num" style={{ "--lp": `${lp}%` }}>
+      <div className="s5-rbl num" style={{ "--lp": `${lp}%`, "--tx": tx }}>
         <span>Low <b>{fmtV(lo)}</b> {hhmm(times[mn])}</span>
         <em>at {hhmm(times[n - 1])}</em>
         <span>Peak <b>{fmtV(hi)}</b> {hhmm(times[mx])}</span>

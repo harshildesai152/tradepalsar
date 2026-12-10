@@ -1177,6 +1177,92 @@ class AngelOneDataSource:
             )
         return result
 
+    async def fetch_stock_option_oi_history(self, symbol: str, day, to_minute: int) -> dict | None:
+        """Per-minute OI history of one stock's FULL nearest-expiry chain, today.
+
+        One getOIData (ONE_MINUTE) call per contract + one getCandleData each
+        for the equity and the futures token. Used only to fill minutes the
+        live collector never saw (stock_oi_backfill). Returns
+            {expiry, contracts: [{token, strike, type}],
+             history: token -> [(minute, oi)], spot: {minute: close},
+             fut: {minute: close}}
+        or None when the chain is unknown. Raises on any contract failure
+        other than "no rows" (AB1012): a partial chain must never be rebuilt.
+        """
+        from datetime import datetime as _dt
+
+        await self._ensure_stock_option_index()
+        if not self._instruments:
+            await self.load_instruments()
+        chain = self._stk_opt_chains.get(symbol.upper()) or {}
+        rows = chain.get("rows") or []
+        if not rows:
+            return None
+        try:
+            expiry = _dt.strptime(str(chain.get("expiry", "")).upper(), "%d%b%Y").date()
+        except (ValueError, TypeError):
+            expiry = None
+        to_minute = max(9 * 60 + 15, min(int(to_minute), 15 * 60 + 30))
+        frm = f"{day.isoformat()} 09:15"
+        to = f"{day.isoformat()} {to_minute // 60:02d}:{to_minute % 60:02d}"
+
+        def _minute(ts: str) -> int | None:
+            t = _dt.fromisoformat(str(ts).replace("Z", "+00:00"))
+            t = t.astimezone(IST) if t.tzinfo else IST.localize(t)
+            if t.date() != day:
+                return None
+            return t.hour * 60 + t.minute
+
+        async def _yield_budget() -> None:
+            # Lowest-priority REST consumer: wait (bounded) while the budget is low.
+            for _ in range(15):
+                if not await self.rest_budget_low(threshold=90.0):
+                    return
+                await asyncio.sleep(2.0)
+
+        contracts: list[dict] = []
+        history: dict[str, list[tuple[int, float]]] = {}
+        for r in rows:
+            tok = str(r["token"])
+            contracts.append({"token": tok, "strike": r["strike"], "type": r["type"]})
+            await _yield_budget()
+            resp = await self._general_pool.execute(
+                "getOIData",
+                lambda c, tok=tok: c.getOIData({
+                    "exchange": "NFO", "symboltoken": tok,
+                    "interval": "ONE_MINUTE", "fromdate": frm, "todate": to,
+                }),
+            )
+            no_rows = isinstance(resp, dict) and resp.get("errorcode") == "AB1012"
+            if not no_rows and (not isinstance(resp, dict) or resp.get("status") is False):
+                raise RuntimeError(f"getOIData failed for {symbol} {tok}: {resp!r:.200}")
+            pts = []
+            for d in ([] if no_rows else (resp.get("data") or [])):
+                m = _minute(d.get("time"))
+                if m is not None and d.get("oi") is not None:
+                    pts.append((m, float(d["oi"])))
+            history[tok] = sorted(pts)
+
+        inst = next((i for i in self._instruments if i.symbol == symbol.upper()), None)
+        prices: dict[str, dict[int, float]] = {"spot": {}, "fut": {}}
+        for key, exch, tok in (("spot", "NSE", getattr(inst, "token", None)),
+                               ("fut", "NFO", getattr(inst, "fut_token", None))):
+            if not tok:
+                continue
+            try:
+                await _yield_budget()
+                params = {"exchange": exch, "symboltoken": tok, "interval": "ONE_MINUTE",
+                          "fromdate": frm, "todate": to}
+                r = await self._general_pool.execute("getCandleData", lambda c, p=params: c.getCandleData(p))
+                if isinstance(r, dict) and r.get("status") is not False:
+                    for ts, _o, _h, _l, c, *_ in (r.get("data") or []):
+                        m = _minute(ts)
+                        if m is not None:
+                            prices[key][m] = float(c)
+            except Exception as exc:  # prices are optional: missing = null, never copied
+                logger.warning("stock-OI backfill %s %s candles failed: %r", symbol, key, exc)
+        return {"expiry": expiry, "contracts": contracts, "history": history, **prices}
+
     async def _spot_and_futures_quotes(self, symbols: set[str] | None = None) -> dict[str, dict]:
         """symbol -> {spot, spot_prev, fut, fut_prev} from the equity and futures tokens.
 

@@ -230,6 +230,18 @@ class Settings(BaseSettings):
     stock_oi_focus_max: int = 5
     # A stock stays "focused" this long after the page last asked for it.
     stock_oi_focus_ttl_seconds: int = 600
+    # Keep a stock viewed today in the focus tier until the end of the IST day
+    # (the TTL above then only applies when this is off). Without it the
+    # 1-minute collection stopped whenever nobody had the page open and the
+    # Stock OI charts were cut (Dec 10 2026).
+    stock_oi_focus_sticky_day: bool = True
+    # Fill the minutes a focused stock is missing today (09:15 to its first
+    # snapshot, and any outage) from Angel's historical OI (getOIData, one
+    # call per contract, once per stock per day). Rows are inserted only where
+    # no snapshot exists and only after the rebuilt totals match the live
+    # snapshots within `stock_oi_backfill_tolerance_pct`.
+    stock_oi_backfill_enabled: bool = True
+    stock_oi_backfill_tolerance_pct: float = 1.0
     # Comma-separated symbols always refreshed every focus cycle (a watchlist
     # that keeps a full 1-min history even when nobody has the page open).
     stock_oi_focus_symbols: str = ""

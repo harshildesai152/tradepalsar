@@ -1656,14 +1656,32 @@ async def _consume_feed(app: FastAPI) -> None:
             """FOCUS tier: the stock(s) being viewed, full chain every minute."""
             import time as _t
 
+            from app.services import stock_oi_backfill as _bf
+
+            _bf.register_source(source)
             await asyncio.sleep(30 + random.uniform(0, 5))
             period = max(15, settings.stock_oi_focus_interval_seconds)
             fixed = _focus.fixed_symbols(settings.stock_oi_focus_symbols)
+            restored_day = None
             while True:
                 started = _t.monotonic()
                 now = _dts.now(_ISTs)
+                sticky = now.date() if settings.stock_oi_focus_sticky_day else None
+                if sticky and restored_day != now.date() and settings.persistence_enabled:
+                    # After a restart, keep collecting the stocks that were
+                    # being collected every minute earlier today.
+                    restored_day = now.date()
+                    try:
+                        from app.db import ops_repo as _ops_f
+
+                        prior = await _ops_f.recent_keys("stock_oi_focus", now.date(), settings.stock_oi_focus_max)
+                        if prior:
+                            _focus.restore(prior, now.date())
+                            logger.info("stock-OI focus restored after restart: %s", ",".join(prior))
+                    except Exception:
+                        logger.warning("stock-OI focus restore failed", exc_info=True)
                 syms = (
-                    _focus.active(settings.stock_oi_focus_ttl_seconds, settings.stock_oi_focus_max, fixed)
+                    _focus.active(settings.stock_oi_focus_ttl_seconds, settings.stock_oi_focus_max, fixed, sticky)
                     if _soi_in_session(now) else []
                 )
                 if syms:
@@ -1676,6 +1694,11 @@ async def _consume_feed(app: FastAPI) -> None:
                             "stock-OI focus %s: %d/%d saved (%.1fs)",
                             ",".join(syms), n, len(syms), _t.monotonic() - started,
                         )
+                        # Fill what was never collected today (before the
+                        # first view / an outage) in the background.
+                        if n:
+                            for _s in syms:
+                                _bf.schedule(_s)
                     except Exception as e:
                         if is_rate_limited(e):
                             logger.warning("stock-OI focus rate-limited; retrying next cycle")

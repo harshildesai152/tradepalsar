@@ -1520,6 +1520,49 @@ async def save_stock_option_oi(bucket: datetime, data: dict[str, dict]) -> int:
     return len(rows)
 
 
+async def insert_missing_stock_option_oi(symbol: str, rows: dict[datetime, dict]) -> int:
+    """Insert rebuilt snapshots of one stock ONLY where no row exists yet.
+
+    `rows` maps bucket -> fetch_stock_option_oi()-shaped record. ON CONFLICT
+    DO NOTHING: a live snapshot is never replaced by a rebuilt one.
+    """
+    from app.services.stock_oi_ingest import strikes_json
+
+    if not get_settings().persist_candles or not rows:
+        return 0
+    vals = [
+        dict(
+            symbol=symbol,
+            trade_date=bucket.astimezone(IST).date(),
+            bucket=bucket,
+            call_oi=float(r.get("call_oi", 0) or 0),
+            put_oi=float(r.get("put_oi", 0) or 0),
+            call_val=0.0,
+            put_val=0.0,
+            expiry=r.get("expiry"),
+            strikes=strikes_json(r.get("strikes") or {}),
+            spot=float(r.get("spot", 0) or 0),
+            spot_prev=float(r.get("spot_prev", 0) or 0),
+            fut=float(r.get("fut", 0) or 0),
+            fut_prev=float(r.get("fut_prev", 0) or 0),
+        )
+        for bucket, r in sorted(rows.items())
+        if (r.get("call_oi") or 0) > 0 or (r.get("put_oi") or 0) > 0
+    ]
+    if not vals:
+        return 0
+    sm = get_sessionmaker()
+    n = 0
+    async with sm() as session:
+        for start in range(0, len(vals), 200):  # stay under Postgres' bind-param cap
+            stmt, idx = _upsert_stmt(models.StockOptionOI, ["symbol", "bucket"])
+            stmt = stmt.values(vals[start:start + 200]).on_conflict_do_nothing(index_elements=idx)
+            res = await session.execute(stmt)
+            n += max(0, res.rowcount or 0)
+        await session.commit()
+    return n
+
+
 def _stock_oi_select():
     return select(models.StockOptionOI).where(models.StockOptionOI.strikes.is_not(None))
 

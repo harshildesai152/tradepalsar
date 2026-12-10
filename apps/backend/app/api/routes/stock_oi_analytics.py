@@ -30,7 +30,7 @@ from app.engine.stock_oi_calc import (
     resolve_baseline,
     side_total,
 )
-from app.services import stock_oi_focus
+from app.services import stock_oi_backfill, stock_oi_focus
 from app.services.stock_oi_ingest import parse_strikes
 
 router = APIRouter(tags=["Stock OI Analytics"])
@@ -43,9 +43,11 @@ def _focus(sym: str, trade_date: _date) -> dict:
     and describe how often it is refreshed."""
     s = get_settings()
     fixed = stock_oi_focus.fixed_symbols(s.stock_oi_focus_symbols)
-    if trade_date == datetime.now(IST).date():
-        stock_oi_focus.touch(sym)
-    live = stock_oi_focus.is_focused(sym, s.stock_oi_focus_ttl_seconds, s.stock_oi_focus_max, fixed)
+    today = datetime.now(IST).date()
+    if trade_date == today:
+        stock_oi_focus.touch(sym, today)
+    sticky = today if s.stock_oi_focus_sticky_day else None
+    live = stock_oi_focus.is_focused(sym, s.stock_oi_focus_ttl_seconds, s.stock_oi_focus_max, fixed, sticky)
     return {
         "focus": live,
         "focusSeconds": s.stock_oi_focus_interval_seconds,
@@ -258,6 +260,11 @@ async def get_stock_series(
         }
 
     prev, source = resolve_baseline(baseline, rows)
+    if trade_date == datetime.now(IST).date():
+        # Minutes nobody collected today (before the first view / an outage)
+        # are rebuilt from Angel's OI history in the background; the next
+        # full load of the page shows them. No-op once done for the day.
+        stock_oi_backfill.schedule(sym)
     since_t = _parse_t(since, _time(0, 0)) if since else None
     last = rows[-1]
     points = []
@@ -293,6 +300,10 @@ async def get_stock_series(
             "futPrice": fut_prev,
         },
         "points": points,
+        # Total stored snapshots of the day: a client polling with `since`
+        # reloads in full when this exceeds what it holds (minutes inserted
+        # behind it by the gap backfill).
+        "snapshots": len(rows),
         "phaseConfig": PHASE_CONFIG,
         "dayPhaseConfig": DAY_PHASE_CONFIG,
     }
