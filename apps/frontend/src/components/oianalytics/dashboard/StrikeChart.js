@@ -44,11 +44,15 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart 
 
   const band = iw / Math.max(1, strikes.length);
   const bw = Math.min(22, band * 0.32);
-  const kMin = strikes[0].k, kMax = strikes[strikes.length - 1].k;
   const sp = Number(spot) || 0;
   const showSpot = sp > 0;
-  const spotRaw = strikes.length > 1 ? pad.l + band / 2 + ((sp - kMin) / (kMax - kMin || 1)) * (iw - band) : pad.l + iw / 2;
-  const spotX = Math.min(pad.l + iw - 2, Math.max(pad.l + 2, spotRaw));
+  // Like Sensibull: the spot line sits on the strike nearest to spot, exactly
+  // between that strike's Put and Call bars (the label still shows the real spot).
+  let spotI = -1;
+  strikes.forEach((s, i) => {
+    if (spotI < 0 || Math.abs(s.k - sp) < Math.abs(strikes[spotI].k - sp)) spotI = i;
+  });
+  const spotX = spotI >= 0 ? pad.l + spotI * band + band / 2 : pad.l + iw / 2;
   const labelEvery = Math.max(1, Math.ceil(22 / band)); // keep strike labels ~22px apart
   const spotLblW = symbol.length * 6.4 + 70;
   const spotLblX = Math.min(pad.l + iw - spotLblW / 2, Math.max(spotLblW / 2, spotX));
