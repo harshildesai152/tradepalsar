@@ -47,14 +47,22 @@ function sp1h(stock) {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-function fmtPct(v) {
-  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
-  return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
-}
-
 function fmtPrice(v) {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "—";
   return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Panel window is the 2nd 1H candle: after 10:15, up to 11:15 IST.
+const WINDOW_START_MIN = 10 * 60 + 15;
+const WINDOW_LEN_MIN = 60;
+
+// Minutes after 10:15 and % position in the 60-minute window, from the
+// event time string the backend sends. null when the time can't be read.
+function windowPosition(minutes) {
+  if (!Number.isFinite(minutes)) return null;
+  const after = minutes - WINDOW_START_MIN;
+  const pct = Math.max(0, Math.min(100, (after / WINDOW_LEN_MIN) * 100));
+  return { after, pct };
 }
 
 function fmtRange(v) {
@@ -146,11 +154,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               time,
               minutes: timeToMinutes(time),
               sp: sp1h(s),
-              chg: s.chg,
               ltp: s.ltp,
               range: s.one_hour_range_pct,
-              zoneHigh: s.one_hour_high,
-              zoneLow: s.one_hour_low,
             });
           // Only 10:15-11:15 events belong on this panel (backend-flagged).
           if (!s.sp_panel_eligible) return;
@@ -341,8 +346,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                     <th className="px-3 py-3">Stock</th>
                     <th className="px-3 py-3">Sector</th>
                     <th className="px-3 py-3">{label} Time</th>
-                    <th className="px-3 py-3 text-right" title="09:15–10:15 zone: (High − Low) ÷ Low">Range</th>
-                    <th className="px-3 py-3 text-right">LTP / Day %</th>
+                    <th className="px-3 py-3 text-right">LTP</th>
+                    <th className="px-3 py-3 text-right" title="09:15–10:15 zone: (High − Low) ÷ Low">Range %</th>
                     <th className="py-3 pl-3 pr-5 text-right">1H SP</th>
                   </tr>
                 </thead>
@@ -381,34 +386,41 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                         </span>
                       </td>
                       <td className="px-3 py-3">
-                        <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-foreground">
-                          <svg className="h-3.5 w-3.5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                          </svg>
-                          {e.time}
-                        </span>
-                      </td>
-                      <td className="px-3 py-3 text-right">
-                        <div className="font-mono text-xs font-extrabold tabular-nums text-foreground">{fmtRange(e.range)}</div>
-                        {typeof e.zoneLow === "number" && typeof e.zoneHigh === "number" && (
-                          <div className="mt-0.5 whitespace-nowrap font-mono text-[10px] font-semibold tabular-nums text-muted-foreground">
-                            {fmtPrice(e.zoneLow)} – {fmtPrice(e.zoneHigh)}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-3 text-right">
-                        <div className="flex flex-col items-end gap-1">
-                          <span className="font-mono text-xs font-bold tabular-nums text-foreground">{fmtPrice(e.ltp)}</span>
-                          <span
-                            className={cn(
-                              "inline-block rounded-md px-1.5 py-px font-mono text-[11px] font-extrabold tabular-nums",
-                              e.chg > 0 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : e.chg < 0 ? "bg-rose-500/10 text-rose-600 dark:text-rose-400" : "text-muted-foreground"
-                            )}
-                          >
-                            {fmtPct(e.chg)}
+                        <div className="flex items-center gap-4">
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-border bg-secondary/40 px-2.5 py-1 font-mono text-xs font-bold text-foreground">
+                            <svg className="h-3.5 w-3.5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                            </svg>
+                            {e.time}
                           </span>
+                          {(() => {
+                            const pos = windowPosition(e.minutes);
+                            if (!pos) return null;
+                            return (
+                              <div className="hidden w-32 flex-col gap-1.5 lg:flex" title="Position inside the 10:15–11:15 AM window">
+                                <span className="text-[10px] font-bold text-muted-foreground">
+                                  +{pos.after} min after 10:15
+                                </span>
+                                <div className="relative h-1.5 rounded-full bg-secondary">
+                                  <div
+                                    className={cn("absolute inset-y-0 left-0 rounded-full", mode === "BO" ? "bg-emerald-500/40" : "bg-rose-500/40")}
+                                    style={{ width: `${pos.pct}%` }}
+                                  />
+                                  <span
+                                    className={cn(
+                                      "absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-card",
+                                      mode === "BO" ? "bg-emerald-500" : "bg-rose-500"
+                                    )}
+                                    style={{ left: `${pos.pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </td>
+                      <td className="px-3 py-3 text-right font-mono text-xs font-bold tabular-nums text-foreground">{fmtPrice(e.ltp)}</td>
+                      <td className="px-3 py-3 text-right font-mono text-xs font-extrabold tabular-nums text-foreground">{fmtRange(e.range)}</td>
                       <td className="py-3 pl-3 pr-5">
                         <SpMeter value={e.sp} mode={mode} />
                       </td>
@@ -439,12 +451,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                       <span className="whitespace-nowrap">· Range {fmtRange(e.range)}</span>
                     </div>
                   </div>
-                  <div className="flex shrink-0 flex-col items-end gap-0.5">
-                    <span className="font-mono text-xs font-bold tabular-nums text-foreground">{fmtPrice(e.ltp)}</span>
-                    <span className={cn("font-mono text-xs font-extrabold tabular-nums", e.chg > 0 ? "text-emerald-600 dark:text-emerald-400" : e.chg < 0 ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground")}>
-                      {fmtPct(e.chg)}
-                    </span>
-                  </div>
+                  <span className="shrink-0 font-mono text-xs font-bold tabular-nums text-foreground">{fmtPrice(e.ltp)}</span>
                 </button>
               ))}
             </div>
