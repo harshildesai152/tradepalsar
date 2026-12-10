@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useMemo } from "react";
-import { cn } from "@/lib/utils";
+import React, { useState, useEffect, useMemo } from "react";
 import { useTheme } from "@/lib/ThemeContext";
 import { TipChat } from "@/components/ui/TipChat";
 import { useRouter } from "next/navigation";
@@ -10,10 +9,8 @@ import { Sidebar } from "@/components/ui/Sidebar";
 // Sector scope subcomponents
 import { apiGet, unwrapStocks } from "@/lib/api";
 import { Header } from "@/components/sectorscope/Header";
-import { SectorCards } from "@/components/sectorscope/SectorCards";
-import { SectorDetails } from "@/components/sectorscope/SectorDetails";
+import { BreakoutBoard } from "@/components/sectorscope/BreakoutBoard";
 import { NewsSectionDashboard } from "@/components/NewsSectionDashboard";
-import { SectorPerformance } from "@/components/sectorscope/SectorPerformance";
 import { buildSectorsFromStocks } from "@/lib/sectors";
 import { useISTClock } from "@/hooks/useISTClock";
 import { useFullStateWebSocket } from "@/hooks/useFullStateWebSocket";
@@ -28,10 +25,7 @@ export function SectorScopeDashboard() {
   // Start empty, never with mock prices: seeded fixtures render identically to
   // live data and a trader cannot tell them apart.
   const [restSectors, setRestSectors] = useState({});
-  const [selectedSector, setSelectedSector] = useState(null);
-  const suppressScrollRef = useRef(false);
   const currentTime = useISTClock();
-  const [isRefreshing, setIsRefreshing] = useState(false);
   const [activeSidebarTab, setActiveSidebarTab] = useState("Scanners");
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
@@ -124,26 +118,6 @@ export function SectorScopeDashboard() {
     }
   }, [live.connected, live.activeTimeframe, restSectors]);
 
-  // Trigger manual data refresh from API
-  const handleRefresh = () => {
-    setIsRefreshing(true);
-    apiGet("/api/stocks")
-      .then((res) => {
-        const stocks = unwrapStocks(res);
-        if (stocks.length) {
-          setRestSectors(buildSectorsFromStocks(stocks, {
-            active_timeframe: res.active_timeframe,
-            sp_finalized: res.sp_finalized,
-            updated_at: res.updated_at,
-            count: res.count,
-          }));
-          setLoadError(null);
-        }
-      })
-      .catch(() => setLoadError("Refresh failed. Data may be out of date."))
-      .finally(() => setTimeout(() => setIsRefreshing(false), 600));
-  };
-
   return (
     <div className="flex h-screen w-full bg-background text-foreground transition-colors duration-200 overflow-hidden font-sans">
       <Sidebar
@@ -162,8 +136,8 @@ export function SectorScopeDashboard() {
           currentTime={currentTime}
           isCollapsed={isCollapsed}
           setIsCollapsed={setIsCollapsed}
-          title="Sector Scope & Stocks"
-          subtitle="All Nifty Sectors Overview & Live Stocks"
+          title="Sector Scope · 1H SP Breakouts"
+          subtitle="Live 1H zone breakouts & breakdowns across F&O stocks"
           showTimeframe={false}
           indicatorText={null}
           showNotifications={true}
@@ -185,64 +159,14 @@ export function SectorScopeDashboard() {
           ) : (
             <div className="space-y-6 animate-in fade-in duration-300">
 
-              <ErrorBanner message={loadError} hint="Showing no sector data rather than stale prices." />
+              <ErrorBanner message={live.connected && liveSectors ? null : loadError} hint="Showing no breakout data rather than stale prices." />
 
-              {/* Sector Overview Cards */}
-              {isLoading && !Object.keys(sectorsData).length ? (
-                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                  {Array.from({ length: 8 }).map((_, i) => (
-                    <div
-                      key={i}
-                      className="h-28 animate-pulse rounded-2xl border border-border bg-card"
-                    />
-                  ))}
-                </div>
-              ) : (
-                <SectorCards
-                  sectors={sectorsData}
-                  selectedSector={selectedSector}
-                  onSelectSector={(id) => setSelectedSector(id === selectedSector ? null : id)}
-                />
-              )}
-
-              {/* Premium Intraday Sector Performance Dashboard */}
-              <SectorPerformance
-                selectedSector={selectedSector}
-                onSelectSector={setSelectedSector}
+              {/* 1H SP Breakout Board: the only section on this page */}
+              <BreakoutBoard
+                sectors={sectorsData}
+                isLoading={isLoading}
+                isLive={live.connected && Boolean(liveSectors)}
               />
-
-              {/* Middle: Section Header for Detailed Scanners */}
-              <div className="border-t border-border/50 pt-5 mt-6">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                  <div>
-                    <h2 className="text-sm font-black uppercase tracking-wider text-foreground">Detailed Scanners & SP Breakouts</h2>
-                    <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mt-0.5">
-                      Click a sector card or row above to auto-scroll and focus on its stocks below
-                    </p>
-                  </div>
-
-                  <button
-                    onClick={handleRefresh}
-                    disabled={isRefreshing}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-card border border-border rounded-lg text-[10px] font-black uppercase tracking-wider text-foreground hover:bg-secondary cursor-pointer transition-colors shadow-3xs self-end sm:self-auto"
-                  >
-                    <svg className={cn("w-3.5 h-3.5 text-muted-foreground", isRefreshing ? "animate-spin" : "")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 1121.21 8H18" />
-                    </svg>
-                    <span>{isRefreshing ? "Refreshing..." : "Refresh Scanners"}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Bottom: Classic Sector Scope Scanner Subcomponents */}
-              <div className="space-y-6 pt-2">
-                {/* Detailed Sector Lists (Top Gainers, Losers, and SP panels) */}
-                <SectorDetails
-                  sectors={sectorsData}
-                  selectedSector={selectedSector}
-                  suppressScrollRef={suppressScrollRef}
-                />
-              </div>
 
             </div>
           )}
