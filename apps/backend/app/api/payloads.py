@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.core.timeframes import to_ist
+from app.core.timeframes import SP_PANEL_WINDOW_END, SP_PANEL_WINDOW_START, to_ist
 from app.db.models import BreakoutEvent
 from app.db.session import get_sessionmaker
 
@@ -36,6 +36,36 @@ _SECTOR_ID: dict[str, str] = {
     "FINANCE": "finance",
     "FINANCIAL SERVICES": "finance",
 }
+
+
+def breakout_panel_fields(
+    high: float | None, low: float | None, event_time_ist: datetime | None
+) -> dict:
+    """1H SP Breakout Panel fields for one BreakoutEvent row.
+
+    - ``one_hour_range_pct``: size of the 09:15-10:15 zone as a % of its low,
+      ``(high - low) / low * 100`` rounded to 2 dp. ``None`` if unusable.
+    - ``sp_panel_eligible``: the event's candle closed after 10:15 and no later
+      than 11:15 IST, i.e. it belongs on the Sector Scope panel.
+    """
+    range_pct = None
+    if (
+        isinstance(high, (int, float))
+        and isinstance(low, (int, float))
+        and low > 0
+        and high >= low
+    ):
+        range_pct = round((high - low) / low * 100, 2)
+    eligible = False
+    if event_time_ist is not None:
+        t = event_time_ist.time()
+        eligible = SP_PANEL_WINDOW_START < t <= SP_PANEL_WINDOW_END
+    return {
+        "one_hour_high": high,
+        "one_hour_low": low,
+        "one_hour_range_pct": range_pct,
+        "sp_panel_eligible": eligible,
+    }
 
 
 def sector_id(sector: str) -> str:
@@ -63,6 +93,7 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
     today = datetime.now(_IST).date()
     breakout_by_sym: dict[str, str] = {}
     breakdown_by_sym: dict[str, str] = {}
+    panel_by_sym: dict[str, dict] = {}
     try:
         sm = get_sessionmaker()
         async with sm() as db:
@@ -78,6 +109,9 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
                 breakout_by_sym[ev.symbol] = t_str
             else:
                 breakdown_by_sym[ev.symbol] = t_str
+            panel_by_sym[ev.symbol] = breakout_panel_fields(
+                ev.one_hour_high, ev.one_hour_low, t_ist
+            )
     except Exception:
         pass  # non-fatal; breakout_time / breakdown_time will be null
 
@@ -115,6 +149,8 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
                 "sector_rank": rank_by_symbol.get(inst.symbol),
                 "breakout_time": breakout_by_sym.get(inst.symbol),
                 "breakdown_time": breakdown_by_sym.get(inst.symbol),
+                # 1H SP Breakout Panel (Sector Scope): zone range + 10:15-11:15 window
+                **panel_by_sym.get(inst.symbol, breakout_panel_fields(None, None, None)),
                 # momentum scores: 0-100 int from SP values
                 "m5": min(100, max(0, int(sp.get("5M", 0) or 0))),
                 "m10": min(100, max(0, int(sp.get("10M", 0) or 0))),

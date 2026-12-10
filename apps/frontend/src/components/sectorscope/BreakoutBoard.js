@@ -9,6 +9,9 @@
 // feed. Nothing is computed or invented here beyond sorting and counting.
 //
 // Ranking follows the Part-3 spec: earliest breakout time = rank 1.
+// Only events the backend flags `sp_panel_eligible` (candle closed after 10:15
+// and by 11:15 IST) are listed, so nothing new is added after 11:15. The zone
+// range % (09:15-10:15 low -> high) also comes from the backend.
 
 import React, { useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -52,6 +55,17 @@ function fmtPct(v) {
 function fmtPrice(v) {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "—";
   return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function fmtRange(v) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return "—";
+  return `${v.toFixed(2)}%`;
+}
+
+// Show the company name only when it adds something beyond the symbol.
+function displayName(e) {
+  const n = (e.name || "").trim();
+  return n && n.toUpperCase() !== e.symbol.toUpperCase() ? n : null;
 }
 
 function fmtUpdated(iso) {
@@ -134,7 +148,12 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               sp: sp1h(s),
               chg: s.chg,
               ltp: s.ltp,
+              range: s.one_hour_range_pct,
+              zoneHigh: s.one_hour_high,
+              zoneLow: s.one_hour_low,
             });
+          // Only 10:15-11:15 events belong on this panel (backend-flagged).
+          if (!s.sp_panel_eligible) return;
           if (s.breakout_time) push("BO", s.breakout_time);
           if (s.breakdown_time) push("BD", s.breakdown_time);
         });
@@ -197,7 +216,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
             </span>
           </div>
           <p className="mt-1 text-xs font-medium text-muted-foreground">
-            Stocks whose 1-minute close crossed the 09:15–10:15 zone {mode === "BO" ? "high" : "low"}. Earliest {label.toLowerCase()} is rank 1.
+            Stocks whose 1-minute close crossed the 09:15–10:15 zone {mode === "BO" ? "high" : "low"} between 10:15 and 11:15 AM. Earliest {label.toLowerCase()} is rank 1.
           </p>
         </div>
 
@@ -303,12 +322,12 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               </svg>
             </div>
             <p className="text-sm font-bold text-foreground">
-              {modeEvents.length ? `No ${label.toLowerCase()}s match this filter` : `No ${label.toLowerCase()}s yet today`}
+              {modeEvents.length ? `No ${label.toLowerCase()}s match this filter` : `No ${label.toLowerCase()}s in the 10:15–11:15 window`}
             </p>
             <p className="max-w-sm text-xs text-muted-foreground">
               {modeEvents.length
                 ? "Clear the search or pick another sector."
-                : "The 1H zone closes at 10:15 AM IST. Stocks appear here the moment a 1-minute candle closes beyond it."}
+                : "Stocks appear here when a 1-minute candle closes beyond the 09:15–10:15 zone between 10:15 and 11:15 AM IST. No new stocks are added after 11:15."}
             </p>
           </div>
         ) : (
@@ -322,8 +341,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                     <th className="px-3 py-3">Stock</th>
                     <th className="px-3 py-3">Sector</th>
                     <th className="px-3 py-3">{label} Time</th>
-                    <th className="px-3 py-3 text-right">LTP</th>
-                    <th className="px-3 py-3 text-right">Day %</th>
+                    <th className="px-3 py-3 text-right" title="09:15–10:15 zone: (High − Low) ÷ Low">Range</th>
+                    <th className="px-3 py-3 text-right">LTP / Day %</th>
                     <th className="py-3 pl-3 pr-5 text-right">1H SP</th>
                   </tr>
                 </thead>
@@ -352,7 +371,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                           <StockLogo symbol={e.symbol} />
                           <div className="min-w-0">
                             <div className="text-sm font-extrabold tracking-tight text-foreground group-hover:text-indigo-600 dark:group-hover:text-indigo-400">{e.symbol}</div>
-                            {e.name && <div className="max-w-[220px] truncate text-[11px] font-medium text-muted-foreground">{e.name}</div>}
+                            {displayName(e) && <div className="max-w-[220px] truncate text-[11px] font-medium text-muted-foreground">{displayName(e)}</div>}
                           </div>
                         </div>
                       </td>
@@ -369,16 +388,26 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                           {e.time}
                         </span>
                       </td>
-                      <td className="px-3 py-3 text-right font-mono text-xs font-bold tabular-nums text-foreground">{fmtPrice(e.ltp)}</td>
                       <td className="px-3 py-3 text-right">
-                        <span
-                          className={cn(
-                            "inline-block rounded-md px-2 py-0.5 font-mono text-xs font-extrabold tabular-nums",
-                            e.chg > 0 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : e.chg < 0 ? "bg-rose-500/10 text-rose-600 dark:text-rose-400" : "text-muted-foreground"
-                          )}
-                        >
-                          {fmtPct(e.chg)}
-                        </span>
+                        <div className="font-mono text-xs font-extrabold tabular-nums text-foreground">{fmtRange(e.range)}</div>
+                        {typeof e.zoneLow === "number" && typeof e.zoneHigh === "number" && (
+                          <div className="mt-0.5 whitespace-nowrap font-mono text-[10px] font-semibold tabular-nums text-muted-foreground">
+                            {fmtPrice(e.zoneLow)} – {fmtPrice(e.zoneHigh)}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-right">
+                        <div className="flex flex-col items-end gap-1">
+                          <span className="font-mono text-xs font-bold tabular-nums text-foreground">{fmtPrice(e.ltp)}</span>
+                          <span
+                            className={cn(
+                              "inline-block rounded-md px-1.5 py-px font-mono text-[11px] font-extrabold tabular-nums",
+                              e.chg > 0 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : e.chg < 0 ? "bg-rose-500/10 text-rose-600 dark:text-rose-400" : "text-muted-foreground"
+                            )}
+                          >
+                            {fmtPct(e.chg)}
+                          </span>
+                        </div>
                       </td>
                       <td className="py-3 pl-3 pr-5">
                         <SpMeter value={e.sp} mode={mode} />
@@ -404,13 +433,18 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                       <span className="truncate text-sm font-extrabold text-foreground">{e.symbol}</span>
                       <span className={cn("shrink-0 rounded border px-1.5 py-px text-[9px] font-black uppercase", pillClass(e.sector))}>{e.sector}</span>
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] font-semibold text-muted-foreground">
-                      {e.time} · SP {e.sp === null ? "—" : Math.round(e.sp)}
+                    <div className="mt-0.5 flex flex-wrap gap-x-1.5 font-mono text-[11px] font-semibold text-muted-foreground">
+                      <span className="whitespace-nowrap">{e.time}</span>
+                      <span className="whitespace-nowrap">· SP {e.sp === null ? "—" : Math.round(e.sp)}</span>
+                      <span className="whitespace-nowrap">· Range {fmtRange(e.range)}</span>
                     </div>
                   </div>
-                  <span className={cn("font-mono text-xs font-extrabold", e.chg > 0 ? "text-emerald-600 dark:text-emerald-400" : e.chg < 0 ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground")}>
-                    {fmtPct(e.chg)}
-                  </span>
+                  <div className="flex shrink-0 flex-col items-end gap-0.5">
+                    <span className="font-mono text-xs font-bold tabular-nums text-foreground">{fmtPrice(e.ltp)}</span>
+                    <span className={cn("font-mono text-xs font-extrabold tabular-nums", e.chg > 0 ? "text-emerald-600 dark:text-emerald-400" : e.chg < 0 ? "text-rose-600 dark:text-rose-400" : "text-muted-foreground")}>
+                      {fmtPct(e.chg)}
+                    </span>
+                  </div>
                 </button>
               ))}
             </div>
@@ -421,6 +455,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3 text-[10px] font-black uppercase tracking-wider text-muted-foreground">
           <div className="flex flex-wrap gap-x-5 gap-y-1">
             <span>SP: Strength Percentage (1H candle, 09:15–10:15)</span>
+            <span>Range: 09:15–10:15 low → high %</span>
+            <span>Window: 10:15–11:15 AM</span>
             <span>Click a row to open its chart</span>
           </div>
           {updated && <span className="font-mono normal-case">Updated {updated} IST</span>}
