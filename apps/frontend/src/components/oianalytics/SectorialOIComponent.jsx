@@ -1618,6 +1618,9 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   const [range, setRange] = useState(() => getCurrentMarketRange(date));
   const [expList, setExpList] = useState([]); // expiries offered: only the live stored list, never placeholders
   const [expiries, setExpiries] = useState([]); // ids of the expiries included (none = all)
+  // The first data request waits for the expiry list: otherwise the page asks once with
+  // no expiries and again a moment later with them -- two heavy requests for one view.
+  const [expLoaded, setExpLoaded] = useState(false);
   const [order, setOrder] = useState("ranked");
   const [view, setView] = useState("bull"); // "bull": LONG SECTOR | "bear": SHORT SECTOR | "mix": LONG + SHORT
   const [selected, setSelected] = useState(null); // { sector, entry: "put" | "call" } -> Step 2
@@ -1638,7 +1641,8 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
           setExpiries(ids);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => live && setExpLoaded(true));
     return () => { live = false; };
   }, []);
 
@@ -1687,6 +1691,7 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   useEffect(() => {
     let live = true;
     setError(null);
+    if (!expLoaded) return undefined; // keeps "Loading sector OI..." until the expiries are known
     // Today before 09:15 the window is empty (from = to): nothing stored yet, and the API rejects it.
     if (toMin(queryRange.to) <= toMin(queryRange.from)) {
       setRaw([]);
@@ -1699,7 +1704,7 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
       .catch((e) => live && setError(e.message))
       .finally(() => live && setLoading(false));
     return () => { live = false; };
-  }, [queryRange, date, expKey, apiUrl]);
+  }, [queryRange, date, expKey, apiUrl, expLoaded]);
 
   const rows = useMemo(() => computeSectors(raw), [raw]);
   // "Data as of" = the snapshot the backend actually used. Live: the timeline's right end stops there.

@@ -104,3 +104,27 @@ def test_premium_rise_alone_is_not_oi_change():
     ]
     s = build_metrics(rows, {"CCC": _base({"500": [100, 100, 10, 10]})}, time(9, 15), time(15, 30), MAP)["sectors"]["BANK"]
     assert s["putPct"] == 0 and s["callPct"] == 0
+
+
+# --- the API loads per-strike JSON only for the rows build_metrics reads ------
+
+def _light(rows, keep_ids):
+    out = []
+    for i, r in enumerate(rows):
+        d = dict(r, id=i)
+        if i not in keep_ids:
+            d["strikes"] = None  # what load_stock_option_oi_light returns
+        out.append(d)
+    return out
+
+
+def test_light_rows_give_identical_metrics():
+    from app.engine.sector_oi_calc import needed_strike_rows
+
+    for t_from, t_to in ((time(9, 15), time(15, 30)), (time(9, 31), time(15, 30)), (time(9, 15), time(9, 35))):
+        full = build_metrics([dict(r, id=i) for i, r in enumerate(ROWS)], BASES, t_from, t_to, MAP)
+        ids = set(needed_strike_rows([dict(r, id=i) for i, r in enumerate(ROWS)], t_from, t_to))
+        light = build_metrics(_light(ROWS, ids), BASES, t_from, t_to, MAP)
+        assert light["sectors"]["IT"] == full["sectors"]["IT"]
+        assert light["series"] == full["series"]
+        assert len(ids) < len(ROWS) or len(ROWS) <= 3 * 2

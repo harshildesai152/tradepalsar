@@ -55,6 +55,30 @@ def _ist_t(dt: datetime) -> _time:
     return dt.astimezone(IST).time()
 
 
+def needed_strike_rows(rows: list[dict], t_from: _time, t_to: _time) -> list[int]:
+    """Ids of the only rows whose per-strike JSON build_metrics reads, per stock:
+    the first row of the day (fallback base), the last row before `t_from`
+    (range start) and the last row inside the range (range end). Every other
+    row is used for its totals only, so the API loads strikes for just these.
+    """
+    by_sym: dict[str, list[dict]] = {}
+    for r in rows:
+        by_sym.setdefault(r["symbol"], []).append(r)
+    ids: set[int] = set()
+    for srows in by_sym.values():
+        srows = sorted(srows, key=lambda x: x["bucket"])
+        window = [r for r in srows if t_from <= _ist_t(r["bucket"]) <= t_to]
+        if not window:
+            continue
+        ids.add(srows[0]["id"])
+        ids.add(window[-1]["id"])
+        if t_from > SESSION_OPEN:
+            before = [r for r in srows if _ist_t(r["bucket"]) < t_from]
+            if before:
+                ids.add(before[-1]["id"])
+    return sorted(ids)
+
+
 def build_metrics(
     rows: list[dict], bases: dict[str, dict], t_from: _time, t_to: _time,
     sector_map: dict[str, str],

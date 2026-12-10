@@ -1572,6 +1572,63 @@ async def load_stock_option_oi_all(trade_date: date, expiries: list[date] | None
     return out
 
 
+async def load_stock_option_oi_light(
+    trade_date: date, expiries: list[date] | None = None, symbols: set[str] | None = None
+) -> list[dict]:
+    """Like load_stock_option_oi_all but WITHOUT the per-strike JSON (the heavy column).
+
+    Every row carries its `id` and `strikes=None`; fetch the few rows whose
+    strikes are needed with load_stock_option_oi_strikes(). Optionally limited
+    to `symbols` (the enabled sectors' stocks).
+    """
+    M = models.StockOptionOI
+    cols = (M.id, M.symbol, M.bucket, M.call_oi, M.put_oi, M.expiry, M.spot, M.spot_prev, M.fut, M.fut_prev)
+    sm = get_sessionmaker()
+    async with sm() as session:
+        def _q(use_expiry: bool):
+            stmt = select(*cols).where(M.trade_date == trade_date)
+            if symbols:
+                stmt = stmt.where(M.symbol.in_(sorted(symbols)))
+            if use_expiry and expiries:
+                stmt = stmt.where(M.expiry.in_(expiries))
+            return stmt.order_by(M.bucket)
+
+        rows = (await session.execute(_q(True))).all()
+        if not rows and expiries:
+            rows = (await session.execute(_q(False))).all()
+    return [
+        {
+            "id": r.id,
+            "symbol": r.symbol,
+            "bucket": to_ist(r.bucket),
+            "call_oi": float(r.call_oi or 0),
+            "put_oi": float(r.put_oi or 0),
+            "expiry": r.expiry,
+            "strikes": None,
+            "spot": float(r.spot or 0),
+            "spot_prev": float(r.spot_prev or 0),
+            "fut": float(r.fut or 0),
+            "fut_prev": float(r.fut_prev or 0),
+        }
+        for r in rows
+    ]
+
+
+async def load_stock_option_oi_strikes(ids: list[int]) -> dict[int, str | None]:
+    """{row id: per-strike JSON} for just these rows."""
+    if not ids:
+        return {}
+    M = models.StockOptionOI
+    out: dict[int, str | None] = {}
+    sm = get_sessionmaker()
+    async with sm() as session:
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            res = await session.execute(select(M.id, M.strikes).where(M.id.in_(chunk)))
+            out.update({r.id: r.strikes for r in res.all()})
+    return out
+
+
 def _baseline_dict(r) -> dict:
     return {
         "call_oi": float(r.call_oi or 0),

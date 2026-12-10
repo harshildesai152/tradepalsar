@@ -39,6 +39,8 @@ showed "Long (Put +)" on a bearish day. That is gone.
 """
 from __future__ import annotations
 
+import asyncio
+import time as _clock
 from datetime import date as _date, datetime, time as _time, timedelta, timezone
 from typing import Optional
 
@@ -46,12 +48,13 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.config import get_settings
 from app.db.repository import (
-    load_stock_option_oi_all,
     load_stock_option_oi_baselines,
+    load_stock_option_oi_light,
+    load_stock_option_oi_strikes,
 )
-from app.engine.sector_oi_calc import SECTORS, build_metrics, intraday_points
+from app.engine.sector_oi_calc import SECTORS, build_metrics, intraday_points, needed_strike_rows
 from app.engine.stock_oi_calc import SESSION_CLOSE, SESSION_OPEN
-from app.services.sectorial_oi_service import STOCK_SECTOR_MAP, enabled_sectors
+from app.services.sectorial_oi_service import STOCK_SECTOR_MAP, enabled_sectors, sweep_symbols
 
 router = APIRouter(prefix="/api/sectorial-oi", tags=["Sectorial OI Analytics"])
 
@@ -95,12 +98,55 @@ def _parse_params(
     return d, t_from, t_to, expiries
 
 
-async def _metrics(d: _date, t_from: _time, t_to: _time, expiries: list[_date]) -> Optional[dict]:
-    rows = await load_stock_option_oi_all(d, expiries)
+async def _compute_metrics(d: _date, t_from: _time, t_to: _time, expiries: list[_date]) -> Optional[dict]:
+    # Only the enabled sectors' stocks (focus-tier rows of other stocks are not needed),
+    # and without the per-strike JSON: that column is ~95% of the bytes.
+    syms = sweep_symbols()
+    if syms is None:
+        syms = set(STOCK_SECTOR_MAP)
+    rows, bases = await asyncio.gather(
+        load_stock_option_oi_light(d, expiries, syms),
+        load_stock_option_oi_baselines(expiries, before=d),
+    )
     if not rows:
         return None
-    bases = await load_stock_option_oi_baselines(expiries, before=d)
-    return build_metrics(rows, bases, t_from, t_to, STOCK_SECTOR_MAP)
+    strikes = await load_stock_option_oi_strikes(needed_strike_rows(rows, t_from, t_to))
+    for r in rows:
+        r["strikes"] = strikes.get(r["id"])
+    # CPU work off the event loop so live feeds keep running
+    return await asyncio.to_thread(build_metrics, rows, bases, t_from, t_to, STOCK_SECTOR_MAP)
+
+
+# The page asks for the main table, a sector's detail and its intraday line at
+# once, every minute, all with the same range: compute once, share the result.
+_CACHE: dict[tuple, tuple[float, Optional[dict]]] = {}
+_INFLIGHT: dict[tuple, asyncio.Future] = {}
+
+
+def _ttl(d: _date) -> float:
+    now = datetime.now(IST)
+    live = d == now.date() and now.weekday() < 5 and SESSION_OPEN <= now.time() <= _time(15, 50)
+    return 20.0 if live else 600.0
+
+
+async def _metrics(d: _date, t_from: _time, t_to: _time, expiries: list[_date]) -> Optional[dict]:
+    key = (d, t_from, t_to, tuple(sorted(expiries)))
+    hit = _CACHE.get(key)
+    if hit and _clock.monotonic() - hit[0] < _ttl(d):
+        return hit[1]
+    fut = _INFLIGHT.get(key)
+    if fut is None:
+        fut = asyncio.ensure_future(_compute_metrics(d, t_from, t_to, expiries))
+        _INFLIGHT[key] = fut
+        try:
+            m = await fut
+        finally:
+            _INFLIGHT.pop(key, None)
+        if len(_CACHE) > 64:
+            _CACHE.clear()
+        _CACHE[key] = (_clock.monotonic(), m)
+        return m
+    return await asyncio.shield(fut)
 
 
 def _as_of(m: Optional[dict]) -> Optional[str]:
