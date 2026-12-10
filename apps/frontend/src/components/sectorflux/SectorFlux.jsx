@@ -4088,20 +4088,38 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     return list;
   }, [stocks, demo, stockCache]);
 
-  /* ---- the shared time (a 5-minute slot). Sector Scope uses 15-minute frames: these slots ---- */
-  const [shared, setShared] = useState(latest);
+  /* ---- the shared time (a 5-minute slot). Sector Scope uses 15-minute frames: these slots ----
+     One source of truth: { slot, live }. "live" follows the newest slot as data arrives (every refresh adds
+     slots during market hours); otherwise the chosen slot stays put. Both boards report changes, but a report
+     that only echoes what this page already shows is ignored, so they can never push each other back and
+     forth (that ping-pong pulled the time backwards, stopped replays on every refresh and could loop React). */
+  const [shared, setShared] = useState(() => ({ slot: latest, live: true }));
   const frameSlots = useMemo(() => {
     const a = [];
     for (let i = 0; i <= latest; i += 3) a.push(i);
     if (a[a.length - 1] !== latest) a.push(latest);
     return a;
   }, [latest]);
-  const frameOf = useCallback((slot) => { let k = 0; for (let j = 0; j < frameSlots.length; j++) if (frameSlots[j] <= slot) k = j; return k; }, [frameSlots]);
-  useEffect(() => { setShared((s) => Math.min(s, latest)); }, [latest]);
-  const cursor = Math.min(shared, latest);
-  const onFluxTime = useCallback((t) => setShared(t.cursor), []);
-  // Scope reports its frame; it only moves the shared time when the frame really changed
-  const onScopeIdx = useCallback((k) => setShared((s) => (frameOf(s) === k ? s : frameSlots[k] ?? s)), [frameOf, frameSlots]);
+  const frameOfIn = (fs, slot) => { let k = 0; for (let j = 0; j < fs.length; j++) if (fs[j] <= slot) k = j; return k; };
+  const frameOf = useCallback((slot) => frameOfIn(frameSlots, slot), [frameSlots]);
+  const cursor = shared.live ? latest : Math.min(shared.slot, latest);
+  // the callbacks below stay the same function for the page's lifetime; they read the newest values from here
+  const live = useRef({ latest, frameSlots });
+  live.current = { latest, frameSlots };
+  const onFluxTime = useCallback((t) => setShared((s) => {
+    const L = live.current.latest;
+    const nowLive = t.cursor >= L && !t.playing;
+    const cur = s.live ? L : Math.min(s.slot, L);
+    if (cur === t.cursor && s.live === nowLive) return s;
+    return { slot: Math.min(t.cursor, L), live: nowLive };
+  }), []);
+  // Scope reports its frame; it only moves the shared time when that frame differs from the one shown now
+  const onScopeIdx = useCallback((k) => setShared((s) => {
+    const { latest: L, frameSlots: fs } = live.current;
+    const cur = s.live ? L : Math.min(s.slot, L);
+    if (frameOfIn(fs, cur) === k) return s;
+    return { slot: fs[k] ?? cur, live: k >= fs.length - 1 };
+  }), []);
 
   /* Sector Flux board input: the same sectors, with how many of their stocks were up / down at every slot */
   const fluxData = useMemo(() => sectors.map((s) => {
@@ -4183,6 +4201,41 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
   const spUp = cards.filter((c) => c.now > 0).length;
   const spDn = cards.filter((c) => c.now < 0).length;
   const spGroups = [["Bullish sectors", cards.filter((c) => c.now >= 0), "bull"], ["Bearish sectors", cards.filter((c) => c.now < 0), "bear"]];
+  /* steady layout: as the time moves (replay, or a live refresh) sectors cross between Bullish and Bearish and a
+     group gains or loses a row, which pushed everything below up and down. Each group keeps room for the most
+     cards it has at any time of the day (same rounding as the cards), so the page below never jumps. */
+  const spMost = useMemo(() => {
+    let bull = 0, bear = 0;
+    for (let i = 0; i <= latest; i++) {
+      let u = 0;
+      sectors.forEach((s) => { if (r2(s.series[i] ?? 0) >= 0) u++; });
+      bull = Math.max(bull, u); bear = Math.max(bear, sectors.length - u);
+    }
+    return { bull, bear };
+  }, [sectors, latest]);
+  const [spBox, setSpBox] = useState({ cols: 0, ch: 0, gap: 0 });
+  useEffect(() => {
+    const box = cardsRef.current;
+    if (!box || typeof ResizeObserver === "undefined") return undefined;
+    const measure = () => {
+      const grid = box.querySelector(".sp-grid"), card = box.querySelector(".sp-card");
+      if (!grid || !card) return;
+      const cs = getComputedStyle(grid);
+      const cols = cs.gridTemplateColumns.split(" ").filter(Boolean).length;
+      const next = { cols, ch: card.offsetHeight, gap: parseFloat(cs.rowGap) || 0 };
+      setSpBox((p) => (p.cols === next.cols && p.ch === next.ch && p.gap === next.gap ? p : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, []);
+  const spReserve = (k) => {
+    const most = spMost[k];
+    if (!spBox.cols || !spBox.ch || !most) return undefined;
+    const rows = Math.ceil(most / spBox.cols);
+    return { minHeight: rows * spBox.ch + (rows - 1) * spBox.gap };
+  };
 
   /* Sector Scope (the heaviest part, at the bottom) is built right after the top of the page is on screen:
      when the browser is idle, when it scrolls near, or at once when a card asks for its stocks */
@@ -4257,10 +4310,11 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
               <div className="sp-item"><FaI k="clock" /> LTP <span className="sp-ltp">{to12h(TIMES[cursor])}</span></div>
             </div>
           </div>
-          {spGroups.map(([title, list, k]) => list.length > 0 && (
+          {spGroups.map(([title, list, k]) => (list.length > 0 || spMost[k] > 0) && (
             <div key={k} className={`sp-group sp-g-${k}`}>
               <div className="sp-gh"><span className="sp-gt">{title}</span><span className="sp-gc">{list.length}</span><span className="sp-gl" /></div>
-              <div className="sp-grid">
+              <div className="sp-grid" style={spReserve(k)}>
+                {list.length === 0 && <span className="sp-none">No {k === "bull" ? "bullish" : "bearish"} sectors at {TIMES[cursor]}</span>}
                 {list.map((r) => {
                   const pctTxt = `${r.now > 0 ? "+" : ""}${r.now.toFixed(2)}%`;
                   const tip = `${r.label}: ${pctTxt} vs previous close at ${TIMES[cursor]} · ${r.up} stocks up, ${r.dn} down · rank #${r.rank}${r.move ? ` (${r.move > 0 ? "up" : "down"} ${Math.abs(r.move)} in 15 min)` : ""}. Click to see its stocks.`;
@@ -4620,6 +4674,8 @@ const CSS = `
 @container sc (max-width:480px){.sx .ss-tbl,.sx .ss-tbl.has-spark,.sx .ss-tbl.has-vol,.sx .ss-tbl.has-spark.has-vol{--cols:20px minmax(0,1fr) 50px 76px 76px}}
 @container sc (max-width:400px){.sx .ss-tbl,.sx .ss-tbl.has-spark,.sx .ss-tbl.has-vol,.sx .ss-tbl.has-spark.has-vol{--cols:20px minmax(0,1fr) 72px 72px}.sx .ss-sym{gap:6px}.sx .ss-av{width:22px;height:22px;font-size:9px}.sx .ss-sym b{font-size:12.5px}.sx .ss-pill{min-width:64px;padding:5px 6px}}
 @container sc (max-width:320px){.sx .ss-av{display:none}}
+.sp .sp-grid{align-content:start}   /* rows keep their own height; the reserved room stays below them */
+.sp-none{grid-column:1/-1;align-self:center;justify-self:center;font:600 12.5px Inter,sans-serif;color:var(--ink-3)}
 .sx-scope-wait{min-height:1200px;display:flex;justify-content:center;padding-top:60px;color:var(--ink-3);font:600 14px Inter,sans-serif;background:linear-gradient(var(--pn2),var(--bg) 600px)}
 .sx-disc{max-width:1440px;margin:0 auto;padding:16px var(--gut) 28px;font-size:12.5px;color:var(--faint)}
 

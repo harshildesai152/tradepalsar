@@ -17,6 +17,10 @@ def test_grid_labels_and_slots():
     assert slot_of(_t(9, 14)) is None
     assert slot_of(_t(9, 15)) == 0 and slot_of(_t(9, 19)) == 0 and slot_of(_t(9, 20)) == 1
     assert slot_of(_t(15, 29)) == 74 and slot_of(_t(15, 40)) == 75
+    # the same instant given in UTC (as Postgres returns it) and as naive IST (SQLite)
+    from datetime import timezone
+    assert slot_of(_t(9, 20).astimezone(timezone.utc)) == 1
+    assert slot_of(_t(12, 7).astimezone(timezone.utc)) == slot_of(datetime(2026, 12, 4, 12, 7)) == 34
 
 
 def test_change_vs_prev_close_last_candle_wins_and_forward_fill():

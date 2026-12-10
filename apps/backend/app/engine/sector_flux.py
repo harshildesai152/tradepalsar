@@ -33,10 +33,18 @@ SLOTS = 76                      # 09:15 .. 15:30
 TIMES = [f"{(OPEN_MIN + i * SLOT_MIN) // 60:02d}:{(OPEN_MIN + i * SLOT_MIN) % 60:02d}" for i in range(SLOTS)]
 
 
+_IST_OFFSET_MIN = 330          # IST is a fixed UTC+05:30 (no daylight saving)
+
+
 def slot_of(start: datetime) -> int | None:
-    """Slot index of a 1-minute candle by its start time (IST); None outside the session."""
-    t = start.astimezone(IST) if start.tzinfo else start
-    mins = t.hour * 60 + t.minute - OPEN_MIN
+    """Slot index of a 1-minute candle by its start time (IST); None outside the session.
+
+    Aware times (Postgres) use plain arithmetic on the epoch minute -- astimezone() per
+    row was the slowest part of a full-day fold. Naive times are already IST (SQLite)."""
+    if start.tzinfo is not None:
+        mins = (int(start.timestamp()) // 60 + _IST_OFFSET_MIN) % 1440 - OPEN_MIN
+    else:
+        mins = start.hour * 60 + start.minute - OPEN_MIN
     if mins < 0:
         return None
     return min(SLOTS - 1, mins // SLOT_MIN)
