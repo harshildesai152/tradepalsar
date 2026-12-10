@@ -708,7 +708,18 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
   useEffect(() => { savePrefs({ sort, view, tf, showList }); }, [sort, view, tf, showList]);
   const [tlHover, setTlHover] = useState(null);
   const [from, setFrom] = useState(0);
-  useEffect(() => { if (onTimeChange) onTimeChange({ from, cursor, tf, playing }); }, [from, cursor, tf, playing, onTimeChange]);
+  // a time that arrived FROM the page is not reported back to it: a late echo of an older time used to pull the
+  // page back, which moved the other board, whose own late echo pulled it forward again -- forever
+  // every time set from the page is remembered until this board has shown it; reporting it would only echo back
+  // (a Set, not one value: two page moves can land in one render, and the older one must not be reported later)
+  const echoRef = useRef(new Map());   // time -> when the page set it
+  useEffect(() => {
+    if (!onTimeChange) return;
+    const now = Date.now();
+    echoRef.current.forEach((at, v) => { if (now - at > 1500) echoRef.current.delete(v); });
+    if (!playing && echoRef.current.has(cursor)) { echoRef.current.delete(cursor); return; }
+    onTimeChange({ from, cursor, tf, playing });
+  }, [from, cursor, tf, playing, onTimeChange]);
   // follow the shared timeline when Sector Scope's timeline moves
   const cursorRef = useRef(cursor);
   cursorRef.current = cursor;
@@ -716,6 +727,7 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
     if (syncCursor == null) return;
     const sc = Math.max(0, Math.min(latest, syncCursor));
     if (sc === cursorRef.current) return;
+    echoRef.current.set(sc, Date.now());
     setPlaying(false);
     setFrom((f) => Math.min(f, Math.max(0, sc - tf)));
     setCursor(sc);
@@ -2919,12 +2931,22 @@ function SectorScope({
   /* merged page: follow the page's timeline (syncIndex) and report this one's position (onIndexChange) */
   const idxRef = useRef(idx);
   idxRef.current = idx;
+  // a frame that arrived FROM the page is not reported back (see the Flux board: late echoes ping-ponged forever)
+  const echoRef = useRef(new Map());   // frame -> when the page set it
   useEffect(() => {
     if (syncIndex == null) return;
     const k = Math.max(0, Math.min(syncIndex, Math.max(N - 1, 0)));
-    if (k !== idxRef.current) { followRef.current = k >= N - 1; setPlaying(false); setIdx(k); }
+    if (k !== idxRef.current) { echoRef.current.set(k, Date.now()); followRef.current = k >= N - 1; setPlaying(false); setIdx(k); }
   }, [syncIndex, N]);
-  useEffect(() => { if (onIndexChange) onIndexChange(Math.min(idx, Math.max(N - 1, 0)), playing); }, [idx, playing, N, onIndexChange]);
+  useEffect(() => {
+    if (!onIndexChange) return;
+    const k = Math.min(idx, Math.max(N - 1, 0));
+    const now = Date.now();
+    echoRef.current.forEach((at, v) => { if (now - at > 1500) echoRef.current.delete(v); });
+    // the frame shown now came from the page (maybe an older move still settling): nothing to report
+    if (!playing && echoRef.current.has(k)) { echoRef.current.delete(k); return; }
+    onIndexChange(k, playing);
+  }, [idx, playing, N, onIndexChange]);
 
   const safeIdx = Math.min(idx, Math.max(N - 1, 0));
   const frame = frames[safeIdx] || { time: "", data: [] };
@@ -4675,6 +4697,13 @@ const CSS = `
 @container sc (max-width:400px){.sx .ss-tbl,.sx .ss-tbl.has-spark,.sx .ss-tbl.has-vol,.sx .ss-tbl.has-spark.has-vol{--cols:20px minmax(0,1fr) 72px 72px}.sx .ss-sym{gap:6px}.sx .ss-av{width:22px;height:22px;font-size:9px}.sx .ss-sym b{font-size:12.5px}.sx .ss-pill{min-width:64px;padding:5px 6px}}
 @container sc (max-width:320px){.sx .ss-av{display:none}}
 .sp .sp-grid{align-content:start}   /* rows keep their own height; the reserved room stays below them */
+/* Market breadth header: the mood tag changes length ("Mixed tape" / "Mild risk-on"), which made the spread wrap
+   onto a second line and back on phones, moving the page. On narrow screens it always has its own line. */
+@media(max-width:560px){.sx .bhd small{flex-basis:100%;margin-left:0}}
+/* scroll anchoring: the browser keeps one element under the reader still when content above changes. When it picks
+   a card or row that then moves to a new rank, it scrolls the page after it (jumps of a whole row on every update).
+   Items that re-sort never serve as the anchor; their stable containers do. */
+.sx .sp-card,.sx .sx-flux .tr,.sx .sx-flux .hc,.sx .sx-flux .gc,.sx .sx-flux .rrow,.sx .sx-scope .ss-row,.sx .sx-scope [id^="sector-"],.sx .sx-scope .ss-rank li,.sx .sx-scope .ss-chartcard svg{overflow-anchor:none}
 .sp-none{grid-column:1/-1;align-self:center;justify-self:center;font:600 12.5px Inter,sans-serif;color:var(--ink-3)}
 .sx-scope-wait{min-height:1200px;display:flex;justify-content:center;padding-top:60px;color:var(--ink-3);font:600 14px Inter,sans-serif;background:linear-gradient(var(--pn2),var(--bg) 600px)}
 .sx-disc{max-width:1440px;margin:0 auto;padding:16px var(--gut) 28px;font-size:12.5px;color:var(--faint)}
