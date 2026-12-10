@@ -259,7 +259,8 @@ export function MarketDashboard() {
   const missingOpts = expirySel === "all" ? options.filter((o) => !o.has_data) : [];
   const liveSpot = Number(indicesData[selectedIndex]?.price) || Number(current?.spot) || 0;
 
-  const inWindow = current?.baseline === "window" && current?.start_time;
+  // "window" = user-picked start; "open" = the day's 09:15 reading (Sensibull's base)
+  const inWindow = (current?.baseline === "window" || current?.baseline === "open") && current?.start_time;
   const baseLbl = inWindow ? clockLabel(current.start_time) : null;
   const ex = current?.has_data
     ? {
@@ -417,7 +418,7 @@ export function MarketDashboard() {
                   <div className={`oi-data ${dashLoading ? "updating" : ""}`} aria-busy={dashLoading}>
                     <div className="chart-card">
                       <StrikeChart rows={current.strikes} spot={liveSpot} atm={current.atm_strike} symbol={selectedIndex}
-                        windowStart={current.baseline === "window" ? current.start_time : null} windowEnd={current.end_time} />
+                        windowStart={inWindow ? current.start_time : null} windowEnd={current.end_time} />
                       <div className="chart-foot">
                         <div className="legend">
                           <span><i style={{ background: "var(--put)" }} />PUT OI</span>

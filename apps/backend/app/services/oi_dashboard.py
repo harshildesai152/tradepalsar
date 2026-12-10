@@ -147,7 +147,8 @@ async def load_dashboard(
 
     day = await _load_day(app, orch, index, selected)
     payload = engine.build_from_prepared(
-        index, day["prep"], to_time=to_time, from_time=from_time, strike_count=strike_count
+        index, day["prep"], to_time=to_time, from_time=from_time, strike_count=strike_count,
+        open_baseline=True, candle_end=True,
     )
     loaded = day["loaded"]
     payload.update({
