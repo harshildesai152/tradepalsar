@@ -651,19 +651,13 @@ async def sector_performance(
     }
 
 
-# Sector Flux keeps three small in-process caches (one server process on Render):
-#   _SF_RESP      the finished response for ~20 s: every open page polls, so one fold
-#                 serves all of them (single-flight under _SF_LOCK)
-#   _SF_DAY       per trade_date: previous-session closes and average daily volume
-#                 from the DB -- they do not change during the day
-#   _SF_LIVE_PREV per trade_date: the live session's official previous close per
-#                 stock, frozen the first time it is read after 09:20. Re-deriving
-#                 it on every request (ltp / (1 + change%), two numbers sampled at
-#                 slightly different moments) moved the whole day's history a little
-#                 on each refresh.
+# Sector Flux keeps two small in-process caches (one server process on Render):
+#   _SF_RESP  the finished response for ~20 s: every open page polls, so one fold
+#             serves all of them (single-flight under _SF_LOCK)
+#   _SF_DAY   per trade_date: previous-session closes and average daily volume
+#             from the DB -- they do not change during the day
 _SF_RESP: dict[str, tuple[float, dict]] = {}
 _SF_DAY: dict[object, tuple[dict[str, float], dict[str, float]]] = {}
-_SF_LIVE_PREV: dict[object, dict[str, float]] = {}
 _SF_LOCK = None  # asyncio.Lock, created on first use (inside the running loop)
 
 
@@ -769,8 +763,15 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
                         .order_by(Candle1m.start)
                     )
                 ).all()
+                # median of each stock's last five closes: one broken last tick
+                # must not become the whole day's baseline
+                tail: dict[str, list[float]] = {}
                 for sym, _start, close in last_rows:
-                    prev_close_db[sym] = float(close)
+                    if close and close > 0:
+                        tail.setdefault(sym, []).append(float(close))
+                for sym, closes in tail.items():
+                    last5 = sorted(closes[-5:])
+                    prev_close_db[sym] = last5[len(last5) // 2]
 
                 # average full-day volume of the sessions on file before this one
                 day_rows = (
@@ -792,22 +793,9 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
     prev_close = dict(day[0])
     avg_volume = day[1]
 
-    # For the live session, the official previous close is what the rest of the app
-    # uses (Angel's day change): ltp / (1 + change%). It is frozen per stock the first
-    # time it is read after 09:20 (by then the day's change is refreshed), so the
-    # day's history stays put between refreshes. The DB close is the fallback.
-    if trade_date == now.date():
-        frozen = _SF_LIVE_PREV.setdefault(trade_date, {})
-        for k in [k for k in _SF_LIVE_PREV if k != trade_date]:
-            _SF_LIVE_PREV.pop(k, None)
-        if now.time() >= _time(9, 20):
-            for sym, pct in orch.pct_changes.items():
-                if sym in frozen:
-                    continue
-                ltp = orch.last_prices.get(sym, 0.0)
-                if ltp and pct is not None and pct > -100:
-                    frozen[sym] = ltp / (1 + pct / 100)
-        prev_close.update(frozen)
+    # Only the previous session's close from candle_1m. orch.pct_changes is measured
+    # against today's 09:15 open (not the previous close) and its live prices can be
+    # mis-scaled for a few symbols, which produced sectors at +13,598%.
 
     # the fold is pure CPU over the whole day's minutes: keep it off the event loop
     out = await asyncio.to_thread(build_sector_flux, rows, prev_close, sector_of, names, avg_volume)
@@ -818,7 +806,7 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
     benchmark = None
     if trade_date == now.date():
         d1 = orch.index_pct.get("NIFTY 50")
-        if d1 is not None:
+        if d1 is not None and abs(float(d1)) < 15:          # an index day move beyond 15% is bad data
             benchmark = {"name": "NIFTY 50", "d1": round(float(d1), 2)}
 
     return {
