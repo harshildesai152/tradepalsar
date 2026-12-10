@@ -71,6 +71,9 @@ def _num(v) -> float:
         return 0.0
 
 
+BUCKET_MINUTES = 3  # stored OI bucket width (app.core.timeframes.OI_BUCKET_MINUTES)
+
+
 def _clock(bucket) -> str | None:
     """IST wall clock 'HH:MM' of a bucket (ISO string or datetime)."""
     if bucket is None:
@@ -272,8 +275,16 @@ def build_from_prepared(
     to_time: time | None = None,
     from_time: time | None = None,
     strike_count: int | None = None,
+    open_baseline: bool = False,
+    candle_end: bool = False,
 ) -> dict:
-    """`build_dashboard` on rows already indexed by `prepare_rows` (read-only)."""
+    """`build_dashboard` on rows already indexed by `prepare_rows` (read-only).
+
+    `open_baseline`: a window starting at the open is measured from the day's
+    09:15 reading instead of the stored previous close (see below).
+    `candle_end`: OI "at T" is the reading at the END of the 3-min candle that
+    starts at T (the next bucket), as Sensibull shows it (see below).
+    """
     sum_by, labels = prep["sum_by"], prep["labels"]
     strikes_by = prep["strikes_by"]
     if not labels:
@@ -301,28 +312,54 @@ def build_from_prepared(
         ke = e
         while ke < len(labels) and not strikes_by.get(labels[ke]):
             ke += 1
-    end_rows = strikes_by.get(labels[ke], []) if 0 <= ke < len(labels) else []
-    if not end_rows:
+    if not (0 <= ke < len(labels)) or not strikes_by.get(labels[ke]):
         return _empty(index)
+
+    # Candle end (Dec 2026): Sensibull's "OI at 11:30" is the OI at the close of
+    # the 11:30-11:33 candle. Our bucket T is read at its START, so the matching
+    # reading is the next bucket (NIFTY 25850: Sensibull 11:30 = 39.72 L put /
+    # 26.73 L call = our 11:33 row exactly; our 11:30 row was 38.1 L / 26.5 L).
+    # At the live edge (no next bucket yet) the bucket itself is used.
+    def _end_of(i: int) -> int:
+        if (candle_end and i + 1 < len(labels)
+                and _mins(labels[i + 1]) - _mins(labels[i]) == BUCKET_MINUTES
+                and strikes_by.get(labels[i + 1])):
+            return i + 1
+        return i
+
+    ke_data = _end_of(ke)
+    end_rows = strikes_by[labels[ke_data]]
 
     end_map: dict[float, list[float]] = {}
     for r in end_rows:
         cur = end_map.setdefault(r["strike"], [0.0, 0.0])
         cur[0] += r["call_oi"]
         cur[1] += r["put_oi"]
-    close_map, close_known = _changes_vs_prev_close(labels, strikes_by, ke)
+    close_map, close_known = _changes_vs_prev_close(labels, strikes_by, ke_data)
 
     # ---- window start: the latest bucket with strike rows at or before `from`.
     # At/before the first bucket of the day the baseline is the previous close.
     start_label = None
+    baseline_kind = "window"
     if from_time is not None:
         limit = from_time.hour * 60 + from_time.minute
         if limit > _mins(labels[0]):
             cands = [i for i, t in enumerate(labels) if _mins(t) <= limit and i < ke and strikes_by.get(t)]
             if cands:
-                start_label = labels[cands[-1]]
+                start_label = labels[_end_of(cands[-1])]
+    # Open baseline (Dec 2026, matches Sensibull's "OI at 9:15 AM"): the
+    # exchange settles the closing OI overnight, so the reading taken right at
+    # the open is the true previous close (NIFTY 25850 put: 17.10 L stored after
+    # yesterday's close, 16.69 L at 09:15 on Angel and Sensibull). Used only
+    # when that first reading exists (bucket <= 09:18) and precedes the end.
+    if start_label is None and open_baseline:
+        firsts = [i for i, t in enumerate(labels) if strikes_by.get(t)]
+        if firsts and _mins(labels[firsts[0]]) <= 9 * 60 + 18 and firsts[0] < ke:
+            start_label = labels[firsts[0]]
+            baseline_kind = "open"
     if start_label is not None:
-        chg_map, known, baseline = _changes_in_window(strikes_by, start_label, end_rows), True, "window"
+        chg_map, known = _changes_in_window(strikes_by, start_label, end_rows), True
+        baseline = baseline_kind
     else:
         chg_map, known, baseline = close_map, close_known, "prev_close"
 

@@ -187,3 +187,40 @@ def test_strike_rows_carry_window_change():
     d = build_dashboard("NIFTY 50", summary, strikes, to_time=time(10, 30), from_time=time(10, 0))
     row = d["strikes"][0]
     assert row["call_oi"] == 150 and row["call_chg"] == -50 and row["put_chg"] == 60
+
+
+def test_open_baseline_measures_from_the_0915_reading():
+    from app.engine.oi_dashboard import build_from_prepared, prepare_rows
+    summary = [_sum("09:15", "08DEC2026", 1, 1), _sum("11:30", "08DEC2026", 1, 1)]
+    strikes = [_k("09:15", "08DEC2026", 25850, 673000, 1669000), _k("11:30", "08DEC2026", 25850, 2650000, 3809000)]
+    d = build_from_prepared("NIFTY 50", prepare_rows(summary, strikes), to_time=time(11, 30), open_baseline=True)
+    assert d["baseline"] == "open" and d["start_time"] == "09:15"
+    row = d["strikes"][0]
+    assert row["put_chg"] == 3809000 - 1669000 and row["call_chg"] == 2650000 - 673000
+
+
+def test_open_baseline_falls_back_when_the_day_started_late():
+    from app.engine.oi_dashboard import build_from_prepared, prepare_rows
+    summary = [_sum("09:45", "08DEC2026", 1, 1), _sum("11:30", "08DEC2026", 1, 1)]
+    strikes = [_k("09:45", "08DEC2026", 25850, 1, 1), _k("11:30", "08DEC2026", 25850, 5, 5)]
+    d = build_from_prepared("NIFTY 50", prepare_rows(summary, strikes), to_time=time(11, 30), open_baseline=True)
+    assert d["baseline"] == "prev_close"
+
+
+def test_candle_end_reads_the_next_bucket_like_sensibull():
+    from app.engine.oi_dashboard import build_from_prepared, prepare_rows
+    summary = [_sum(t, "08DEC2026", 1, 1) for t in ("09:15", "11:30", "11:33")]
+    strikes = [_k("09:15", "08DEC2026", 25850, 673000, 1669000),
+               _k("11:30", "08DEC2026", 25850, 2650000, 3809000),
+               _k("11:33", "08DEC2026", 25850, 2673000, 3972000)]
+    prep = prepare_rows(summary, strikes)
+    d = build_from_prepared("NIFTY 50", prep, to_time=time(11, 30), open_baseline=True, candle_end=True)
+    row = d["strikes"][0]
+    assert d["end_time"] == "11:30" and row["put_oi"] == 3972000 and row["call_oi"] == 2673000
+    assert row["put_chg"] == 3972000 - 1669000          # base = 09:15 open reading
+    # live edge: no bucket after 11:33 -> 11:33 itself
+    d2 = build_from_prepared("NIFTY 50", prep, to_time=time(11, 33), open_baseline=True, candle_end=True)
+    assert d2["strikes"][0]["put_oi"] == 3972000
+    # user window 11:30 -> 11:33: start reads the end of the 11:30 candle too
+    d3 = build_from_prepared("NIFTY 50", prep, to_time=time(11, 33), from_time=time(11, 30), candle_end=True)
+    assert d3["strikes"][0]["put_chg"] == 0
