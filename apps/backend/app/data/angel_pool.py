@@ -111,6 +111,28 @@ def angel_priority(p: int):
         _PRIORITY.reset(token)
 
 
+# Budget share for calls made inside `with angel_budget_share(name, share):`.
+_SHARE: contextvars.ContextVar[tuple[str, float] | None] = contextvars.ContextVar("angel_share", default=None)
+
+
+@contextmanager
+def angel_budget_share(workload: str, share: float):
+    """Cap the enclosed calls to `share` (0..1) of EVERY account's budget.
+
+    All calls under the same `workload` name count against one cap per
+    account x endpoint, so a heavy background job (the all-stocks OI sweep)
+    can never use more than that share and the rest of each account's budget
+    always stays free for the other pages. A call over its share WAITS; it is
+    never dropped and never borrows the rest.
+    """
+    share = max(0.01, min(1.0, float(share)))
+    token = _SHARE.set((workload, share))
+    try:
+        yield
+    finally:
+        _SHARE.reset(token)
+
+
 class DeadlineExceeded(RuntimeError):
     """No account could take the call before the caller's deadline."""
 
@@ -359,6 +381,10 @@ class _Account:
             fam: _RateGate(min_interval=iv, max_per_min=pm, max_per_hour=ph)
             for fam, (iv, pm, ph) in (endpoint_limits or {}).items()
         }
+        self._pacing = pacing or {}
+        self._limits = endpoint_limits or {}
+        # (workload, family) -> gate holding that workload's share of the budget
+        self.share_gates: dict[tuple[str, str], _RateGate] = {}
         self._client: Any = None
         self._login_lock = asyncio.Lock()
         # monotonic deadlines: family ("*" = every endpoint) -> unusable until.
@@ -381,6 +407,25 @@ class _Account:
     def masked_id(self) -> str:
         cid = self.client_id or ""
         return f"{cid[:2]}***{cid[-2:]}" if len(cid) > 4 else "***"
+
+    def share_gate(self, workload: str, share: float, family: str) -> _RateGate:
+        """This account's gate for `workload`'s share of the `family` budget."""
+        key = (workload, family)
+        gate = self.share_gates.get(key)
+        if gate is None:
+            if family in self._limits:
+                iv, pm, ph = self._limits[family]
+            else:
+                iv = self._pacing.get("min_interval", _MIN_REQUEST_INTERVAL)
+                pm = self._pacing.get("max_per_min", _MAX_REQUESTS_PER_MIN)
+                ph = self._pacing.get("max_per_hour", _MAX_REQUESTS_PER_HOUR)
+            gate = _RateGate(
+                min_interval=iv / share,
+                max_per_min=max(1, int(pm * share)),
+                max_per_hour=max(1, int(ph * share)),
+            )
+            self.share_gates[key] = gate
+        return gate
 
     def cooling_for(self, family: str) -> float:
         return max(self._cooling.get(family, 0.0), self._cooling.get("*", 0.0))
@@ -575,6 +620,9 @@ class AngelAccountPool:
             ready += acct.inflight * ep._min_interval * slow
         else:
             ready += acct.inflight * acct.gate._min_interval
+        sh = _SHARE.get()
+        if sh is not None:  # a capped workload goes where ITS share is free soonest
+            ready = max(ready, acct.share_gate(sh[0], sh[1], family).ready_in(now))
         return ready, -head, 0.0 if idx == self._active else 1.0
 
     async def _acquire(self, family: str = "other", deadline: float | None = None) -> _Account:
@@ -615,7 +663,13 @@ class AngelAccountPool:
                           deadline: float | None) -> None:
         slow = 2.0 if acct.is_reduced(time.monotonic(), family) else 1.0
 
+        sh = _SHARE.get()
+
         async def _both():
+            if sh is not None:
+                # the workload's own share first: it waits here, without
+                # holding the account's real gates that other pages need
+                await acct.share_gate(sh[0], sh[1], family).wait(priority, slow)
             ep = acct.gates.get(family)
             if ep is not None:
                 await ep.wait(priority, slow)

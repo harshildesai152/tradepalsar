@@ -1630,10 +1630,15 @@ async def _consume_feed(app: FastAPI) -> None:
                     # the whole universe does not fit the Angel quote budget.
                     from app.services.sectorial_oi_service import sweep_symbols as _sweep_syms
 
-                    data = await source.fetch_stock_option_oi(
-                        _soi_spots(), symbols=_sweep_syms(), on_chunk=_on_chunk,
-                        chunk_size=max(1, settings.stock_oi_save_chunk),
-                    )
+                    from app.data.angel_pool import angel_budget_share as _share
+                    from app.data.angel_pool import angel_priority as _prio_s
+
+                    # Capped share + lowest live priority: other pages first.
+                    with _share("stock_oi", settings.stock_oi_budget_share), _prio_s(4):
+                        data = await source.fetch_stock_option_oi(
+                            _soi_spots(), symbols=_sweep_syms(), on_chunk=_on_chunk,
+                            chunk_size=max(1, settings.stock_oi_save_chunk),
+                        )
                     logger.info(
                         "stock-OI sweep%s: %d symbols complete, %d rows saved in %.0fs",
                         " (closing)" if closing else "", len(data or {}), saved, _t.monotonic() - last_start,
@@ -1686,8 +1691,11 @@ async def _consume_feed(app: FastAPI) -> None:
                 )
                 if syms:
                     try:
+                        from app.data.angel_pool import angel_budget_share as _share
                         from app.data.angel_pool import angel_priority as _prio
-                        with _prio(2):  # stock a user is viewing: ahead of the full sweep
+                        # stock a user is viewing: ahead of the full sweep, but
+                        # inside the same stock-OI share of the Angel budget
+                        with _share("stock_oi", settings.stock_oi_budget_share), _prio(2):
                             data = await source.fetch_stock_option_oi(_soi_spots(), symbols=set(syms))
                         n = await _soi_save(data, "focus")
                         logger.info(

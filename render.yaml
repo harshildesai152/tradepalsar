@@ -26,9 +26,15 @@ services:
         value: "0"             # 0 = full nearest-expiry chain (matches Sensibull totals);
                                # N = ATM +/- N strikes only, if the REST budget is tight.
       - key: STOCK_OI_SWEEP_MINUTES
-        value: "15"            # all-stocks full-chain sweep at most every 15 min
-                               # (one sweep is ~400 getMarketData calls; Angel caps
-                               # quotes at 5000/hour per account)
+        value: "5"             # all-stocks full-chain sweep at most every 5 min
+                               # (~250-400 getMarketData calls per pass, spread over
+                               # every account; stock-OI is capped at
+                               # STOCK_OI_BUDGET_SHARE of each account's budget)
+      - key: STOCK_OI_SECTORS
+        value: "ALL"           # every F&O stock (was IT,PHARMA,AUTO,METAL)
+      - key: STOCK_OI_BUDGET_SHARE
+        value: "0.5"           # max share of each Angel account stock-OI may use;
+                               # the rest is reserved for every other page
       - key: STOCK_OI_FOCUS_INTERVAL_SECONDS
         value: "60"            # stock open on the Stock OI page: full chain every minute
       - key: STOCK_OI_FOCUS_MAX

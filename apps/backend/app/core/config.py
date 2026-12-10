@@ -223,7 +223,7 @@ class Settings(BaseSettings):
     #  * FOCUS: the stock(s) open on the Stock OI page (+ the fixed list below),
     #    full chain every `stock_oi_focus_interval_seconds` (~3 calls each).
     # Every row is stamped with the IST minute its quotes actually arrived.
-    stock_oi_sweep_minutes: int = 15
+    stock_oi_sweep_minutes: int = 5
     stock_oi_focus_interval_seconds: int = 60
     # Max stocks refreshed per focus cycle (each ~2-3 calls). Raise it as
     # Angel accounts are added.
@@ -235,6 +235,11 @@ class Settings(BaseSettings):
     # 1-minute collection stopped whenever nobody had the page open and the
     # Stock OI charts were cut (Dec 10 2026).
     stock_oi_focus_sticky_day: bool = True
+    # Largest share (0..1) of EVERY Angel account's budget that stock-OI work
+    # (all-stocks sweep + focus + gap backfill together) may use. The rest is
+    # always left for the other pages (prices, index OI, candles, quotes); a
+    # stock-OI call over its share waits instead of taking from them.
+    stock_oi_budget_share: float = 0.5
     # Fill the minutes a focused stock is missing today (09:15 to its first
     # snapshot, and any outage) from Angel's historical OI (getOIData, one
     # call per contract, once per stock per day). Rows are inserted only where
@@ -251,7 +256,9 @@ class Settings(BaseSettings):
     # instead of 15 min, so no close was captured and the next day's changes
     # were wrong). The Sectorial OI page shows only these sectors; the Stock OI
     # page still works for ANY stock through the focus tier.
-    stock_oi_sectors: str = "IT,PHARMA,AUTO,METAL"
+    # Dec 10 2026: "ALL" every 5 min now that the REST router spreads calls over
+    # every account and stock-OI is capped at `stock_oi_budget_share` of each.
+    stock_oi_sectors: str = "ALL"
     # NSE trading holidays (YYYY-MM-DD, comma list). Used to find the previous
     # trading session when checking that a stored close is not stale.
     nse_holidays: str = ""

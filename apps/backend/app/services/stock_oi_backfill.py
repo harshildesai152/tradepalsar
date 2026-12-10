@@ -157,12 +157,14 @@ def schedule(symbol: str) -> bool:
 
 
 async def _run() -> None:
-    from app.data.angel_pool import angel_priority, is_rate_limited
+    from app.data.angel_pool import angel_budget_share, angel_priority, is_rate_limited
 
+    share = get_settings().stock_oi_budget_share
     while _queue:
         sym = _queue[0]
         try:
-            with angel_priority(5):  # lowest: never ahead of live collection
+            # lowest priority, inside the stock-OI share of the Angel budget
+            with angel_budget_share("stock_oi", share), angel_priority(5):
                 await backfill_symbol(_source, sym)
         except Exception as e:
             if is_rate_limited(e):

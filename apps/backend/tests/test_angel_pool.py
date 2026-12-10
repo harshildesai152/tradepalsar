@@ -544,3 +544,51 @@ async def test_long_waiting_low_priority_is_not_starved():
     lock.release()
     await asyncio.gather(old, fresh)
     assert order == ["backfill", "index-oi"]
+
+
+# --- budget share: a heavy workload can never starve the other pages -------
+
+@pytest.mark.asyncio
+async def test_budget_share_caps_a_workload_and_leaves_the_rest_free():
+    from app.data.angel_pool import angel_budget_share
+
+    pool = AngelAccountPool(_accounts("a1", "a2"), endpoint_limits={"quote": (0.0, 4, 100)},
+                            min_interval=0.0, max_per_min=100, max_per_hour=1000)
+    _patch_logins(pool)
+    seen: list[str] = []
+
+    def fn(client):
+        seen.append(client.name)
+        return {"status": True}
+
+    async def capped():
+        with angel_budget_share("stock_oi", 0.5):
+            await pool.execute("getMarketData", fn)
+
+    # share 0.5 of 4/min = 2 per account -> 4 calls go at once, spread over both accounts
+    for _ in range(4):
+        await asyncio.wait_for(capped(), 1.0)
+    assert sorted(seen) == ["a1", "a1", "a2", "a2"]
+    # the 5th capped call must wait for its share to refill ...
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(capped(), 0.5)
+    # ... while the other half of every account is still free for other pages
+    for _ in range(4):
+        await asyncio.wait_for(pool.execute("getMarketData", fn), 1.0)
+
+
+@pytest.mark.asyncio
+async def test_budget_share_is_shared_by_every_caller_of_the_same_workload():
+    from app.data.angel_pool import angel_budget_share
+
+    pool = AngelAccountPool(_accounts("a1"), endpoint_limits={"quote": (0.0, 10, 100)},
+                            min_interval=0.0, max_per_min=100, max_per_hour=1000)
+    _patch_logins(pool)
+    ok = lambda c: {"status": True}  # noqa: E731
+    with angel_budget_share("stock_oi", 0.3):          # 3/min for the whole workload
+        for _ in range(3):
+            await asyncio.wait_for(pool.execute("getMarketData", ok), 1.0)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(pool.execute("getMarketData", ok), 0.5)
+    with angel_budget_share("other_job", 0.3):         # a different workload has its own share
+        await asyncio.wait_for(pool.execute("getMarketData", ok), 1.0)
