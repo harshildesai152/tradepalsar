@@ -17,6 +17,11 @@ def test_grid_labels_and_slots():
     assert slot_of(_t(9, 14)) is None
     assert slot_of(_t(9, 15)) == 0 and slot_of(_t(9, 19)) == 0 and slot_of(_t(9, 20)) == 1
     assert slot_of(_t(15, 29)) == 74 and slot_of(_t(15, 40)) == 75
+    # the same instant given in UTC (as Postgres returns it) and as naive IST (SQLite)
+    from datetime import UTC
+    naive_ist = datetime(2026, 12, 4, 12, 7)  # noqa: DTZ001 -- SQLite hands back naive IST
+    assert slot_of(_t(9, 20).astimezone(UTC)) == 1
+    assert slot_of(_t(12, 7).astimezone(UTC)) == slot_of(naive_ist) == 34
 
 
 def test_change_vs_prev_close_last_candle_wins_and_forward_fill():
@@ -50,3 +55,20 @@ def test_missing_prev_close_falls_back_to_the_open_and_empty_day():
     assert out["stocks"]["BANK"][0]["change"] == [10.0]
     empty = build_sector_flux([], {}, SECTOR)
     assert empty["latest_slot"] == -1 and empty["sectors"] == [] and empty["stocks"] == {}
+
+
+def test_broken_points_and_untrusted_previous_close_are_ignored():
+    rows = [
+        ("AAA", _t(9, 15), 100, 101, 1),
+        ("AAA", _t(9, 20), 101, 10100, 1),   # a price in paise: ignored
+        ("AAA", _t(9, 25), 101, 102, 1),
+        ("AAA", _t(9, 30), 102, 103, 1),
+        # BBB: whole day in a different scale from its previous close -> run from the day's open
+        ("BBB", _t(9, 15), 5000, 5050, 1),
+        ("BBB", _t(9, 20), 5050, 5100, 1),
+    ]
+    out = build_sector_flux(rows, {"AAA": 100, "BBB": 50}, SECTOR)
+    it = {s["symbol"]: s for s in out["stocks"]["IT"]}
+    assert it["AAA"]["change"] == [1.0, 1.0, 2.0, 3.0]        # the paise point never shows
+    assert it["BBB"]["prev_close"] == 5000 and it["BBB"]["change"] == [1.0, 2.0, 2.0, 2.0]
+    assert max(abs(v) for s in out["sectors"] for v in s["series"]) < 10

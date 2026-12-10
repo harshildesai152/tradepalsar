@@ -10,8 +10,15 @@ that 5-minute bar (the 09:15 slot = close of the 09:19 candle; the 15:30 slot
 picks up the 15:29 close). A stock with no candle in a slot keeps its previous
 reading (forward fill); before its first candle it has none.
 
-Stock change  = close / previous-session close - 1, in % (the same "day change"
-                the rest of the app shows).
+Stock change  = close / previous-session close - 1, in %.
+
+Data guards (live data can carry broken points, e.g. a price in paise next to
+rupees, which showed sectors at +13,598%):
+  * a 1-minute close more than 40% away from that stock's median close of the
+    day is ignored;
+  * the previous close is used only if the day's first open is within 35% of it
+    (NSE F&O stocks do not gap that far; a split or a broken close would) --
+    otherwise the stock's change runs from its first open of the day.
 Sector change = plain average of its stocks' changes at that slot (Part 1:
                 "sector strength = avg % change of its F&O stocks"), over the
                 stocks that have a reading.
@@ -30,13 +37,23 @@ IST = ZoneInfo("Asia/Kolkata")
 OPEN_MIN = 9 * 60 + 15          # 09:15
 SLOT_MIN = 5
 SLOTS = 76                      # 09:15 .. 15:30
+MAX_POINT_DEV = 0.40            # a close this far from the day's median is a broken point
+MAX_GAP = 0.35                  # a previous close this far from the day's open is not trusted
 TIMES = [f"{(OPEN_MIN + i * SLOT_MIN) // 60:02d}:{(OPEN_MIN + i * SLOT_MIN) % 60:02d}" for i in range(SLOTS)]
 
 
+_IST_OFFSET_MIN = 330          # IST is a fixed UTC+05:30 (no daylight saving)
+
+
 def slot_of(start: datetime) -> int | None:
-    """Slot index of a 1-minute candle by its start time (IST); None outside the session."""
-    t = start.astimezone(IST) if start.tzinfo else start
-    mins = t.hour * 60 + t.minute - OPEN_MIN
+    """Slot index of a 1-minute candle by its start time (IST); None outside the session.
+
+    Aware times (Postgres) use plain arithmetic on the epoch minute -- astimezone() per
+    row was the slowest part of a full-day fold. Naive times are already IST (SQLite)."""
+    if start.tzinfo is not None:
+        mins = (int(start.timestamp()) // 60 + _IST_OFFSET_MIN) % 1440 - OPEN_MIN
+    else:
+        mins = start.hour * 60 + start.minute - OPEN_MIN
     if mins < 0:
         return None
     return min(SLOTS - 1, mins // SLOT_MIN)
@@ -69,8 +86,18 @@ def build_sector_flux(
     first: dict[str, tuple[datetime, float]] = {}
     last_start: dict[str, datetime] = {}
 
+    rows = [r for r in rows if r[0] in sector_of and r[3] and r[3] > 0]
+    by_sym: dict[str, list[float]] = defaultdict(list)
+    for r in rows:
+        by_sym[r[0]].append(float(r[3]))
+    median = {}
+    for sym, closes in by_sym.items():
+        closes.sort()
+        median[sym] = closes[len(closes) // 2]
+
     for symbol, start, open_, close, volume in rows:
-        if symbol not in sector_of:
+        mid = median[symbol]
+        if abs(float(close) / mid - 1) > MAX_POINT_DEV:      # a broken point, not a price
             continue
         s = slot_of(start)
         if s is None:
@@ -81,8 +108,9 @@ def build_sector_flux(
             close_at[symbol][s] = float(close)
             last_start[(symbol, s)] = start
         vol_at[symbol][s] += float(volume or 0.0)
+        o = float(open_) if open_ and abs(float(open_) / mid - 1) <= MAX_POINT_DEV else float(close)
         if symbol not in first or start < first[symbol][0]:
-            first[symbol] = (start, float(open_))
+            first[symbol] = (start, o)
 
     if not close_at:
         return {"times": TIMES, "latest_slot": -1, "sectors": [], "stocks": {}}
@@ -92,7 +120,10 @@ def build_sector_flux(
 
     stocks_by_sector: dict[str, list[dict]] = defaultdict(list)
     for symbol, slots in close_at.items():
-        base = prev_close.get(symbol) or first[symbol][1]
+        day_open = first[symbol][1]
+        base = prev_close.get(symbol)
+        if not base or base <= 0 or abs(day_open / base - 1) > MAX_GAP:
+            base = day_open                                   # no usable previous close
         if not base:
             continue
         ltp, chg, cum = [], [], []

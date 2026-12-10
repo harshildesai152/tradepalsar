@@ -31,6 +31,14 @@ const fmtDay = (iso) => {
   }
 };
 
+/* two answers show the same thing when the session, its length, the closed flag and every sector's
+   latest reading match (earlier slots do not change once written) */
+function sameAnswer(a, b) {
+  if (a.trade_date !== b.trade_date || a.latest_slot !== b.latest_slot || a.market_closed !== b.market_closed) return false;
+  const last = (r) => (r.sectors || []).map((s) => `${s.name}:${s.series[s.series.length - 1]}:${(s.advancing || []).slice(-1)}`).join("|");
+  return last(a) === last(b);
+}
+
 export function SectorScopeStructureDashboard() {
   const { theme } = useTheme();
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -39,17 +47,33 @@ export function SectorScopeStructureDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const alive = useRef(true);
+  const busy = useRef(false);     // one request at a time: a slow answer must not overlap the next poll
+  const shown = useRef(null);     // what is on screen now, to judge each new answer
 
   const load = useCallback(() => {
+    if (busy.current) return Promise.resolve();
+    busy.current = true;
     return apiGet("/api/sector-flux")
       .then((r) => {
         if (!alive.current) return;
-        setRes(r);
         setError(null);
+        const cur = shown.current;
+        if (cur && r) {
+          // never step back in time: an older session, or fewer slots of the same one
+          if (r.trade_date < cur.trade_date) return;
+          if (r.trade_date === cur.trade_date && (r.latest_slot ?? -1) < (cur.latest_slot ?? -1)) return;
+          // nothing new (market closed, or the same minute): keep the page exactly as it is
+          if (sameAnswer(r, cur)) return;
+        }
+        shown.current = r;
+        setRes(r);
       })
       // keep the last good session on screen, but say it could not refresh
       .catch(() => alive.current && setError("Couldn't load live sector data."))
-      .finally(() => alive.current && setLoading(false));
+      .finally(() => {
+        busy.current = false;
+        if (alive.current) setLoading(false);
+      });
   }, []);
 
   useEffect(() => {
