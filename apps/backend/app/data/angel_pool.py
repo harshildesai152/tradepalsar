@@ -410,6 +410,10 @@ class _Account:
         import pyotp
         from SmartApi import SmartConnect  # type: ignore
 
+        from app.data.angel_log_redact import install as _redact_angel_logs
+
+        _redact_angel_logs()  # SDK logs request headers (API key) on errors
+
         cls = _Account
         with cls._login_gate:
             wait = cls._LOGIN_SPACING - (time.monotonic() - cls._last_login_at)

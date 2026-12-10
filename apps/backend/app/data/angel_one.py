@@ -232,6 +232,10 @@ class AngelOneDataSource:
         import pyotp
         from SmartApi import SmartConnect  # type: ignore
 
+        from app.data.angel_log_redact import install as _redact_angel_logs
+
+        _redact_angel_logs()  # SDK logs request headers (API key) on errors
+
         s = self.settings
         if not all([s.angel_api_key, s.angel_client_id, s.angel_password, s.angel_totp_secret]):
             raise RuntimeError(
