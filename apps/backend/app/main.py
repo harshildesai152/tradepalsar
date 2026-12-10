@@ -1394,6 +1394,12 @@ async def _consume_feed(app: FastAPI) -> None:
 
         app.state.tasks.append(asyncio.create_task(collect_full_oi_history()))
         app.state.tasks.append(asyncio.create_task(snapshot_ws_chains_on_time()))
+        # TEMPORARY read-only diagnostic (remove after the prev-close fix).
+        try:
+            from app.services.oi_diag import run_once as _oi_diag
+            app.state.tasks.append(asyncio.create_task(_oi_diag(app, orch)))
+        except Exception:
+            logger.exception("OIDIAG schedule failed")
         async def capture_final_close_oi():
             """Store each index's FINAL post-close option chain as the day's last bucket.
 
