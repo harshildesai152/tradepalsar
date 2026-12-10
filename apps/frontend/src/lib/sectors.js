@@ -47,6 +47,11 @@ export function buildSectorsFromStocks(stocks, meta = {}) {
       bias: stock.bias,
       breakout_time: stock.breakout_time,
       breakdown_time: stock.breakdown_time,
+      // 1H SP Breakout Panel (computed by the backend from the breakout_event row)
+      one_hour_high: stock.one_hour_high ?? null,
+      one_hour_low: stock.one_hour_low ?? null,
+      one_hour_range_pct: stock.one_hour_range_pct ?? null,
+      sp_panel_eligible: stock.sp_panel_eligible === true,
       initials: stock.symbol.slice(0, 2).toUpperCase(),
       logoBg: getLogoBg(stock.symbol)
     });

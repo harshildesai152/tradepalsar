@@ -57,6 +57,13 @@ FINAL_RANK_TF = Timeframe.H1
 BREAKOUT_WINDOW_START = time(10, 15)
 BREAKOUT_WINDOW_END = time(11, 0)
 
+# Sector Scope "1H SP Breakout Panel" display window: only events whose
+# 1-minute breakout/breakdown candle closed during the 2nd 1H candle
+# (after 10:15, up to and including 11:15) are listed. Display-only -- the
+# breakout engine itself keeps recording events after this time.
+SP_PANEL_WINDOW_START = time(10, 15)
+SP_PANEL_WINDOW_END = time(11, 15)
+
 # Consolidation Zone activation (Part 4).
 CZ_START = time(11, 15)
 
