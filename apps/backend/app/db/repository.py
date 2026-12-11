@@ -138,6 +138,17 @@ async def save_candles_bulk(candles: list[Candle], overwrite: bool = False) -> i
     """
     if not get_settings().persist_candles or not candles:
         return 0
+    # One row per (symbol, start), the LAST one winning: a batch can hold the
+    # same minute several times (a live minute completed by more than one late
+    # piece within a flush window, or a reconcile overlapping a repair), and
+    # Postgres refuses an ON CONFLICT DO UPDATE that touches one row twice
+    # ("cannot affect row a second time") -- which failed the WHOLE batch, so
+    # the completed minutes never reached the DB and a restart rehydrated the
+    # partial ones. Order is kept so a later, more complete piece wins.
+    latest: dict = {}
+    for c in candles:
+        latest[(c.symbol, c.start)] = c
+    candles = list(latest.values())
     sm = get_sessionmaker()
     async with sm() as session:
         rows = [
