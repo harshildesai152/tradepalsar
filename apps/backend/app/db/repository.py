@@ -1319,8 +1319,12 @@ async def save_cz_events(cz_by_symbol: dict[str, list]) -> None:
     sm = get_sessionmaker()
     today = _today_ist()
     _TERMINAL_CZ = frozenset(("BREAKOUT", "BREAKDOWN"))
+    # Snapshot first: the startup DB restore can still be adding symbols to
+    # this same dict while a scheduled save runs ("dictionary changed size
+    # during iteration" failed that save, seen once on a restart).
+    snapshot = [list(events) for events in list(cz_by_symbol.values())]
     async with sm() as session:
-        for events in cz_by_symbol.values():
+        for events in snapshot:
             for e in events:
                 stmt, idx = _upsert_stmt(models.CZEventRow, ["trade_date", "symbol", "cz_number"])
                 values = dict(
