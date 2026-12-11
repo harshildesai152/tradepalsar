@@ -40,6 +40,10 @@ const SECTOR_ICONS = {
   REALTY: "building",
   INFRA: "building",
   CEMENT: "building",
+  CONSUMER: "bag",
+  TELECOM: "signal",
+  CONGLOMERATE: "layers",
+  CHEMICAL: "flask",
 };
 
 // Canonical 18-sector scheme (NSE F&O guide, July 2026). BANK shown as BANKING
@@ -116,6 +120,35 @@ function SectorIcon({ type, className = "w-4 h-4" }) {
           <line x1="15" y1="6" x2="15.01" y2="6" />
           <line x1="9" y1="11" x2="9.01" y2="11" />
           <line x1="15" y1="11" x2="15.01" y2="11" />
+        </svg>
+      );
+    case "bag":
+      return (
+        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
+          <line x1="3" y1="6" x2="21" y2="6" />
+          <path d="M16 10a4 4 0 0 1-8 0" />
+        </svg>
+      );
+    case "signal":
+      return (
+        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16" />
+        </svg>
+      );
+    case "layers":
+      return (
+        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <polygon points="12 2 2 7 12 12 22 7 12 2" />
+          <polyline points="2 17 12 22 22 17" />
+          <polyline points="2 12 12 17 22 12" />
+        </svg>
+      );
+    case "flask":
+      return (
+        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9 2h6M10 2v6.5L4.5 19A2 2 0 0 0 6.3 22h11.4a2 2 0 0 0 1.8-3L14 8.5V2" />
+          <path d="M7 15h10" />
         </svg>
       );
     default:
@@ -586,6 +619,17 @@ export function ConsolidationZoneScannerDashboard() {
     [sectorCounts]
   );
 
+  // Header summary for the sector tiles: zones in view, sectors that have
+  // any, and the busiest sector's count (the full width of each tile's bar).
+  const zoneSummary = useMemo(() => {
+    const counts = sectorChips.map((c) => c.count);
+    return {
+      total: counts.reduce((a, b) => a + b, 0),
+      activeSectors: counts.filter((n) => n > 0).length,
+      max: Math.max(0, ...counts),
+    };
+  }, [sectorChips]);
+
   // BO and BD KPI stats follow the active filters: when a sector is selected
   // they reflect only that sector's breakouts/breakdowns (still within the
   // chosen category + CZ levels), otherwise the whole filtered dataset. The
@@ -715,135 +759,182 @@ export function ConsolidationZoneScannerDashboard() {
           ) : (
             <div className="space-y-4">
               {/* ================= SECTORS & FILTERS CONTROLS CONTAINER ================= */}
-              <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-4">
-                
-                {/* Sector Card Header & Buttons */}
-                <div className="space-y-3">
-                  <div className="flex items-center gap-2.5 pb-1">
-                    {/* Grid squares emblem matching top-left icon in mockup */}
-                    <div className="h-8 w-8 bg-primary/10 rounded-lg flex items-center justify-center border border-primary/15 shadow-sm text-primary">
-                      <svg className="w-4.5 h-4.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+              <section
+                aria-label="CZ filters"
+                className="bg-card border border-border rounded-2xl shadow-sm"
+              >
+                {/* Header: what the tiles below add up to */}
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 pt-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-8 w-8 bg-primary/10 rounded-lg flex items-center justify-center border border-primary/15 text-primary">
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
                         <rect x="3" y="3" width="7" height="7" rx="1.5" />
                         <rect x="14" y="3" width="7" height="7" rx="1.5" />
                         <rect x="3" y="14" width="7" height="7" rx="1.5" />
                         <rect x="14" y="14" width="7" height="7" rx="1.5" />
                       </svg>
                     </div>
-                    <h2 className="text-xs font-black uppercase tracking-wider font-display text-foreground">
-                      Sectors & No. of CZ
-                    </h2>
+                    <div className="leading-tight">
+                      <h2 className="text-sm font-black font-display text-foreground">
+                        Sectors &amp; no. of CZ
+                      </h2>
+                      <p className="text-[11px] font-semibold text-muted-foreground tabular-nums">
+                        {zoneSummary.total} {zoneSummary.total === 1 ? "zone" : "zones"} in{" "}
+                        {zoneSummary.activeSectors} {zoneSummary.activeSectors === 1 ? "sector" : "sectors"}
+                      </p>
+                    </div>
                   </div>
+                  {selectedSectors.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSectors([])}
+                      className="text-[11px] font-bold text-primary hover:underline underline-offset-4 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                    >
+                      Clear {selectedSectors.length} selected {selectedSectors.length === 1 ? "sector" : "sectors"}
+                    </button>
+                  )}
+                </div>
 
-                  {/* Horizontal scrollable row of sector boxes */}
-                  {/* Every sector wraps onto as many rows as it needs. A single
-                      scroll row would hide sectors behind a hidden scrollbar,
-                      which is the problem the "More" dropdown already had. */}
-                  <div className="flex flex-wrap items-center gap-2 py-0.5">
-                    {sectorChips.map((sector) => {
-                      const isSelected = selectedSectors.includes(sector.id);
-                      const zoneCount = sector.count;
+                {/* Sector tiles: count plus a bar for its share of the busiest sector */}
+                <div
+                  className="grid gap-2 px-4 pt-3 pb-4"
+                  style={{ gridTemplateColumns: "repeat(auto-fill, minmax(148px, 1fr))" }}
+                >
+                  {sectorChips.map((sector) => {
+                    const isSelected = selectedSectors.includes(sector.id);
+                    const zoneCount = sector.count;
+                    const share = zoneSummary.max > 0 ? zoneCount / zoneSummary.max : 0;
+                    const isEmpty = zoneCount === 0;
 
-                      return (
-                        <button
-                          key={sector.id}
-                          onClick={() =>
-                            setSelectedSectors((prev) =>
-                              prev.includes(sector.id)
-                                ? prev.filter((x) => x !== sector.id)
-                                : [...prev, sector.id]
-                            )
-                          }
-                          className={cn(
-                            "px-4 py-2 text-[10.5px] font-black rounded-lg cursor-pointer transition-all duration-200 flex items-center gap-1.5 shrink-0",
-                            isSelected
-                              ? "bg-card text-primary shadow-sm border border-border"
-                              : "text-muted-foreground hover:text-foreground"
-                          )}
-                        >
+                    return (
+                      <button
+                        key={sector.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        title={`${sector.name}: ${zoneCount} ${zoneCount === 1 ? "zone" : "zones"}`}
+                        onClick={() =>
+                          setSelectedSectors((prev) =>
+                            prev.includes(sector.id)
+                              ? prev.filter((x) => x !== sector.id)
+                              : [...prev, sector.id]
+                          )
+                        }
+                        className={cn(
+                          "group relative flex flex-col gap-2 rounded-xl border px-3 pt-2.5 pb-2 text-left cursor-pointer transition-colors duration-150",
+                          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                          isSelected
+                            ? "border-primary/60 bg-primary/[0.07]"
+                            : "border-border/70 bg-background/40 hover:border-border hover:bg-secondary/40",
+                          isEmpty && !isSelected && "opacity-55"
+                        )}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
                           <SectorIcon
                             type={sector.icon}
                             className={cn(
-                              "w-4 h-4",
-                              isSelected ? "text-primary" : "text-muted-foreground/80"
+                              "w-4 h-4 shrink-0",
+                              isSelected ? "text-primary" : "text-muted-foreground"
                             )}
                           />
-                          <span className="text-[11px] font-bold tracking-tight uppercase">
+                          <span
+                            className={cn(
+                              "flex-1 truncate text-[11px] font-bold uppercase tracking-tight",
+                              isSelected ? "text-primary" : "text-foreground"
+                            )}
+                          >
                             {sector.name}
                           </span>
-                          <span className="text-[11px] font-black text-blue-500 ml-0.5">
+                          <span
+                            className={cn(
+                              "text-sm font-black tabular-nums",
+                              isSelected ? "text-primary" : isEmpty ? "text-muted-foreground" : "text-foreground"
+                            )}
+                          >
                             {zoneCount}
                           </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        </span>
+                        <span className="block h-1 w-full rounded-full bg-secondary overflow-hidden" aria-hidden="true">
+                          <span
+                            className={cn(
+                              "block h-full rounded-full motion-safe:transition-[width] motion-safe:duration-500",
+                              isSelected ? "bg-primary" : "bg-primary/45 group-hover:bg-primary/60"
+                            )}
+                            style={{ width: `${Math.round(share * 100)}%` }}
+                          />
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {/* Divider Line */}
-                <div className="border-t border-border/80 my-1" />
-
-                {/* Filters Section (Index Selector, BO/BD Badges, CZ Level Selector) */}
-                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-                  
-                  {/* 1. Nifty Selector Tabs */}
-                  <div className="flex bg-secondary/60 p-0.5 rounded-xl border border-border max-w-fit shrink-0">
-                    {INDEX_TABS.map((tab) => {
-                      const isSel = selectedIndexTab === tab.id;
-                      return (
-                        <button
-                          key={tab.id}
-                          onClick={() => {
-                            setSelectedIndexTab(tab.id);
-                          }}
-                          className={cn(
-                            "px-4 py-2 text-[10.5px] font-black rounded-lg cursor-pointer transition-all duration-200 flex items-center gap-1.5",
-                            isSel
-                              ? "bg-card text-primary shadow-sm border border-border"
-                              : "text-muted-foreground hover:text-foreground"
-                          )}
-                        >
-                          {tab.icon === "line" ? (
-                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
-                            </svg>
-                          ) : (
-                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 002 2h2a2 2 0 002-2z" />
-                            </svg>
-                          )}
-                          {tab.label}
-                        </button>
-                      );
-                    })}
+                {/* Filter groups: index, CZ level, signal */}
+                <div className="flex flex-wrap items-end gap-x-6 gap-y-4 border-t border-border/80 px-4 py-4">
+                  <div className="space-y-1.5 min-w-0 max-w-full">
+                    <span id="cz-filter-index" className="block text-[11px] font-semibold text-muted-foreground">
+                      Index
+                    </span>
+                    <div role="group" aria-labelledby="cz-filter-index" className="flex max-w-full overflow-x-auto no-scrollbar bg-secondary/60 p-0.5 rounded-xl border border-border">
+                      {INDEX_TABS.map((tab) => {
+                        const isSel = selectedIndexTab === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            aria-pressed={isSel}
+                            onClick={() => setSelectedIndexTab(tab.id)}
+                            className={cn(
+                              "h-8 px-3.5 shrink-0 whitespace-nowrap text-[11px] font-black rounded-lg cursor-pointer transition-colors duration-150 flex items-center gap-1.5",
+                              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                              isSel
+                                ? "bg-card text-primary shadow-sm border border-border"
+                                : "border border-transparent text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            {tab.icon === "line" ? (
+                              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" />
+                              </svg>
+                            ) : (
+                              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 002 2h2a2 2 0 002-2z" />
+                              </svg>
+                            )}
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  {/* Right-aligned filters group */}
-                  <div className="flex flex-wrap items-center gap-3 justify-start lg:justify-end">
-                    {/* 3. CZ Level Toggle Buttons */}
-                    <div className="flex bg-secondary/60 p-0.5 rounded-xl border border-border max-w-fit">
+                  <div className="space-y-1.5">
+                    <span id="cz-filter-level" className="block text-[11px] font-semibold text-muted-foreground">
+                      CZ level
+                    </span>
+                    <div role="group" aria-labelledby="cz-filter-level" className="flex bg-secondary/60 p-0.5 rounded-xl border border-border">
                       {[
                         { label: "CZ1", value: 1 },
                         { label: "CZ2", value: 2 },
-                        { label: "CZ3", value: 3 }
+                        { label: "CZ3", value: 3 },
                       ].map((lvl) => {
                         const isSel = selectedCzLevels.includes(lvl.value);
                         return (
                           <button
                             key={lvl.label}
-                            onClick={() => {
-                              setSelectedCzLevels((prev) => {
-                                if (prev.includes(lvl.value)) {
-                                  return prev.filter((x) => x !== lvl.value);
-                                } else {
-                                  return [...prev, lvl.value];
-                                }
-                              });
-                            }}
+                            type="button"
+                            aria-pressed={isSel}
+                            onClick={() =>
+                              setSelectedCzLevels((prev) =>
+                                prev.includes(lvl.value)
+                                  ? prev.filter((x) => x !== lvl.value)
+                                  : [...prev, lvl.value]
+                              )
+                            }
                             className={cn(
-                              "px-4 py-2 text-[10.5px] font-black rounded-lg cursor-pointer transition-all duration-200 min-w-[50px] text-center",
+                              "h-8 min-w-[52px] px-3 text-[11px] font-black rounded-lg cursor-pointer transition-colors duration-150 text-center",
+                              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
                               isSel
                                 ? "bg-card text-primary shadow-sm border border-border"
-                                : "text-muted-foreground hover:text-foreground"
+                                : "border border-transparent text-muted-foreground hover:text-foreground"
                             )}
                           >
                             {lvl.label}
@@ -851,70 +942,80 @@ export function ConsolidationZoneScannerDashboard() {
                         );
                       })}
                     </div>
-
-                    {/* 2. BO and BD KPI Filter Buttons */}
-                    <div className="flex bg-secondary/60 p-0.5 rounded-xl border border-border max-w-fit">
-                      {/* BO Button */}
-                      <button
-                        onClick={() => {
-                          setSelectedStatuses((prev) => {
-                            if (prev.includes("BREAKOUT")) {
-                              return prev.filter((x) => x !== "BREAKOUT");
-                            } else {
-                              return [...prev, "BREAKOUT"];
-                            }
-                          });
-                        }}
-                        className={cn(
-                          "px-4 py-2 text-[10.5px] font-black rounded-lg cursor-pointer transition-all duration-200 flex items-center gap-1.5",
-                          selectedStatuses.includes("BREAKOUT")
-                            ? "bg-card text-emerald-500 shadow-sm border border-border"
-                            : "text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        <span className={cn("text-[10px] font-black tracking-wider", selectedStatuses.includes("BREAKOUT") ? "text-emerald-600" : "text-emerald-500")}>BO</span>
-                        <span className="font-mono text-foreground font-black">{stats.bo}</span>
-                      </button>
-
-                      {/* BD Button */}
-                      <button
-                        onClick={() => {
-                          setSelectedStatuses((prev) => {
-                            if (prev.includes("BREAKDOWN")) {
-                              return prev.filter((x) => x !== "BREAKDOWN");
-                            } else {
-                              return [...prev, "BREAKDOWN"];
-                            }
-                          });
-                        }}
-                        className={cn(
-                          "px-4 py-2 text-[10.5px] font-black rounded-lg cursor-pointer transition-all duration-200 flex items-center gap-1.5",
-                          selectedStatuses.includes("BREAKDOWN")
-                            ? "bg-card text-rose-500 shadow-sm border border-border"
-                            : "text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        <span className={cn("text-[10px] font-black tracking-wider", selectedStatuses.includes("BREAKDOWN") ? "text-rose-600" : "text-rose-500")}>BD</span>
-                        <span className="font-mono text-foreground font-black">{stats.bd}</span>
-                      </button>
-                    </div>
-
-                    {/* Clear Filters Button */}
-                    {hasActiveFilters && (
-                      <button
-                        onClick={handleClearFilters}
-                        className="px-3.5 py-2 bg-card border border-border rounded-xl text-[10.5px] font-black uppercase tracking-wider text-rose-600 border-rose-200/50 hover:bg-rose-50/50 dark:text-rose-400 dark:border-rose-500/20 dark:hover:bg-rose-500/10 cursor-pointer transition-colors flex items-center gap-1.5 shadow-3xs"
-                      >
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                        </svg>
-                        <span>Clear Filters</span>
-                      </button>
-                    )}
                   </div>
-                </div>
 
-              </div>
+                  <div className="space-y-1.5">
+                    <span id="cz-filter-signal" className="block text-[11px] font-semibold text-muted-foreground">
+                      Signal
+                    </span>
+                    <div role="group" aria-labelledby="cz-filter-signal" className="flex gap-2">
+                      {[
+                        { key: "BREAKOUT", label: "Breakout", count: stats.bo, up: true },
+                        { key: "BREAKDOWN", label: "Breakdown", count: stats.bd, up: false },
+                      ].map((sig) => {
+                        const isSel = selectedStatuses.includes(sig.key);
+                        return (
+                          <button
+                            key={sig.key}
+                            type="button"
+                            aria-pressed={isSel}
+                            onClick={() =>
+                              setSelectedStatuses((prev) =>
+                                prev.includes(sig.key)
+                                  ? prev.filter((x) => x !== sig.key)
+                                  : [...prev, sig.key]
+                              )
+                            }
+                            className={cn(
+                              "h-[38px] pl-2.5 pr-2 rounded-xl border text-[11px] font-black cursor-pointer transition-colors duration-150 flex items-center gap-2",
+                              "focus-visible:outline-none focus-visible:ring-2",
+                              sig.up ? "focus-visible:ring-emerald-500/40" : "focus-visible:ring-rose-500/40",
+                              isSel
+                                ? sig.up
+                                  ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                  : "border-rose-500/50 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                                : "border-border bg-secondary/40 text-foreground hover:bg-secondary/70"
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "flex h-5 w-5 items-center justify-center rounded-md",
+                                sig.up ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                              )}
+                              aria-hidden="true"
+                            >
+                              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
+                                {sig.up ? (
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6" />
+                                ) : (
+                                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14m0 0l-6-6m6 6l6-6" />
+                                )}
+                              </svg>
+                            </span>
+                            <span>{sig.label}</span>
+                            <span className="min-w-[26px] rounded-md bg-card px-1.5 py-0.5 text-center text-xs font-black tabular-nums text-foreground border border-border/70">
+                              {sig.count}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="ml-auto h-[38px] px-3 rounded-xl text-[11px] font-bold text-muted-foreground hover:text-rose-600 hover:bg-rose-500/10 dark:hover:text-rose-400 cursor-pointer transition-colors flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500/40"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                      Clear filters
+                    </button>
+                  )}
+                </div>
+              </section>
 
               {/* ================= STOCKS SCANNER TABLE ================= */}
               <div className="bg-card border border-border rounded-2xl shadow-sm overflow-hidden flex flex-col">
