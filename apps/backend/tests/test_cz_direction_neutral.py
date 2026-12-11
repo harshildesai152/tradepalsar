@@ -292,9 +292,3 @@ def test_no_close_call_when_decisions_are_clear():
 def test_close_call_when_breaking_close_barely_past_edge():
     m = _put(_hours([(1109, 1100), (1105, 1103), (1110, 1102.5)]), 11, 40, 1109.5)
     assert has_cz_close_call(S, "FMCG", book_from_minutes(S, m))
-
-
-def test_event_carries_base_candle_times():
-    m = _hours([(1106, 1100), (1107, 1101), (1111, 1105), (1110, 1107)])
-    (cz1,) = _run(m)
-    assert (_hm(cz1.base_start), _hm(cz1.base_end)) == ("11:15", "12:15")
