@@ -164,3 +164,51 @@ def build_sector_flux(
 
     sectors.sort(key=lambda s: s["series"][-1], reverse=True)
     return {"times": TIMES, "latest_slot": latest, "sectors": sectors, "stocks": dict(stocks_by_sector)}
+
+
+def live_snapshot(
+    quotes: dict[str, float],
+    bases: dict[str, float],
+    sector_of: dict[str, str],
+    last: dict[str, tuple[float, float]] | None = None,
+) -> dict:
+    """The page's live point: every stock and sector right now.
+
+    quotes  {symbol: live price}; bases {symbol: the previous close the day's
+    history uses} -- the same base, so the live point continues the series
+    without a jump. last {symbol: (ltp, change)} = each stock's newest reading in
+    the history: a stock with no fresh quote keeps it, so a sector's average is
+    always over the same stocks as its series. A price more than MAX_POINT_DEV
+    from its base is a broken quote and is skipped.
+    Returns {"stocks": {symbol: {ltp, change}}, "sectors": {name: {change, advancing, declining, count}}}.
+    """
+    stocks: dict[str, dict] = {}
+    per_sector: dict[str, list[float]] = defaultdict(list)
+    seen = set()
+    for sym, px in quotes.items():
+        base = bases.get(sym)
+        sec = sector_of.get(sym)
+        if not base or not sec or not px or px <= 0:
+            continue
+        if abs(px / base - 1) > MAX_POINT_DEV:
+            continue
+        chg = round((px / base - 1) * 100, 2)
+        stocks[sym] = {"ltp": round(px, 2), "change": chg}
+        per_sector[sec].append(chg)
+        seen.add(sym)
+    for sym, (ltp, chg) in (last or {}).items():
+        sec = sector_of.get(sym)
+        if sym in seen or sec is None or chg is None:
+            continue
+        stocks[sym] = {"ltp": ltp, "change": chg}
+        per_sector[sec].append(chg)
+    sectors = {
+        name: {
+            "change": round(sum(v) / len(v), 2),
+            "advancing": sum(1 for x in v if x > 0),
+            "declining": sum(1 for x in v if x < 0),
+            "count": len(v),
+        }
+        for name, v in per_sector.items() if v
+    }
+    return {"stocks": stocks, "sectors": sectors}

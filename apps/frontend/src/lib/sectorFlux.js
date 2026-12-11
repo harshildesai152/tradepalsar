@@ -30,3 +30,37 @@ export function toPageData(res) {
       });
   return { data, stocks };
 }
+
+/* Put the live point (/api/sector-flux/live: every stock and sector right now, computed by the backend) on the
+   newest 5-minute slot of the day's history. Returns the same object when there is nothing to change.
+   Only when the live point belongs to that slot: a live point for a newer slot means the history must be
+   reloaded first (the caller does that). */
+export function withLive(res, live) {
+  if (!res || !live || !live.live || live.trade_date !== res.trade_date || live.slot !== res.latest_slot) return res;
+  const n = res.latest_slot;
+  if (n == null || n < 0) return res;
+  let changed = false;
+  const sectors = (res.sectors || []).map((s) => {
+    const l = live.sectors && live.sectors[s.name];
+    if (!l || (s.series[n] === l.change && s.advancing?.[n] === l.advancing && s.declining?.[n] === l.declining)) return s;
+    changed = true;
+    const series = s.series.slice(); series[n] = l.change;
+    const advancing = s.advancing ? s.advancing.slice() : s.advancing;
+    const declining = s.declining ? s.declining.slice() : s.declining;
+    if (advancing) advancing[n] = l.advancing;
+    if (declining) declining[n] = l.declining;
+    return { ...s, series, advancing, declining };
+  });
+  const stocks = {};
+  Object.entries(res.stocks || {}).forEach(([sec, list]) => {
+    stocks[sec] = list.map((st) => {
+      const l = live.stocks && live.stocks[st.symbol];
+      if (!l || (st.ltp[n] === l.ltp && st.change[n] === l.change)) return st;
+      changed = true;
+      const ltp = st.ltp.slice(); ltp[n] = l.ltp;
+      const change = st.change.slice(); change[n] = l.change;
+      return { ...st, ltp, change };
+    });
+  });
+  return changed ? { ...res, sectors, stocks, live_as_of: live.as_of } : res;
+}

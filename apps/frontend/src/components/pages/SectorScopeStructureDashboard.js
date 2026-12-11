@@ -5,9 +5,9 @@ import dynamic from "next/dynamic";
 import { Sidebar, SidebarExpandButton } from "@/components/ui/Sidebar";
 import { MobileBottomNav } from "@/components/ui/MobileBottomNav";
 import { apiGet } from "@/lib/api";
-import { pollInterval } from "@/lib/market";
+import { pollInterval, isMarketOpenIST } from "@/lib/market";
 import { useTheme } from "@/lib/ThemeContext";
-import { toPageData } from "@/lib/sectorFlux";
+import { toPageData, withLive } from "@/lib/sectorFlux";
 
 // The page reads the viewer's saved theme, the IST clock and the URL hash on its
 // first render, so it is rendered in the browser only (no server HTML to mismatch).
@@ -30,6 +30,8 @@ const fmtDay = (iso) => {
     return iso;
   }
 };
+
+const LIVE_MS = 3000;   // live prices: one small request every 3 s while the page is open in market hours
 
 /* two answers show the same thing when the session, its length, the closed flag and every sector's
    latest reading match (earlier slots do not change once written) */
@@ -76,6 +78,35 @@ export function SectorScopeStructureDashboard() {
       });
   }, []);
 
+  /* live prices: every stock and sector right now (from the WS quotes on the backend), every few seconds during
+     market hours, put on the newest 5-minute slot. The full day's history still refreshes every 30 s. */
+  const [live, setLive] = useState(null);
+  const liveBusy = useRef(false);
+  const loadLive = useCallback(() => {
+    if (liveBusy.current) return;
+    liveBusy.current = true;
+    apiGet("/api/sector-flux/live")
+      .then((l) => {
+        if (!alive.current || !l) return;
+        const cur = shown.current;
+        // a new 5-minute slot has begun: the history needs it before live prices can sit on it
+        if (l.live && cur && l.trade_date === cur.trade_date && l.slot > (cur.latest_slot ?? -1)) load();
+        setLive((p) => (p && p.as_of === l.as_of && p.slot === l.slot && p.live === l.live ? p : l));
+      })
+      .catch(() => {})            // a missed live tick is fine: the next one comes in a few seconds
+      .finally(() => { liveBusy.current = false; });
+  }, [load]);
+
+  useEffect(() => {
+    let timer = null;
+    const tick = () => {
+      if (document.visibilityState === "visible" && isMarketOpenIST()) loadLive();
+      timer = setTimeout(tick, LIVE_MS);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [loadLive]);
+
   useEffect(() => {
     alive.current = true;
     load();
@@ -98,7 +129,8 @@ export function SectorScopeStructureDashboard() {
     };
   }, [load]);
 
-  const { data, stocks } = useMemo(() => toPageData(res), [res]);
+  const shownRes = useMemo(() => withLive(res, live), [res, live]);
+  const { data, stocks } = useMemo(() => toPageData(shownRes), [shownRes]);
   const benchmark = res && res.benchmark ? res.benchmark : undefined;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const pastSession = res && res.trade_date && res.trade_date !== today;
