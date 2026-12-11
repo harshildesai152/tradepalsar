@@ -58,11 +58,6 @@ class CZEvent(BaseModel):
     # formation time, which must stay pinned to the first inside candle.
     last_seen_time: datetime | None = None
     breakout_time: datetime | None = None
-    # The 1H candle the zone is measured against (e.g. 10:15-11:15), so the
-    # scanner can show WHICH candle's high/low the break is of. Optional: rows
-    # restored from the DB predate these fields.
-    base_start: datetime | None = None
-    base_end: datetime | None = None
     status: CZStatus
     signal: CZSignal
 
@@ -122,8 +117,6 @@ class _CZStateMachine:
             cz_range=cz_range_pct(base.high, base.low),
             formation_time=candle.end,
             last_seen_time=candle.end,
-            base_start=base.start,
-            base_end=base.end,
             status=CZStatus.ACTIVE,
             signal=CZSignal.FORMATION,
         )
