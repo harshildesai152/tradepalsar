@@ -48,6 +48,14 @@ def _to_ist(obj):
     return obj
 
 
+def to_ist_jsonable(obj):
+    """The exact JSON-safe form ISTJSONResponse sends (datetimes -> IST ISO
+    strings). For payloads sent outside an HTTP response, e.g. a WebSocket
+    frame that must match the REST body byte-for-byte in shape."""
+    from fastapi.encoders import jsonable_encoder
+    return jsonable_encoder(_to_ist(obj))
+
+
 class ISTJSONResponse(JSONResponse):
     def render(self, content) -> bytes:
         # jsonable_encoder turns datetimes (incl. our IST-stamped ones) into ISO

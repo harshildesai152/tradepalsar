@@ -408,8 +408,10 @@ def build_scheduler(
                 for e in evts:
                     if e.status.value in ("BREAKOUT", "BREAKDOWN"):
                         continue  # already broken
-                    bearish = orch._sector_is_bearish.get(e.sector, False)
-                    if (ltp <= e.base_low) if bearish else (ltp >= e.base_high):
+                    # Direction-neutral, like the CZ engine: a cross of EITHER
+                    # edge is a candidate (breakout above HIGH, breakdown
+                    # below LOW), whatever the sector is doing.
+                    if ltp > e.base_high or ltp < e.base_low:
                         cz_candidates.append(sym)
                         break
 

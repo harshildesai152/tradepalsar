@@ -49,7 +49,7 @@ class TestVEDL:
         return book_from_minutes("VEDL", m)
 
     def test_formation_continue_breakout(self):
-        events = evaluate_symbol_cz("VEDL", "METAL", self._book(), sector_is_bearish=False)
+        events = evaluate_symbol_cz("VEDL", "METAL", self._book())
 
         # CZ1 forms first.
         assert events[0].cz_number == 1
@@ -87,7 +87,7 @@ class TestLICI:
         return book_from_minutes("LICI", m)
 
     def test_stays_cz1_through_multiple_continues(self):
-        events = evaluate_symbol_cz("LICI", "FINANCE", self._book(), sector_is_bearish=False)
+        events = evaluate_symbol_cz("LICI", "FINANCE", self._book())
 
         # The whole consolidation must remain CZ1 -- never advance to CZ2 on a
         # mere continuation (only a real breakout advances the counter).
@@ -115,7 +115,7 @@ class TestNATIONALUM:
         return book_from_minutes("NATIONALUM", m)
 
     def test_same_window_breakout(self):
-        events = evaluate_symbol_cz("NATIONALUM", "METAL", self._book(), sector_is_bearish=False)
+        events = evaluate_symbol_cz("NATIONALUM", "METAL", self._book())
 
         assert events[0].cz_number == 1
         assert events[0].signal is CZSignal.FORMATION

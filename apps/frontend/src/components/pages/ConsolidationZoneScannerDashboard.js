@@ -10,7 +10,7 @@ import { NewsSectionDashboard } from "@/components/NewsSectionDashboard";
 import { useRouter, usePathname } from "next/navigation";
 import { apiClient } from "@/lib/api";
 import { StarButton } from "@/components/ui/StarButton";
-import { pollInterval } from "@/lib/market";
+import { pollInterval, formatISTTime } from "@/lib/market";
 import { useISTClock } from "@/hooks/useISTClock";
 import { useFullStateWebSocket } from "@/hooks/useFullStateWebSocket";
 
@@ -197,23 +197,31 @@ const CATEGORY_LABELS = {
   NON_NIFTY_LIQUID: "NON NIFTY LIQUID",
 };
 
+// Times are always shown in IST (market time), whatever the viewer's device
+// timezone is -- the browser-local formatting showed wrong clock times (and a
+// wrong "today") on any device not set to India time.
+const IST_DAY_KEY = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const IST_DAY_LABEL = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+});
+
 const formatDateTime = (isoString) => {
   if (!isoString) return null;
   try {
     const date = new Date(isoString);
     if (isNaN(date.getTime())) return isoString;
-    const options = { hour: "2-digit", minute: "2-digit", hour12: true };
-    const timePart = date.toLocaleTimeString("en-US", options);
-    
-    const today = new Date();
-    if (date.toDateString() === today.toDateString()) {
+    const timePart = formatISTTime(date);
+    if (IST_DAY_KEY.format(date) === IST_DAY_KEY.format(new Date())) {
       return timePart;
-    } else {
-      const day = date.getDate().toString().padStart(2, "0");
-      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-      const month = months[date.getMonth()];
-      return `${day} ${month}, ${timePart}`;
     }
+    return `${IST_DAY_LABEL.format(date)}, ${timePart}`;
   } catch (e) {
     return isoString;
   }
@@ -297,6 +305,14 @@ function mapRawData(rawResponse) {
       breakoutTimeRaw: item.breakout_time || null,
       // most recent event (formation or breakout/breakdown); ISO strings sort chronologically
       lastActivityRaw: [item.formation_time, item.breakout_time].filter(Boolean).sort().pop() || null,
+      // Same instant as a number, so "newest event on top" compares real time
+      // (not ISO text, which mis-orders values with/without fractional secs).
+      lastActivityTs: Math.max(
+        0,
+        ...[item.formation_time, item.breakout_time]
+          .map((t) => (t ? Date.parse(t) : NaN))
+          .filter((n) => !Number.isNaN(n))
+      ),
       indexType,
       level: `CZ${item.cz_number || 1}`,
       status: item.status || "",
@@ -602,7 +618,7 @@ export function ConsolidationZoneScannerDashboard() {
     ? "BREAKOUT TIME"
     : selectedStatuses.includes("BREAKDOWN")
       ? "BREAKDOWN TIME"
-      : "BREAKOUT TIME";
+      : "BO / BD TIME";
 
   // Sort and search query filter computation
   const filteredStocks = useMemo(() => {
@@ -621,8 +637,9 @@ export function ConsolidationZoneScannerDashboard() {
     result.sort((a, b) => {
       let valA, valB;
       if (sortField === "recent") {
-        valA = a.lastActivityRaw || ""; // newest formation/breakout/breakdown first
-        valB = b.lastActivityRaw || "";
+        // newest formation / breakout / breakdown first; older rows keep their order
+        valA = a.lastActivityTs || 0;
+        valB = b.lastActivityTs || 0;
       } else if (sortField === "symbol") {
         valA = a.symbol;
         valB = b.symbol;
@@ -639,7 +656,9 @@ export function ConsolidationZoneScannerDashboard() {
 
       if (valA < valB) return sortDirection === "asc" ? -1 : 1;
       if (valA > valB) return sortDirection === "asc" ? 1 : -1;
-      return 0;
+      // Equal keys (e.g. many zones formed at the same 1H close): fixed
+      // tie-break so rows never shuffle between refreshes / live frames.
+      return a.symbol.localeCompare(b.symbol) || a.level.localeCompare(b.level);
     });
 
     return result;

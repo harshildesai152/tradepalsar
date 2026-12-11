@@ -143,7 +143,7 @@ class TestBearishCZ:
     def test_case1_breakdown_below_low(self):
         # 4B.6 Case 1: 11:38 close 1162 < 1165 -> BREAKDOWN.
         book = self._sunpharma_book(breakdown_minute=(11, 38, 1162))
-        events = evaluate_symbol_cz("SUNPHARMA", "PHARMA", book, sector_is_bearish=True)
+        events = evaluate_symbol_cz("SUNPHARMA", "PHARMA", book)
 
         formation = events[0]
         assert formation.cz_number == 1
@@ -155,16 +155,12 @@ class TestBearishCZ:
         assert breakdowns[0].status is CZStatus.BREAKDOWN
         assert breakdowns[0].breakout_time is not None
 
-    def test_bearish_does_not_trigger_on_upward_escape(self):
-        # A close ABOVE base HIGH must NOT count as a bearish breakdown.
+    def test_upward_escape_is_a_breakout_not_a_breakdown(self):
+        # Direction-neutral: in a negative sector, a close ABOVE base HIGH is a
+        # BREAKOUT (captured), never mislabelled as a BREAKDOWN.
         book = self._sunpharma_book(breakdown_minute=(11, 38, 1210))  # above 1205
-        events = evaluate_symbol_cz("SUNPHARMA", "PHARMA", book, sector_is_bearish=True)
+        events = evaluate_symbol_cz("SUNPHARMA", "PHARMA", book)
         assert not [e for e in events if e.signal is CZSignal.BREAKDOWN]
-
-    def test_bullish_flag_would_emit_breakout_not_breakdown(self):
-        # Same candles, but treated as bullish: a close above high = BREAKOUT.
-        book = self._sunpharma_book(breakdown_minute=(11, 38, 1210))
-        events = evaluate_symbol_cz("SUNPHARMA", "PHARMA", book, sector_is_bearish=False)
         assert [e for e in events if e.signal is CZSignal.BREAKOUT]
 
 
