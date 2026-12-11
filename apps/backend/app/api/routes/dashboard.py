@@ -657,6 +657,8 @@ async def sector_performance(
 #   _SF_DAY   per trade_date: previous-session closes and average daily volume
 #             from the DB -- they do not change during the day
 _SF_RESP: dict[str, tuple[float, dict]] = {}
+# the base and newest reading of every stock in the last build, for /sector-flux/live
+_SF_LAST: dict[str, object] = {}
 _SF_DAY: dict[object, tuple[dict[str, float], dict[str, float]]] = {}
 _SF_LOCK = None  # asyncio.Lock, created on first use (inside the running loop)
 
@@ -793,12 +795,38 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
     prev_close = dict(day[0])
     avg_volume = day[1]
 
+    # Today's session: the exchange's official previous close, streamed on the WS
+    # quote (constant for the day). Used when it agrees with the candle close
+    # within 5% -- a guard against a stale or mis-scaled quote.
+    if trade_date == now.date():
+        reader = getattr(request.app.state.data_source, "live_stock_quotes", None)
+        try:
+            quotes = reader() if reader else {}
+        except Exception:
+            logging.getLogger(__name__).exception("sector-flux: live quotes unavailable")
+            quotes = {}
+        for sym, q in quotes.items():
+            close = q.get("close") or 0.0
+            db = prev_close.get(sym)
+            if close > 0 and (db is None or abs(close / db - 1) <= 0.05):
+                prev_close[sym] = close
+
     # Only the previous session's close from candle_1m. orch.pct_changes is measured
     # against today's 09:15 open (not the previous close) and its live prices can be
     # mis-scaled for a few symbols, which produced sectors at +13,598%.
 
     # the fold is pure CPU over the whole day's minutes: keep it off the event loop
     out = await asyncio.to_thread(build_sector_flux, rows, prev_close, sector_of, names, avg_volume)
+    if trade_date == now.date():
+        _SF_LAST.update({
+            "trade_date": trade_date,
+            "bases": {st["symbol"]: st["prev_close"] for lst in out["stocks"].values() for st in lst},
+            "last": {
+                st["symbol"]: (st["ltp"][-1], st["change"][-1])
+                for lst in out["stocks"].values() for st in lst
+                if st["change"] and st["change"][-1] is not None
+            },
+        })
 
     session_end = to_ist(_dt.combine(trade_date, _time(15, 30)))
     market_closed = trade_date < now.date() or now >= session_end or out["latest_slot"] >= 75
@@ -815,6 +843,62 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
         "updated_at": orch.state.updated_at,
         "benchmark": benchmark,
         **out,
+    }
+
+
+@router.get("/sector-flux/live", tags=["Market"])
+async def sector_flux_live(request: Request):
+    """Every stock and sector right now, for the Sector Flux page's live point.
+
+    Cheap (no DB): the newest prices from the Angel WS quotes in RAM (or the
+    newest 1-minute closes if the WS has nothing fresh), against the same
+    previous closes the /api/sector-flux history uses. The page polls it every
+    few seconds and puts it on the newest 5-minute slot.
+
+    Response: { live, trade_date, slot, as_of, source: "ws" | "minute",
+                stocks: {symbol: {ltp, change}},
+                sectors: {name: {change, advancing, declining, count}} }
+    ``live`` is false outside market hours or when the newest session is not today.
+    """
+    from datetime import datetime as _dt
+    from datetime import time as _time
+
+    from app.engine.sector_flux import SLOTS, live_snapshot, slot_of
+
+    flux = await sector_flux(request, None)     # cached; also refreshes the bases
+    now = _dt.now(_IST)
+    out = {"live": False, "trade_date": flux["trade_date"], "slot": flux["latest_slot"],
+           "as_of": None, "source": None, "stocks": {}, "sectors": {}}
+    if flux["trade_date"] != now.date().isoformat() or not (_time(9, 15) <= now.time() <= _time(15, 30)):
+        return out
+
+    orch = _orch(request)
+    sector_of = {inst.symbol: inst.sector for inst in orch.instruments}
+    reader = getattr(request.app.state.data_source, "live_stock_quotes", None)
+    try:
+        quotes = reader() if reader else {}
+    except Exception:
+        logging.getLogger(__name__).exception("sector-flux live: quotes unavailable")
+        quotes = {}
+    if quotes:
+        prices = {s: q["ltp"] for s, q in quotes.items()}
+        as_of, src = max(q["as_of"] for q in quotes.values()), "ws"
+    else:
+        prices = {s: p for s, p in orch.last_prices.items() if p and p > 0}
+        as_of, src = orch.last_candle_at, "minute"
+    if not prices:
+        return out
+
+    last = _SF_LAST if _SF_LAST.get("trade_date") == now.date() else {}
+    snap = live_snapshot(prices, last.get("bases", {}), sector_of, last.get("last"))
+    slot = slot_of(now)
+    return {
+        "live": True,
+        "trade_date": flux["trade_date"],
+        "slot": min(SLOTS - 1, slot if slot is not None else 0),
+        "as_of": as_of.isoformat() if as_of else None,
+        "source": src,
+        **snap,
     }
 
 

@@ -2386,6 +2386,19 @@ class AngelOneDataSource:
                 self._last_price.setdefault(symbol, last)
         return seeded
 
+    def live_stock_quotes(self) -> dict[str, dict]:
+        """Fresh per-stock WS quotes, read from RAM (no REST): {symbol: {ltp,
+        close, as_of}} where close is the exchange's official previous close.
+        Only quotes that ticked within STALE_SECONDS; empty in futures-price
+        mode (those prices are futures, not the cash stocks)."""
+        if self.settings.use_futures_prices:
+            return {}
+        return {
+            sym: {"ltp": q["ltp"], "close": q.get("close", 0.0), "as_of": q["as_of"]}
+            for sym, q in self._fresh(self._ws_quote).items()
+            if q.get("ltp", 0) > 0
+        }
+
     async def snapshot_pct_changes(self) -> dict[str, float]:
         """Day % change per symbol, measured against the 09:15 open.
 

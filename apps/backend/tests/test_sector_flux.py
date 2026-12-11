@@ -72,3 +72,19 @@ def test_broken_points_and_untrusted_previous_close_are_ignored():
     assert it["AAA"]["change"] == [1.0, 1.0, 2.0, 3.0]        # the paise point never shows
     assert it["BBB"]["prev_close"] == 5000 and it["BBB"]["change"] == [1.0, 2.0, 2.0, 2.0]
     assert max(abs(v) for s in out["sectors"] for v in s["series"]) < 10
+
+
+def test_live_snapshot_continues_the_series_and_keeps_membership():
+    from app.engine.sector_flux import live_snapshot
+
+    bases = {"AAA": 100.0, "BBB": 50.0, "CCC": 10.0}
+    last = {"AAA": (101.0, 1.0), "BBB": (50.5, 1.0), "CCC": (10.0, 0.0)}
+    # AAA and CCC have fresh quotes; BBB has none and keeps its last reading;
+    # ZZZ is not tracked; a mis-scaled CCC quote is ignored and CCC keeps its last one
+    snap = live_snapshot({"AAA": 103.0, "CCC": 1000.0, "ZZZ": 5.0}, bases, SECTOR, last)
+    assert snap["stocks"]["AAA"] == {"ltp": 103.0, "change": 3.0}
+    assert snap["stocks"]["BBB"] == {"ltp": 50.5, "change": 1.0}
+    assert snap["stocks"]["CCC"] == {"ltp": 10.0, "change": 0.0}
+    assert "ZZZ" not in snap["stocks"]
+    assert snap["sectors"]["IT"] == {"change": 2.0, "advancing": 2, "declining": 0, "count": 2}
+    assert snap["sectors"]["BANK"]["count"] == 1
