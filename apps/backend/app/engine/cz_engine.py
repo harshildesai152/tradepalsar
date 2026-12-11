@@ -13,12 +13,19 @@ close is 11:15 (hence CZ never acts before 11:15).
             same CZ (CZ1) while further candles stay inside the SAME base
             ("continues") until a price breakout occurs.
 
-  Breakout  Any 1-MINUTE candle closing above the base HIGH (at/after 11:15)
-            once a CZ has formed -> CZ breakout (green signal).
+  Breakout  Once a CZ has formed, the FIRST 1-minute candle (after 11:15) whose
+            CLOSE leaves the base range decides the signal, for every stock
+            regardless of its sector's direction:
+              close >  base HIGH  -> BREAKOUT   (Part 4)
+              close <  base LOW   -> BREAKDOWN  (Part 4B)
+            Strict comparisons, as the specs say "close ABOVE / BELOW"; a close
+            exactly at the edge is not a break. The scan runs to the session
+            end (15:30), so a break in the last 15 minutes -- or of a zone that
+            formed on the 6th candle at 15:15 -- is still captured.
 
-  CASE 3    After a breakout, the breakout 1H candle becomes the NEW base and
+  CASE 3    After a breakout/breakdown, that 1H candle becomes the NEW base and
             we look for the next inside candle -> CZ2, CZ3, ... (chaining).
-            The CZ counter advances ONLY on a real breakout.
+            The CZ counter advances ONLY on a real break.
 
   CASE 4    If a check candle is NOT inside the base while no CZ is active, that
             candle becomes the NEW rolling base and we keep checking. The first
@@ -33,7 +40,7 @@ from datetime import datetime, time
 
 from pydantic import BaseModel
 
-from app.core.timeframes import CZ_START, HOUR_CANDLES, IST
+from app.core.timeframes import CZ_SCAN_END, CZ_START, HOUR_CANDLES, IST
 from app.engine.aggregator import SymbolCandleBook
 from app.models.domain import Candle, CZSignal, CZStatus
 
@@ -78,16 +85,14 @@ class _CZStateMachine:
     state, safe under concurrency.
     """
 
-    def __init__(
-        self, symbol: str, sector: str, book: SymbolCandleBook, sector_is_bearish: bool = False
-    ) -> None:
+    def __init__(self, symbol: str, sector: str, book: SymbolCandleBook) -> None:
         self.symbol = symbol
         self.sector = sector
         self.book = book
-        # Direction governs the breakout trigger (Part 4 vs Part 4B):
-        #   bullish -> 1M close ABOVE base HIGH  (BREAKOUT)
-        #   bearish -> 1M close BELOW base LOW   (BREAKDOWN)
-        self.sector_is_bearish = sector_is_bearish
+        # No sector direction here: every stock is watched for BOTH a breakout
+        # (close above base HIGH) and a breakdown (close below base LOW); the
+        # first one to print decides the signal. A live sector flip therefore
+        # can never change a stock's CZ result.
         self.events: list[CZEvent] = []
         self.cz_number = 0
         self.active: CZEvent | None = None
@@ -125,21 +130,27 @@ class _CZStateMachine:
         cont.status = CZStatus.ACTIVE
         self.events.append(cont)
 
-    def _breakout(self, when: datetime) -> None:
-        """Mark active CZ as broken: BREAKOUT (bullish) or BREAKDOWN (bearish)."""
+    def _breakout(self, when: datetime, down: bool) -> None:
+        """Mark active CZ as broken: BREAKOUT (up) or BREAKDOWN (down)."""
         assert self.active is not None
-        signal = CZSignal.BREAKDOWN if self.sector_is_bearish else CZSignal.BREAKOUT
+        signal = CZSignal.BREAKDOWN if down else CZSignal.BREAKOUT
         # status mirrors the signal direction so they're never mismatched.
-        status = CZStatus.BREAKDOWN if self.sector_is_bearish else CZStatus.BREAKOUT
+        status = CZStatus.BREAKDOWN if down else CZStatus.BREAKOUT
         self.active.status = status
         self.active.signal = signal
         self.active.breakout_time = when
         self.events.append(self.active.model_copy())
         self.active = None
 
-    def _break_between(self, base: Candle, after: time, before: time) -> datetime | None:
-        """First 1-min close that breaks `base` in the active direction, with
-        the candle closing strictly after `after` and at/before `before`.
+    def _break_between(
+        self, base: Candle, after: time, before: time
+    ) -> tuple[datetime, bool] | None:
+        """First 1-min close that leaves `base` on EITHER side, with the candle
+        closing strictly after `after` and at/before `before`.
+
+        Returns ``(close_time, is_breakdown)`` or None. Strict comparisons:
+        close > base.high is a breakout, close < base.low a breakdown; a close
+        exactly at the edge is neither.
 
         Bounding the scan to a window is what lets a CZ CONTINUE across inside
         candles: we only declare a breakout once it actually occurs in time,
@@ -154,11 +165,10 @@ class _CZStateMachine:
             t = _ist_time(minute.end)
             if t > before:
                 break  # minutes are time-ordered; past the window
-            broke = (
-                minute.close <= base.low if self.sector_is_bearish else minute.close >= base.high
-            )
-            if broke:
-                return minute.end
+            if minute.close > base.high:
+                return minute.end, False
+            if minute.close < base.low:
+                return minute.end, True
         return None
 
     def run(self) -> list[CZEvent]:
@@ -169,7 +179,9 @@ class _CZStateMachine:
           * no active CZ + not inside    -> rolling base (Case 4)
           * active CZ + inside base      -> CONTINUE (same CZ)
           * active CZ + not inside       -> the candle widened past the base;
-                                            a breakout must have occurred
+                                            the scan below finds the break (a
+                                            wick past the edge with no 1M close
+                                            beyond it keeps the CZ active)
         After processing each candle we look for a breakout that occurred DURING
         that candle's window (after the CZ formed). The first such break ends the
         CZ; its candle becomes the new base for the next CZ (Case 3).
@@ -199,7 +211,7 @@ class _CZStateMachine:
                     after = max(start_t, _ist_time(self.active.formation_time))
                     brk = self._break_between(base, after, end_t)
                     if brk is not None:
-                        self._breakout(brk)
+                        self._breakout(*brk)
                 break
             candle = self.book.hour_candle(idx)
             if candle is None:
@@ -223,21 +235,30 @@ class _CZStateMachine:
                 after = max(start_t, _ist_time(self.active.formation_time))
                 brk = self._break_between(base, after, end_t)
                 if brk is not None:
-                    self._breakout(brk)
+                    self._breakout(*brk)
                     base = candle  # Case 3: breakout candle = new base
+        else:
+            # All six 1H candles have closed (15:15). A zone still active --
+            # including one that only formed on the 6th candle -- can break in
+            # the session's last minutes (15:15 -> 15:30). Without this tail
+            # scan those breaks were never captured.
+            if self.active is not None:
+                last_end = HOUR_CANDLES[-1][1]
+                after = max(last_end, _ist_time(self.active.formation_time))
+                brk = self._break_between(base, after, CZ_SCAN_END)
+                if brk is not None:
+                    self._breakout(*brk)
 
         return self.events
 
 
-def evaluate_symbol_cz(
-    symbol: str, sector: str, book: SymbolCandleBook, sector_is_bearish: bool = False
-) -> list[CZEvent]:
+def evaluate_symbol_cz(symbol: str, sector: str, book: SymbolCandleBook) -> list[CZEvent]:
     """Public entry point: evaluate the full CZ timeline for one symbol.
 
-    `sector_is_bearish` selects the breakout direction (Part 4 vs Part 4B):
-    bearish stocks break DOWN through the base LOW and emit BREAKDOWN signals.
+    Direction-neutral: a formed CZ ends in BREAKOUT (1M close above base HIGH)
+    or BREAKDOWN (1M close below base LOW), whichever happens first.
     """
-    return _CZStateMachine(symbol, sector, book, sector_is_bearish).run()
+    return _CZStateMachine(symbol, sector, book).run()
 
 
 def latest_cz_per_number(events: list[CZEvent]) -> list[CZEvent]:
@@ -246,3 +267,18 @@ def latest_cz_per_number(events: list[CZEvent]) -> list[CZEvent]:
     for e in events:
         latest[e.cz_number] = e
     return [latest[k] for k in sorted(latest)]
+
+
+def same_cz_zone(a: CZEvent, b: CZEvent) -> bool:
+    """True when two events describe the same zone (same number and base).
+
+    Used before carrying a previously-recorded break onto a fresh engine event:
+    the CZ number alone is not enough, because a different chain of candles
+    (e.g. a repaired minute) can give CZ2 a different base.
+    """
+    return (
+        a.symbol == b.symbol
+        and a.cz_number == b.cz_number
+        and abs(a.base_high - b.base_high) < 1e-6
+        and abs(a.base_low - b.base_low) < 1e-6
+    )

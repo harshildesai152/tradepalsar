@@ -22,7 +22,7 @@ from datetime import datetime, timedelta
 from app.core.timeframes import CZ_START, IST, Timeframe
 from app.engine.aggregator import SymbolCandleBook
 from app.engine.breakout_filter import build_breakout_filter
-from app.engine.cz_engine import evaluate_symbol_cz, latest_cz_per_number
+from app.engine.cz_engine import evaluate_symbol_cz, latest_cz_per_number, same_cz_zone
 from app.engine.sector_scope import (
     compute_sector_strength,
     determine_market_direction,
@@ -268,8 +268,13 @@ class Orchestrator:
     def run_cz(self) -> None:
         cz: dict[str, list] = {}
         today = datetime.now(IST).date()
-        # ponytail: terminal states are sticky — a sector direction flip must not
-        # retroactively un-detect a BREAKOUT/BREAKDOWN that already occurred.
+        # Terminal states are sticky: once a BREAKOUT/BREAKDOWN has been shown it
+        # must not vanish (e.g. a later candle repair nudging the 1M close back
+        # inside the zone). The engine is direction-neutral and deterministic,
+        # so when it DOES report a break for the same zone, its (broker-exact)
+        # result wins; the prior break is only kept when the engine now says the
+        # zone is still active. "Same zone" = same CZ number AND same base, so a
+        # stale break is never pasted onto a different zone.
         _TERMINAL = frozenset(("BREAKOUT", "BREAKDOWN"))
         prev_terminal: dict[tuple[str, int], object] = {
             (e.symbol, e.cz_number): e
@@ -297,8 +302,9 @@ class Orchestrator:
             # No 1m data before CZ_START → keep the carried-forward events above.
             if clock is None or clock < CZ_START:
                 continue
-            sector_bearish = self._sector_is_bearish.get(inst.sector, False)
-            events = evaluate_symbol_cz(inst.symbol, inst.sector, book, sector_bearish)
+            # Every stock is scanned for both directions; the sector's live
+            # bullish/bearish state is deliberately NOT an input to CZ.
+            events = evaluate_symbol_cz(inst.symbol, inst.sector, book)
             # Only keep events from today to prevent stale carry-over
             # when books still hold yesterday's rehydrated candles.
             todays_events = [
@@ -308,7 +314,11 @@ class Orchestrator:
                 collapsed = latest_cz_per_number(todays_events)
                 for e in collapsed:
                     prior = prev_terminal.get((e.symbol, e.cz_number))
-                    if prior is not None:
+                    if (
+                        prior is not None
+                        and e.status.value not in _TERMINAL
+                        and same_cz_zone(prior, e)
+                    ):
                         e.status = prior.status
                         e.signal = prior.signal
                         e.breakout_time = prior.breakout_time
@@ -322,7 +332,24 @@ class Orchestrator:
                 cz.pop(inst.symbol, None)
             # else: no valid base yet (book rehydrating) -> keep carried events.
         self.state.cz_events = cz
+        self._log_cz_summary(cz)
         self._touch()
+
+    def _log_cz_summary(self, cz: dict[str, list]) -> None:
+        """One INFO line whenever the CZ scanner's totals change (not every
+        minute), so production logs show what the scanner holds."""
+        counts = {"ACTIVE": 0, "BREAKOUT": 0, "BREAKDOWN": 0}
+        for evts in cz.values():
+            for e in evts:
+                counts[e.status.value] = counts.get(e.status.value, 0) + 1
+        summary = (len(cz), tuple(sorted(counts.items())))
+        if summary == getattr(self, "_last_cz_summary", None):
+            return
+        self._last_cz_summary = summary
+        logger.info(
+            "CZ scan: %d stocks with zones | active=%d breakout=%d breakdown=%d",
+            len(cz), counts["ACTIVE"], counts["BREAKOUT"], counts["BREAKDOWN"],
+        )
 
     # --- Open Interest --------------------------------------------------------
 

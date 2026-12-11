@@ -14,7 +14,7 @@ import asyncio
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import and_, case, delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1326,19 +1326,30 @@ async def save_cz_events(cz_by_symbol: dict[str, list]) -> None:
                     status=e.status.value,
                     signal=e.signal.value,
                 )
-                # Non-terminal saves must not overwrite a terminal status already
-                # in the DB — e.g. a sector flip causes the engine to re-emit
-                # ACTIVE for a CZ that already committed BREAKOUT.
+                # A non-terminal save must not wipe a break already committed for
+                # the SAME zone (e.g. a candle repair briefly re-emitting ACTIVE).
+                # But when the row's base differs, it is a different zone under
+                # the same CZ number: then the new status replaces the old one,
+                # otherwise a stale BREAKOUT would be glued onto the new base.
                 terminal = values["status"] in _TERMINAL_CZ
-                skip = frozenset() if terminal else frozenset(("status", "signal", "breakout_time"))
-                stmt = stmt.values(**values).on_conflict_do_update(
-                    index_elements=idx,
-                    set_={
-                        k: values[k]
-                        for k in values
-                        if k not in ("trade_date", "symbol", "cz_number") and k not in skip
-                    },
-                )
+                stmt = stmt.values(**values)
+                set_ = {
+                    k: values[k]
+                    for k in values
+                    if k not in ("trade_date", "symbol", "cz_number")
+                }
+                if not terminal:
+                    tbl = models.CZEventRow.__table__
+                    same_base = and_(
+                        tbl.c.base_high == stmt.excluded.base_high,
+                        tbl.c.base_low == stmt.excluded.base_low,
+                    )
+                    for k in ("status", "signal", "breakout_time"):
+                        set_[k] = case(
+                            (and_(same_base, tbl.c.status.in_(tuple(_TERMINAL_CZ))), tbl.c[k]),
+                            else_=stmt.excluded[k],
+                        )
+                stmt = stmt.on_conflict_do_update(index_elements=idx, set_=set_)
                 await session.execute(stmt)
         await session.commit()
 

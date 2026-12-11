@@ -68,8 +68,11 @@ breakout **time** — earliest is rank 1; SP is shown for reference only.
 **Part 4 — Consolidation Zone** (`cz_engine.py`)
 Starts 11:15. Inside condition: `new.high < base.high AND new.low > base.low`,
 walking the day's six 1H candles. CZ forms on an inside candle and continues
-while candles stay inside the same base. A **1-minute close above the base high**
-breaks it out; the breakout candle becomes the new base and the counter advances
+while candles stay inside the same base. **Direction-neutral, every stock, any
+sector:** the first 1-minute close strictly **above the base high** is a
+BREAKOUT, strictly **below the base low** a BREAKDOWN (sector bullish/bearish is
+not an input). The scan runs to 15:30, so breaks after the 6th candle (15:15)
+count. The break's 1H candle becomes the new base and the counter advances
 (CZ1 → CZ2 → …). A non-inside candle with no active CZ just becomes the new base.
 Fully deterministic — unit-tested against the documented TATACONSUMER cases.
 

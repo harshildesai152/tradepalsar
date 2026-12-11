@@ -247,8 +247,12 @@ async def _consume_feed(app: FastAPI) -> None:
                         orch.state.cz_events[sym] = filtered or events
                         added += 1
                     else:
-                        # Ratchet: engine may have downgraded a terminal event at
-                        # startup recompute (sector direction flip). Restore from DB.
+                        # Ratchet: keep a break already recorded today when the
+                        # startup recompute reports the SAME zone (number + base)
+                        # as still active. A DB row whose base differs is a stale
+                        # zone and is not pasted onto the engine's event.
+                        from app.engine.cz_engine import same_cz_zone as _same_zone
+
                         by_num = {e.cz_number: e for e in orch.state.cz_events[sym]}
                         changed = False
                         for db_e in events:
@@ -257,14 +261,26 @@ async def _consume_feed(app: FastAPI) -> None:
                             if db_e.formation_time.astimezone(_IST3).date() != today:
                                 continue
                             ex = by_num.get(db_e.cz_number)
-                            if ex is not None and ex.status.value not in _TERMINAL3:
+                            if (
+                                ex is not None
+                                and ex.status.value not in _TERMINAL3
+                                and _same_zone(db_e, ex)
+                            ):
                                 ex.status = db_e.status
                                 ex.signal = db_e.signal
                                 ex.breakout_time = db_e.breakout_time
                                 changed = True
                             elif ex is None:
-                                by_num[db_e.cz_number] = db_e
-                                changed = True
+                                # Only restore a zone the engine could not have
+                                # seen (its candles end before the zone formed).
+                                # Otherwise the engine's verdict is authoritative
+                                # and the DB row is a stale zone.
+                                _bk = orch.books.get(sym)
+                                _clk = _bk.latest_minute_end() if _bk is not None else None
+                                _ft = db_e.formation_time.astimezone(_IST3).time()
+                                if _clk is None or _clk < _ft:
+                                    by_num[db_e.cz_number] = db_e
+                                    changed = True
                         if changed:
                             orch.state.cz_events[sym] = sorted(
                                 by_num.values(), key=lambda e: e.cz_number
@@ -641,12 +657,21 @@ async def _consume_feed(app: FastAPI) -> None:
                             "stocks": stocks["stocks"],
                         }
                     )
+                    # The CZ rows hold datetimes; the broadcaster's json.dumps
+                    # rejected them ("payload not serializable (cz_update)"), so
+                    # the scanner never got a live frame and fell back to slow
+                    # REST polling. Encode them exactly like the /api/cz REST
+                    # response (IST ISO strings) so both paths render the same.
+                    from app.core.jsonresponse import to_ist_jsonable
+
                     await manager.broadcast(
-                        {
-                            "event": "cz_update",
-                            "updated_at": state_ts,
-                            "cz": await build_cz_payload(orch),
-                        }
+                        to_ist_jsonable(
+                            {
+                                "event": "cz_update",
+                                "updated_at": state_ts,
+                                "cz": await build_cz_payload(orch),
+                            }
+                        )
                     )
                     await manager.broadcast({"event": "sp_update", **build_sp_meta(orch)})
                     last_state_ts = state_ts
