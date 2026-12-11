@@ -1813,6 +1813,12 @@ async def _consume_feed(app: FastAPI) -> None:
                         await repository.save_candles_bulk(fixes, overwrite=True)
                     except Exception:
                         logger.exception("merged-candle flush failed (%d candles)", len(fixes))
+                        # Retry next cycle (in front, keeping order) instead of
+                        # dropping the completed minutes; the upsert is
+                        # idempotent and de-duplicates per (symbol, start).
+                        merged_buffer[:0] = fixes
+                        if len(merged_buffer) > 50_000:  # never grow without bound
+                            del merged_buffer[: len(merged_buffer) - 50_000]
                 if not candle_buffer:
                     continue
                 batch = candle_buffer[:]

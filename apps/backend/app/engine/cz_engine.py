@@ -58,6 +58,11 @@ class CZEvent(BaseModel):
     # formation time, which must stay pinned to the first inside candle.
     last_seen_time: datetime | None = None
     breakout_time: datetime | None = None
+    # The 1H candle the zone is measured against (e.g. 10:15-11:15), so the
+    # scanner can show WHICH candle's high/low the break is of. Optional: rows
+    # restored from the DB predate these fields.
+    base_start: datetime | None = None
+    base_end: datetime | None = None
     status: CZStatus
     signal: CZSignal
 
@@ -85,10 +90,18 @@ class _CZStateMachine:
     state, safe under concurrency.
     """
 
-    def __init__(self, symbol: str, sector: str, book: SymbolCandleBook) -> None:
+    def __init__(
+        self, symbol: str, sector: str, book: SymbolCandleBook, margin_pct: float | None = None
+    ) -> None:
         self.symbol = symbol
         self.sector = sector
         self.book = book
+        # Close-call detection (optional): a decision is "close" when a value
+        # that decided it lies within margin_pct % of the base edge it was
+        # compared with. Such decisions flip on a tiny data error (a missed
+        # tick), so the scheduler re-fetches broker-exact candles for them.
+        self.margin_pct = margin_pct
+        self.close_call = False
         # No sector direction here: every stock is watched for BOTH a breakout
         # (close above base HIGH) and a breakdown (close below base LOW); the
         # first one to print decides the signal. A live sector flip therefore
@@ -109,6 +122,8 @@ class _CZStateMachine:
             cz_range=cz_range_pct(base.high, base.low),
             formation_time=candle.end,
             last_seen_time=candle.end,
+            base_start=base.start,
+            base_end=base.end,
             status=CZStatus.ACTIVE,
             signal=CZSignal.FORMATION,
         )
@@ -166,10 +181,23 @@ class _CZStateMachine:
             if t > before:
                 break  # minutes are time-ordered; past the window
             if minute.close > base.high:
+                self._note_close(minute.close, base.high, base.high)
                 return minute.end, False
             if minute.close < base.low:
+                self._note_close(minute.close, base.low, base.high)
                 return minute.end, True
         return None
+
+    def _note_close(self, value: float, edge: float, ref: float) -> None:
+        if self.margin_pct is not None and ref > 0:
+            if abs(value - edge) <= ref * self.margin_pct / 100.0:
+                self.close_call = True
+
+    def _check_inside(self, base: Candle, candle: Candle) -> bool:
+        """is_inside(), noting a close call on either edge."""
+        self._note_close(candle.high, base.high, base.high)
+        self._note_close(candle.low, base.low, base.high)
+        return is_inside(base, candle)
 
     def run(self) -> list[CZEvent]:
         """Walk the day's 1H candles chronologically.
@@ -218,13 +246,13 @@ class _CZStateMachine:
                 break  # no data for this hour -> stop
 
             if self.active is None:
-                if is_inside(base, candle):
+                if self._check_inside(base, candle):
                     self._form(base, candle)
                 else:
                     base = candle  # Case 4: rolling base
                     continue
             else:
-                if is_inside(base, candle):
+                if self._check_inside(base, candle):
                     self._continue(candle)
                 # If not inside, the breakout scan below resolves it.
 
@@ -259,6 +287,18 @@ def evaluate_symbol_cz(symbol: str, sector: str, book: SymbolCandleBook) -> list
     or BREAKDOWN (1M close below base LOW), whichever happens first.
     """
     return _CZStateMachine(symbol, sector, book).run()
+
+
+def has_cz_close_call(
+    symbol: str, sector: str, book: SymbolCandleBook, margin_pct: float = 0.1
+) -> bool:
+    """True when any CZ decision today hangs on a value within `margin_pct` %
+    of a base edge: an hour candle's high/low next to the base high/low (inside
+    or not), or a breaking 1M close next to the edge it broke. Those are the
+    decisions that a missed tick in the live-built candles can flip."""
+    m = _CZStateMachine(symbol, sector, book, margin_pct=margin_pct)
+    m.run()
+    return m.close_call
 
 
 def latest_cz_per_number(events: list[CZEvent]) -> list[CZEvent]:

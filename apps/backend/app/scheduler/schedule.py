@@ -460,6 +460,81 @@ def build_scheduler(
         misfire_grace_time=60,
     )
 
+    # CZ close-call repair (11:16 ... 15:16, and 15:31): a CZ decision is made
+    # at each hour close on live-built candles, and only the :08 pre-sweep (up
+    # to 53 min later) makes the last minutes of that hour broker-exact. Where a
+    # decision hangs on a value within 0.1% of a base edge (an hour low 948.40
+    # against a base low 948.00, or a breaking close a few paise past the edge),
+    # one missed tick decides between "zone formed" and "new base" -- or a
+    # breakout that never happened. Re-fetch just those symbols broker-exact a
+    # minute after the close and re-run CZ, so the scanner shows the true
+    # decision within ~1-2 minutes. Cheap: a handful of symbols, capped.
+    cz_repair_running = False
+
+    async def _cz_close_call_repair():
+        nonlocal cz_repair_running
+        if cz_repair_running:
+            return
+        if source is None or not hasattr(source, "fetch_historical_candles"):
+            return
+        now = _now_in_session()
+        if now is None or now.time() < CZ_START:
+            return
+        cz_repair_running = True
+        try:
+            from app.engine.cz_engine import has_cz_close_call
+
+            def _find() -> list[str]:
+                out = []
+                for inst in orch.instruments:
+                    book = orch.books.get(inst.symbol)
+                    if book is None or book.hour_candle(0) is None:
+                        continue
+                    if has_cz_close_call(inst.symbol, inst.sector, book):
+                        out.append(inst.symbol)
+                return out
+
+            suspects = await asyncio.to_thread(_find)
+            if not suspects:
+                return
+            to_fix = suspects[:40]
+            frm = now.replace(hour=9, minute=15, second=0, microsecond=0)
+            fixed = False
+            async with sweep_lock:
+                collected: list = []
+                try:
+                    await source.fetch_historical_candles(
+                        frm, now, symbols=to_fix, on_candles=_repair_sink(collected), pace=0.3)
+                    await _save_chunked(collected)
+                    fixed = True
+                except Exception:
+                    logger.exception("cz close-call repair failed for %s", to_fix)
+            if fixed:
+                await asyncio.to_thread(orch.run_cz)
+                logger.info(
+                    "cz close-call repair: %d close call(s), re-fetched %s",
+                    len(suspects), to_fix,
+                )
+                if on_update:
+                    on_update("cz")
+                if on_persist:
+                    coro = on_persist("cz")
+                    if coro is not None:
+                        await coro
+        finally:
+            cz_repair_running = False
+
+    for _cz_id, _cz_trigger in (
+        ("cz_close_call_repair", CronTrigger(
+            day_of_week="mon-fri", hour="11-15", minute=16, timezone=IST)),
+        ("cz_close_call_repair_close", CronTrigger(
+            day_of_week="mon-fri", hour=15, minute=31, timezone=IST)),
+    ):
+        scheduler.add_job(
+            _cz_close_call_repair, _cz_trigger, id=_cz_id,
+            max_instances=2, coalesce=True, misfire_grace_time=120,
+        )
+
     # Post-close reconcile (15:35 IST): overwrite today's stored 1-min candles
     # with Angel's authoritative getCandleData OHLCV (equity or futures per
     # USE_FUTURES_PRICES). Live WS candles are tick-sampled and can miss an

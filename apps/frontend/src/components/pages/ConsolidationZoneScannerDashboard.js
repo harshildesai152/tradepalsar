@@ -212,6 +212,25 @@ const IST_DAY_LABEL = new Intl.DateTimeFormat("en-GB", {
   month: "short",
 });
 
+// "10:15" style IST clock for the base candle's window.
+const IST_HHMM = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Kolkata",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+const formatBaseWindow = (startIso, endIso) => {
+  if (!startIso || !endIso) return null;
+  const a = new Date(startIso);
+  const b = new Date(endIso);
+  if (isNaN(a.getTime()) || isNaN(b.getTime())) return null;
+  return `${IST_HHMM.format(a)}\u2013${IST_HHMM.format(b)}`;
+};
+const formatPrice = (n) =>
+  typeof n === "number" && isFinite(n)
+    ? n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : null;
+
 const formatDateTime = (isoString) => {
   if (!isoString) return null;
   try {
@@ -299,6 +318,11 @@ function mapRawData(rawResponse) {
       logo: symbol.toLowerCase(),
       sector: sectorMapped,
       range: parseFloat(item.cz_range) || 0,
+      // The 1H candle this zone is measured against, and its high / low (the
+      // breakout / breakdown levels), straight from the backend engine.
+      baseHigh: formatPrice(item.base_high),
+      baseLow: formatPrice(item.base_low),
+      baseWindow: formatBaseWindow(item.base_start, item.base_end),
       formationTime: formatDateTime(item.formation_time),
       breakoutTime: formatDateTime(item.breakout_time),
       formationTimeRaw: item.formation_time || null,
@@ -993,6 +1017,8 @@ export function ConsolidationZoneScannerDashboard() {
                           </div>
                         </th>
                         
+                        <th className="px-5 py-3.5">BASE (1H)</th>
+
                         <th
                           className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
                           onClick={() => handleSort("breakoutTime")}
@@ -1023,7 +1049,7 @@ export function ConsolidationZoneScannerDashboard() {
                     <tbody className="divide-y divide-border/60 text-xs font-bold text-foreground">
                       {effectiveLoading ? (
                         <tr>
-                          <td colSpan="7" className="text-center py-12 text-muted-foreground font-semibold">
+                          <td colSpan="8" className="text-center py-12 text-muted-foreground font-semibold">
                             <div className="flex items-center justify-center gap-2">
                               <svg className="animate-spin h-5 w-5 text-primary" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
@@ -1035,13 +1061,13 @@ export function ConsolidationZoneScannerDashboard() {
                         </tr>
                       ) : effectiveError ? (
                         <tr>
-                          <td colSpan="7" className="text-center py-12 text-rose-500 font-semibold">
+                          <td colSpan="8" className="text-center py-12 text-rose-500 font-semibold">
                             Error loading data: {effectiveError}
                           </td>
                         </tr>
                       ) : filteredStocks.length === 0 ? (
                         <tr>
-                          <td colSpan="7" className="text-center py-12 text-muted-foreground font-semibold">
+                          <td colSpan="8" className="text-center py-12 text-muted-foreground font-semibold">
                             No stock matches current filters.
                           </td>
                         </tr>
@@ -1095,6 +1121,22 @@ export function ConsolidationZoneScannerDashboard() {
                                     />
                                   </div>
                                 </div>
+                              </td>
+
+                              {/* Base 1H candle: high / low (break levels) and its window */}
+                              <td className="px-5 py-4.5">
+                                {stock.baseHigh ? (
+                                  <div className="flex flex-col font-mono text-[11px] leading-tight whitespace-nowrap">
+                                    <span className="font-extrabold text-foreground">
+                                      H {stock.baseHigh} / L {stock.baseLow}
+                                    </span>
+                                    <span className="text-muted-foreground mt-0.5">
+                                      {stock.baseWindow || "--"}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span className="text-muted-foreground/40 font-semibold font-mono">--</span>
+                                )}
                               </td>
 
                               {/* Breakout Time (Green rocket arrow if active, else '--') */}

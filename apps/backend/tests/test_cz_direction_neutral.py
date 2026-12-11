@@ -271,3 +271,30 @@ def test_engine_break_wins_over_prior_break(today):
     orch.run_cz()
     (e,) = orch.state.cz_events["ABC"]
     assert e.status is CZStatus.BREAKDOWN and _hm(e.breakout_time) == "11:41"
+
+
+# --- close calls & base candle -----------------------------------------------
+
+from app.engine.cz_engine import has_cz_close_call  # noqa: E402
+
+
+def test_close_call_when_hour_low_is_next_to_base_low():
+    # AUBANK-like: 1st 977.70/948.00, 2nd low 948.40 (0.04% away) -> close call.
+    m = _hours([(977.7, 948.0), (955.0, 948.4), (954.0, 950.0)])
+    assert has_cz_close_call(S, "BANK", book_from_minutes(S, m))
+
+
+def test_no_close_call_when_decisions_are_clear():
+    m = _hours([(1109, 1100), (1105, 1103), (1106, 1102.5)])
+    assert not has_cz_close_call(S, "FMCG", book_from_minutes(S, m))
+
+
+def test_close_call_when_breaking_close_barely_past_edge():
+    m = _put(_hours([(1109, 1100), (1105, 1103), (1110, 1102.5)]), 11, 40, 1109.5)
+    assert has_cz_close_call(S, "FMCG", book_from_minutes(S, m))
+
+
+def test_event_carries_base_candle_times():
+    m = _hours([(1106, 1100), (1107, 1101), (1111, 1105), (1110, 1107)])
+    (cz1,) = _run(m)
+    assert (_hm(cz1.base_start), _hm(cz1.base_end)) == ("11:15", "12:15")
