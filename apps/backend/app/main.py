@@ -515,15 +515,48 @@ async def _consume_feed(app: FastAPI) -> None:
 
     app.state.tasks.append(asyncio.create_task(refresh_market_data()))
 
+    # Fast index board (Dec 2026): index spots already stream on the Angel WS
+    # (QUOTE mode, cached in RAM), but the board was only refreshed by the 30s
+    # REST market-data loop -- and not at all in a cycle where its stock
+    # snapshot call was rate-limited -- so the index cards moved every 30-60s+.
+    # Fold the WS quotes into orch.indices every 2s (no REST cost); the REST
+    # loop still fills any index the WS doesn't cover.
+    async def fast_index_board():
+        ws_reader = getattr(source, "_ws_indices", None)
+        if ws_reader is None:
+            return
+        while True:
+            await asyncio.sleep(2)
+            try:
+                if not is_market_open():
+                    continue
+                ws = ws_reader()
+                if not ws:
+                    continue
+                merged = dict(orch.indices or {})
+                changed = any(
+                    (merged.get(n) or {}).get("ltp") != q.get("ltp")
+                    or (merged.get(n) or {}).get("pct_change") != q.get("pct_change")
+                    for n, q in ws.items()
+                )
+                if changed:
+                    merged.update(ws)
+                    orch.update_indices(merged)
+            except Exception:
+                logger.exception("fast index board refresh failed")
+
+    app.state.tasks.append(asyncio.create_task(fast_index_board()))
+
     # Live index broadcast: push index prices to all connected /ws clients
-    # every 10s (indices only — stock prices polled by frontend via /api/stocks).
+    # every 2s when anything moved (indices only — stock prices polled by
+    # frontend via /api/stocks). Was every 10s.
     async def broadcast_prices():
         from datetime import datetime as _dtb
         from app.core.timeframes import IST as _ISTb
 
         last_sig = None
         while True:
-            await asyncio.sleep(10)
+            await asyncio.sleep(2)
             try:
                 if not orch.indices or not manager._connections:
                     continue
@@ -534,7 +567,7 @@ async def _consume_feed(app: FastAPI) -> None:
                 sig = (
                     orch.feed_source,  # a WS<->REST-fallback flip must always emit
                     tuple(
-                        (name, d.get("ltp"), d.get("pct_change"))
+                        (name, d.get("ltp"), d.get("pct_change"), d.get("high"), d.get("low"))
                         for name, d in orch.indices.items()
                     ),
                 )
@@ -554,6 +587,10 @@ async def _consume_feed(app: FastAPI) -> None:
                             "name": name,
                             "ltp": d.get("ltp") or 0.0,
                             "pct_change": d.get("pct_change") or 0.0,
+                            # so the cards' points change / day range move live too
+                            "change": d.get("change") or 0.0,
+                            "high": d.get("high") or 0.0,
+                            "low": d.get("low") or 0.0,
                         }
                         for name, d in orch.indices.items()
                     ],
