@@ -645,17 +645,24 @@ async def _consume_feed(app: FastAPI) -> None:
                 if not state_changed and not oi_changed:
                     continue
 
+                # stocks_update / sp_update / oi_update carry datetimes too
+                # ("updated_at"); json.dumps in the broadcaster rejected them, so
+                # Sector Scope never got a live frame. Encode them like cz_update.
+                from app.core.jsonresponse import to_ist_jsonable
+
                 if state_changed:
                     stocks = await build_stocks_payload(orch)
                     await manager.broadcast(
-                        {
-                            "event": "stocks_update",
-                            "updated_at": state_ts,
-                            "count": stocks["count"],
-                            "sp_finalized": stocks["sp_finalized"],
-                            "active_timeframe": stocks["active_timeframe"],
-                            "stocks": stocks["stocks"],
-                        }
+                        to_ist_jsonable(
+                            {
+                                "event": "stocks_update",
+                                "updated_at": state_ts,
+                                "count": stocks["count"],
+                                "sp_finalized": stocks["sp_finalized"],
+                                "active_timeframe": stocks["active_timeframe"],
+                                "stocks": stocks["stocks"],
+                            }
+                        )
                     )
                     # The CZ rows hold datetimes; the broadcaster's json.dumps
                     # rejected them ("payload not serializable (cz_update)"), so
@@ -673,16 +680,20 @@ async def _consume_feed(app: FastAPI) -> None:
                             }
                         )
                     )
-                    await manager.broadcast({"event": "sp_update", **build_sp_meta(orch)})
+                    await manager.broadcast(
+                        to_ist_jsonable({"event": "sp_update", **build_sp_meta(orch)})
+                    )
                     last_state_ts = state_ts
 
                 if oi_changed:
                     await manager.broadcast(
-                        {
-                            "event": "oi_update",
-                            "updated_at": oi_ts,
-                            "stocks": build_oi_payload(orch)["stocks"],
-                        }
+                        to_ist_jsonable(
+                            {
+                                "event": "oi_update",
+                                "updated_at": oi_ts,
+                                "stocks": build_oi_payload(orch)["stocks"],
+                            }
+                        )
                     )
                     last_oi_ts = oi_ts
             except Exception:
