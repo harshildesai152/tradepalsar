@@ -94,23 +94,25 @@ export function RangePanel({
         </div>
         <span className="rp-end mono">{clockLabel(times[last], true)}</span>
       </div>
-      <div className="rp-chips">
-        {PRESETS.map((p) => (
-          <button key={p} type="button" className={`rp-chip ${selectedPreset === p ? "on" : ""}`} onClick={() => onPreset(p)}>
-            {p}
-          </button>
-        ))}
-      </div>
-      <div className="rp-divider" />
-      <div className="rp-strike">
-        <div className="rp-strike-l">
-          <span className="rp-label" style={{ margin: 0 }}>Strike price range</span>
-        </div>
-        <div className="rp-pills">
-          {STRIKE_OPTIONS.map(([v, l]) => (
-            <button key={l} type="button" className={`rp-pill ${v === "Show All" ? "wide" : ""} ${String(strikeCount) === String(v) ? "on" : ""}`}
-              onClick={() => onStrikeCount(v)}>{l}</button>
+      {/* Preset windows on the left, strike range on the right end of the same
+          row: one band instead of two, so the panel gives the charts below it
+          back a row of vertical space. Both groups wrap on narrow screens. */}
+      <div className="rp-controls">
+        <div className="rp-chips">
+          {PRESETS.map((p) => (
+            <button key={p} type="button" className={`rp-chip ${selectedPreset === p ? "on" : ""}`} onClick={() => onPreset(p)}>
+              {p}
+            </button>
           ))}
+        </div>
+        <div className="rp-strike">
+          <span className="rp-label rp-strike-cap">Strike range</span>
+          <div className="rp-pills">
+            {STRIKE_OPTIONS.map(([v, l]) => (
+              <button key={l} type="button" className={`rp-pill ${v === "Show All" ? "wide" : ""} ${String(strikeCount) === String(v) ? "on" : ""}`}
+                onClick={() => onStrikeCount(v)}>{l}</button>
+            ))}
+          </div>
         </div>
       </div>
     </div>

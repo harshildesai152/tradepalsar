@@ -63,20 +63,20 @@
 .oi .rp-slider input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:20px;height:20px;border-radius:50%;background:#1a73f0;border:3px solid #fff;cursor:grab;box-shadow:0 0 0 1px rgba(26,115,240,.35),0 2px 6px rgba(26,115,240,.45)}
 .oi .rp-slider input::-moz-range-thumb{pointer-events:auto;width:14px;height:14px;border-radius:50%;background:#1a73f0;border:3px solid #fff;cursor:grab;box-shadow:0 2px 6px rgba(26,115,240,.45)}
 .oi .rp-slider input:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 4px var(--accentSoft),0 2px 6px rgba(26,115,240,.45)}
-.oi .rp-chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}
+.oi .rp-controls{display:flex;align-items:center;justify-content:space-between;gap:14px 22px;flex-wrap:wrap;margin-top:20px}
+.oi .rp-chips{display:flex;flex-wrap:wrap;gap:10px;min-width:0}
 .oi .rp-chip{font:500 14px var(--font-manrope),'Manrope',system-ui,sans-serif;padding:8px 15px;border-radius:999px;border:1px solid var(--line2);background:var(--solid);color:var(--text);cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .oi .rp-chip:hover{border-color:#1a73f0;color:#1a73f0}
 .oi .rp-chip.on{background:#1a73f0;border-color:#1a73f0;color:#fff}
-.oi .rp-divider{height:1px;background:var(--line2);margin:18px -4px 12px}
-.oi .rp-strike{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.oi .rp-strike-l{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.oi .rp-strike{display:flex;align-items:center;gap:10px;margin-left:auto;flex-wrap:wrap}
+.oi .rp-strike-cap{margin:0;white-space:nowrap}
 .oi .rp-pills{display:flex;gap:8px}
 .oi .rp-pill{font:500 14px var(--font-manrope),'Manrope',system-ui,sans-serif;min-width:36px;height:36px;padding:0 10px;border-radius:999px;border:1px solid var(--line2);background:var(--solid);color:var(--text);cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .oi .rp-pill.wide{padding:0 14px}
 .oi .rp-pill:hover{border-color:#1a73f0;color:#1a73f0}
 .oi .rp-pill.on{background:#1a73f0;border-color:#1a73f0;color:#fff}
 .oi .rp-chip:focus-visible,.oi .rp-pill:focus-visible{outline:2px solid #1a73f0;outline-offset:2px}
-@media(max-width:760px){.oi .rp{margin:12px;padding:16px 14px 12px}.oi .rp-row{gap:10px}.oi .rp-end{font-size:10.5px}.oi .rp-chip{font-size:13px;padding:7px 12px}}
+@media(max-width:760px){.oi .rp{margin:12px;padding:16px 14px 12px}.oi .rp-row{gap:10px}.oi .rp-end{font-size:10.5px}.oi .rp-chip{font-size:13px;padding:7px 12px}.oi .rp-controls{gap:12px}.oi .rp-strike{margin-left:0;width:100%;justify-content:space-between}}
 
 /* expiry selection */
 .oi .sel-exp select{min-width:230px}
