@@ -199,6 +199,23 @@ class AngelOneDataSource:
         self._ws_index: dict[str, dict] = {}
         # Stock futures quotes/OI from the WS: symbol -> {ltp, close, oi, as_of}.
         self._ws_fut: dict[str, dict] = {}
+        # Index futures (OI build-up page): streamed so the page's futures price
+        # and previous close never wait on a throttled REST quote.
+        # token -> {index, exchange, expiry}; filled with the option index.
+        self._idx_fut_token_map: dict[str, dict] = {}
+        # token -> {ltp, close, as_of}
+        self._ws_idx_fut: dict[str, dict] = {}
+        # token -> {"HH:MM" 3-min bucket start -> last price seen in it}, today only.
+        self._ws_idx_fut_series: dict[str, dict[str, float]] = {}
+        self._ws_idx_fut_day = None
+        self._idx_fut_lock = threading.Lock()
+        # (token, day) -> (fresh_until monotonic, {"HH:MM": close}) from REST candles,
+        # and when a failed candle read may be retried. Keeps the page poll off
+        # the REST budget: one candle read per contract per ~90s at most.
+        self._fut_series_cache: dict[tuple, tuple[float, dict]] = {}
+        self._fut_series_retry_at: dict[tuple, float] = {}
+        # (token, day) -> previous closes from a REST quote (they do not change intraday).
+        self._fut_close_cache: dict[tuple, dict] = {}
         # Stock price-token quotes from the WS: symbol -> {ltp, close, high, low, as_of}.
         self._ws_quote: dict[str, dict] = {}
         # Last REST answers, used to fill the few entries the WS has not sent
@@ -735,6 +752,23 @@ class AngelOneDataSource:
                 }
             # Carry the exchange so fetch_option_chain queries the right segment.
             self._opt_chains[index] = {"expiry": nearest, "exchange": exchange, "rows": rows}
+        # Index futures to stream (current + next contract per index).
+        today_d = date.today()
+        fut_map: dict[str, dict] = {}
+        for index, (underlying, exchange) in self._OPT_UNDERLYING.items():
+            futs = sorted(
+                (
+                    s for s in scrips
+                    if s.get("exch_seg") == exchange
+                    and s.get("instrumenttype") == "FUTIDX"
+                    and s.get("name") == underlying
+                    and ek(s.get("expiry", "")).date() >= today_d
+                ),
+                key=lambda s: ek(s.get("expiry", "")),
+            )
+            for f in futs[:2]:
+                fut_map[str(f["token"])] = {"index": index, "exchange": exchange, "expiry": f.get("expiry")}
+        self._idx_fut_token_map = fut_map
         if getattr(self, "_opt_rolled", False):
             # Expired contracts leave the token map; the new expiry's chain is
             # only streamed after a resubscribe.
@@ -1538,6 +1572,14 @@ class AngelOneDataSource:
                     }
                 continue
 
+            # Index futures tick (QUOTE mode) -> futures price for the build-up page.
+            fmeta = self._idx_fut_token_map.get(token) if exch in (0, 2, 4) else None
+            if fmeta is not None and (exch == 0 or exch == EXCHANGE_TYPE.get(fmeta.get("exchange"), exch)):
+                ltp = px(tick, "last_traded_price")
+                if ltp > 0:
+                    self._record_idx_fut(token, ltp, px(tick, "closed_price"), now_ist)
+                continue
+
             # Option contract tick -> update RAM cache
             opt_info = self._opt_token_map.get(token) if exch in (0, 2, 4) else None
             if opt_info is not None:
@@ -1801,30 +1843,68 @@ class AngelOneDataSource:
         tokens: dict[str, list[str]] = {exchange: [str(fut["token"])]}
         if spot:
             tokens.setdefault(spot["exchange"], []).append(spot["token"])
-        # Quote and 3-min series are fetched independently and fail fast on a
-        # throttle (no 60s pool wait inside a page request): one failing must
-        # not blank the other, and a slow answer stalled the whole page poll.
-        fq: dict = {}
-        sq: dict = {}
-        try:
-            md = await self._fut_call(
-                "getMarketData", lambda c: c.getMarketData(mode="FULL", exchangeTokens=tokens))
-            quotes = {str(d.get("symbolToken")): d for d in ((md or {}).get("data") or {}).get("fetched") or []}
-            fq, sq = quotes.get(str(fut["token"]), {}), quotes.get(spot.get("token"), {})
-        except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to series-only
-            logger.warning("futures quote failed for %s: %r", index, e)
+        fut_tok = str(fut["token"])
+        is_today = day == today
+        # 1) Live prices from the WebSocket (index futures + index spot are
+        #    streamed). Only what the stream lacks is asked from REST, so a
+        #    throttled REST pool no longer blanks the page's futures/spot.
+        ws_fut, ws_series = self._idx_fut_ws(fut_tok) if is_today else (None, {})
+        ws_spot = self._fresh(getattr(self, "_ws_index", {})).get(index) if is_today else None
+        fq: dict = {"ltp": ws_fut["ltp"], "close": ws_fut.get("close", 0.0)} if ws_fut else {}
+        sq: dict = {"ltp": ws_spot["ltp"], "close": ws_spot.get("close", 0.0)} if ws_spot else {}
+        if not hasattr(self, "_fut_close_cache"):
+            self._fut_close_cache, self._fut_series_cache, self._fut_series_retry_at = {}, {}, {}
+        closes = self._fut_close_cache.get((fut_tok, day)) or {}
+        if not fq.get("close") and closes.get("fut"):
+            fq["close"] = closes["fut"]
+        if not sq.get("close") and closes.get("spot"):
+            sq["close"] = closes["spot"]
+        live = bool(fq.get("ltp")) and bool(sq.get("ltp"))
+        if not (fq.get("ltp") and fq.get("close") and sq.get("ltp") and sq.get("close")):
+            # Quote and 3-min series are fetched independently and fail fast on a
+            # throttle (no 60s pool wait inside a page request): one failing must
+            # not blank the other, and a slow answer stalled the whole page poll.
+            try:
+                md = await self._fut_call(
+                    "getMarketData", lambda c: c.getMarketData(mode="FULL", exchangeTokens=tokens))
+                quotes = {str(d.get("symbolToken")): d for d in ((md or {}).get("data") or {}).get("fetched") or []}
+                rfq, rsq = quotes.get(fut_tok, {}), quotes.get(spot.get("token"), {})
+                for dst, src in ((fq, rfq), (sq, rsq)):
+                    for k in ("ltp", "close"):
+                        if not dst.get(k) and float(src.get(k) or 0) > 0:
+                            dst[k] = float(src.get(k))
+                if fq.get("close") or sq.get("close"):
+                    self._fut_close_cache[(fut_tok, day)] = {
+                        "fut": float(fq.get("close") or 0), "spot": float(sq.get("close") or 0)}
+            except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to series-only
+                logger.warning("futures quote failed for %s: %r", index, e)
 
-        params = {
-            "exchange": exchange, "symboltoken": str(fut["token"]), "interval": "THREE_MINUTE",
-            "fromdate": f"{day:%Y-%m-%d} 09:15", "todate": f"{day:%Y-%m-%d} 15:30",
-        }
-        rows: list = []
-        try:
-            r = await self._fut_call("getCandleData", lambda c: c.getCandleData(params))
-            ok = isinstance(r, dict) and r.get("status") is not False
-            rows = (r.get("data") or []) if ok else []
-        except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to quote-only
-            logger.warning("futures 3-min series failed for %s: %r", index, e)
+        # 2) 3-min series: REST candles at most once per ~90s per contract (a
+        #    failed read waits 60s), merged with the buckets the stream saw.
+        key = (fut_tok, day)
+        mono = time.monotonic()
+        hit = self._fut_series_cache.get(key)
+        series_map: dict[str, float] = dict(hit[1]) if hit else {}
+        if not (hit and hit[0] > mono) and mono >= self._fut_series_retry_at.get(key, 0.0):
+            params = {
+                "exchange": exchange, "symboltoken": fut_tok, "interval": "THREE_MINUTE",
+                "fromdate": f"{day:%Y-%m-%d} 09:15", "todate": f"{day:%Y-%m-%d} 15:30",
+            }
+            try:
+                r = await self._fut_call("getCandleData", lambda c: c.getCandleData(params))
+                ok = isinstance(r, dict) and r.get("status") is not False
+                rows = (r.get("data") or []) if ok else []
+                got = {ts[11:16]: float(c) for ts, _o, _h, _l, c, *_ in rows}
+                if got:
+                    series_map = got
+                    self._fut_series_cache[key] = (mono + (90.0 if is_today else 3600.0), got)
+                else:
+                    self._fut_series_retry_at[key] = mono + 60.0
+            except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to quote-only
+                self._fut_series_retry_at[key] = mono + 60.0
+                logger.warning("futures 3-min series failed for %s: %r", index, e)
+        for t, v in ws_series.items():
+            series_map.setdefault(t, v)  # REST candle wins where both exist
         return {
             "symbol": fut.get("symbol"),
             "expiry": fut.get("expiry"),
@@ -1832,7 +1912,9 @@ class AngelOneDataSource:
             "prev_close": float(fq.get("close") or 0),
             "spot_ltp": float(sq.get("ltp") or 0),
             "spot_prev_close": float(sq.get("close") or 0),
-            "series": [{"t": ts[11:16], "ltp": float(c)} for ts, _o, _h, _l, c, *_ in rows],
+            # True when futures and spot prices are straight from the live stream.
+            "live": live,
+            "series": [{"t": t, "ltp": series_map[t]} for t in sorted(series_map)],
         }
 
     async def prev_day_oi(self, index: str, expiry: str) -> dict[float, dict]:
@@ -2077,6 +2159,12 @@ class AngelOneDataSource:
                 part = [t for t, e in toks if e == ex]
                 if part:
                     groups.append(SubGroup(f"options:{idx}", MODE_SNAP, EXCHANGE_TYPE[ex], part, whole=True))
+        # Index futures for the OI build-up page. Last on purpose: they only use
+        # capacity left after everything above, so they never push data out.
+        for ex in ("NFO", "BFO"):
+            part = [t for t, m in list(self._idx_fut_token_map.items()) if m.get("exchange") == ex]
+            if part:
+                groups.append(SubGroup(f"index-futures({ex})", MODE_QUOTE, EXCHANGE_TYPE[ex], part))
         return groups
 
     # A slot whose connect never opens this many times in a row is treated as
@@ -2346,6 +2434,37 @@ class AngelOneDataSource:
                 pass
 
     # --- WS quote caches (index spots, futures OI, stock day quotes) ---------
+
+    def _record_idx_fut(self, token: str, ltp: float, close: float, now_ist: datetime) -> None:
+        """Store an index futures tick and the last price of its 3-min bucket."""
+        with self._idx_fut_lock:
+            prev = self._ws_idx_fut.get(token) or {}
+            self._ws_idx_fut[token] = {
+                "ltp": ltp,
+                "close": close if close > 0 else prev.get("close", 0.0),
+                "as_of": now_ist,
+            }
+            mins = now_ist.hour * 60 + now_ist.minute
+            if not (555 <= mins <= 930):  # 09:15-15:30 only
+                return
+            day = now_ist.date()
+            if self._ws_idx_fut_day != day:
+                self._ws_idx_fut_series = {}
+                self._ws_idx_fut_day = day
+            b = 555 + (mins - 555) // 3 * 3
+            self._ws_idx_fut_series.setdefault(token, {})[f"{b // 60:02d}:{b % 60:02d}"] = ltp
+
+    def _idx_fut_ws(self, token: str) -> tuple[dict | None, dict]:
+        """(fresh WS quote or None, today's WS 3-min series) for an index future."""
+        lock = getattr(self, "_idx_fut_lock", None)
+        if lock is None:
+            return None, {}
+        with lock:
+            q = self._ws_idx_fut.get(token)
+            series = dict(self._ws_idx_fut_series.get(token) or {})
+        if q and (datetime.now(IST) - q["as_of"]).total_seconds() > self.STALE_SECONDS:
+            q = None
+        return (dict(q) if q else None), series
 
     @staticmethod
     def _px(tick: dict, field_name: str) -> float:

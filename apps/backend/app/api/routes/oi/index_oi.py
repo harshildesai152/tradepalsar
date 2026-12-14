@@ -253,6 +253,7 @@ async def index_futures(
     data["as_of"] = datetime.now(IST).isoformat()
     # A partial answer (quote or series missing) is only cached briefly so the
     # missing half is retried on the next poll.
-    ttl = _FUT_TTL_S if (has_quote and has_series) else 10
+    # Prices straight from the live stream cost no REST call: keep them fresh.
+    ttl = 3 if data.get("live") else _FUT_TTL_S if (has_quote and has_series) else 10
     _fut_cache[key] = (time.monotonic() + ttl, data)
     return data

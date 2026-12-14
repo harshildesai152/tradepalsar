@@ -577,6 +577,10 @@ export function transformHistoryToBuildupData(historyData, snapshotData, futures
   const liveNow = nowMin != null && Math.floor((nowMin - OPEN_MIN) / intervalMin) === lastSlot;
   const seriesFut = futBySlot.size > 0;
   if (futLtp > 0 && (liveNow || !seriesFut)) futBySlot.set(lastSlot, futLtp);
+  // The forming bucket's spot follows the streamed index price (the option
+  // chain's spot refreshes only every ~30s). Stored buckets are never touched.
+  const spotLive = Number(futuresData?.spot_ltp) || 0;
+  if (liveNow && futuresData?.live && spotLive > 0) spotDense[lastSlot] = spotLive;
   let futDense = null, futReal = null;
   if (futBySlot.size) {
     futReal = [];

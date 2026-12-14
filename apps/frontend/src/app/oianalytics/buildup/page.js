@@ -196,7 +196,8 @@ export default function OIBuildupIntraday() {
     fetchData(true);
     let timer = null;
     // Live: refetch ~20s after each 3-min boundary (the collector stores a
-    // bucket ~15s in) and at least every 30s for the forming bucket/futures.
+    // bucket ~15s in) and at least every 15s for the forming bucket/futures
+    // (both come from the backend's live stream, so a poll is cheap).
     const schedule = () => {
       const { isMarketOpen, secIntoBucket } = getMarketWindowTimes();
       if (!isMarketOpen) return;
@@ -204,7 +205,7 @@ export default function OIBuildupIntraday() {
       timer = setTimeout(async () => {
         await fetchData(false);
         schedule();
-      }, Math.min(30, toBoundary) * 1000);
+      }, Math.min(15, toBoundary) * 1000);
     };
     schedule();
     return () => clearTimeout(timer);
