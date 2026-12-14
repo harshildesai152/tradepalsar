@@ -62,8 +62,9 @@ NON-NIFTY-LIQUID tabs (10 each).
 
 **Part 3 — 1H Breakout Filter** (`breakout_filter.py`)
 Zone = high/low of 09:15–10:15. Breakout = any **1-minute close > zone high**,
-any time after 10:15 (no upper cutoff). Direction is always UP. Ranked by
-breakout **time** — earliest is rank 1; SP is shown for reference only.
+Breakdown = any **1-minute close < zone low**, any time after 10:15 (no upper
+cutoff). Only a stock's **first** event of the day counts. Ranked by event
+**time** per direction — earliest is rank 1; SP is shown for reference only.
 
 **Part 4 — Consolidation Zone** (`cz_engine.py`)
 Starts 11:15. Inside condition: `new.high < base.high AND new.low > base.low`,
