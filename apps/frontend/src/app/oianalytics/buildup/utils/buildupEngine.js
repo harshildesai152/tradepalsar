@@ -282,6 +282,74 @@ export function analyse(D, t) {
 }
 
 /**
+ * The forming (current) bucket, taken from the live snapshot.
+ *
+ * The history response is cached on the server per 3-min bucket, so within a
+ * bucket every poll returned the same forming-bucket values: they were read
+ * once at the start of the bucket and only refreshed after the collector
+ * stored it, i.e. the page moved every ~3 min instead of every poll. The
+ * snapshot endpoint (`/api/oi/index/{index}?expiry=`) is the backend's live,
+ * uncached chain and is already fetched on every poll, so its strikes replace
+ * the current bucket here (or add it when history does not have it yet).
+ *
+ * Only a `live` snapshot observed inside the current bucket, for the same
+ * expiry, is used. Its *_change fields are set to 0 so the 09:15 baseline is
+ * still taken from stored rows (the live change basis can differ).
+ * Returns null when nothing should change.
+ */
+function liveBucketFromSnapshot(historyData, snapshotData, nowMin) {
+  if (nowMin == null || !snapshotData || snapshotData.source !== 'live') return null;
+  const rows = Array.isArray(snapshotData.strikes) ? snapshotData.strikes : [];
+  const asOf = String(snapshotData.as_of || '');
+  if (!rows.length || asOf.length < 16) return null;
+  const hExp = String(historyData.expiry || '').toUpperCase();
+  const sExp = String(snapshotData.expiry || '').toUpperCase();
+  if (hExp && sExp && hExp !== sExp) return null;
+
+  const interval = Number(historyData.interval) || 3;
+  const OPEN = 9 * 60 + 15;
+  const slot = Math.floor((nowMin - OPEN) / interval);
+  if (slot < 1) return null; // 09:15 is the open baseline, never overwritten
+  const slotMin = OPEN + slot * interval;
+  const asMin = Number(asOf.slice(11, 13)) * 60 + Number(asOf.slice(14, 16));
+  // Observed before this bucket began (stale chain) or in the future: skip.
+  if (!(asMin >= slotMin && asMin < slotMin + interval)) return null;
+
+  const pad = (x) => String(x).padStart(2, '0');
+  const hhmm = `${pad(Math.floor(slotMin / 60))}:${pad(slotMin % 60)}`;
+  const summary = historyData.summary || [];
+  const lastBucket = String(summary[summary.length - 1]?.bucket || '');
+  const day = lastBucket.slice(0, 10) || asOf.slice(0, 10);
+  if (day !== asOf.slice(0, 10)) return null; // history is another session
+  const tz = lastBucket.length > 19 ? lastBucket.slice(19).replace(/^\.\d+/, '') : '+05:30';
+  const bucket = `${day}T${hhmm}:00${tz || '+05:30'}`;
+
+  // Drop whatever history holds for this bucket (the early, frozen read).
+  const sameSlot = (b) => String(b || '').slice(11, 16) === hhmm && String(b || '').slice(0, 10) === day;
+  const keptSummary = summary.filter((s) => !sameSlot(s.bucket));
+  const keptStrikes = (historyData.strikes || []).filter((r) => !sameSlot(r.bucket));
+
+  const liveSummary = {
+    bucket,
+    spot: Number(snapshotData.spot) || undefined,
+    total_call_oi: Number(snapshotData.total_call_oi) || 0,
+    total_put_oi: Number(snapshotData.total_put_oi) || 0,
+    max_pain: Number(snapshotData.max_pain) || undefined,
+    atm_strike: Number(snapshotData.atm_strike) || undefined,
+  };
+  if (Number(snapshotData.pcr_oi) > 0) liveSummary.pcr_oi = Number(snapshotData.pcr_oi);
+  const liveStrikes = rows.map((r) => ({
+    bucket,
+    strike: r.strike,
+    call_oi: Number(r.call_oi) || 0,
+    put_oi: Number(r.put_oi) || 0,
+    call_oi_change: 0,
+    put_oi_change: 0,
+  }));
+  return { summary: [...keptSummary, liveSummary], strikes: [...keptStrikes, ...liveStrikes] };
+}
+
+/**
  * Transforms real FastAPI `/api/oi/index/{index}/history` response
  * and optional live snapshot into the `D` dataset shape expected by the UI.
  */
@@ -290,8 +358,9 @@ export function transformHistoryToBuildupData(historyData, snapshotData, futures
     return null;
   }
 
-  const summary = historyData.summary;
-  const rawStrikes = historyData.strikes || [];
+  const live = liveBucketFromSnapshot(historyData, snapshotData, nowMin);
+  const summary = live ? live.summary : historyData.summary;
+  const rawStrikes = live ? live.strikes : historyData.strikes || [];
   const sparseNB = summary.length;
 
   // Extract bucket timestamps formatted HH:MM (one per stored, possibly sparse,
