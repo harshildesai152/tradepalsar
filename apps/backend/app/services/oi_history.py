@@ -323,17 +323,58 @@ def _json_default(o):
     raise TypeError(f"not JSON serializable: {type(o).__name__}")
 
 
+# Last good body per request (key WITHOUT the bucket). When today's key rotates
+# at a bucket boundary, the first read used to rebuild the whole day cold --
+# 10-30s on Render's small CPU, so opening the page showed a spinner that long.
+# Now that read gets the previous body at once (it lacks at most the bucket that
+# just closed; the page fills the forming bucket from the live snapshot) and the
+# new body is built in the background for the next poll.
+_last_body: dict[str, tuple[float, bytes]] = {}  # base key -> (stored_at, body)
+_SWR_MAX_AGE_S = 600
+_LAST_MAX = 48
+_bg_keys: set[str] = set()
+
+
 async def load_history_gzip(app, orch, req: HistoryRequest, *, refresh: bool = False) -> bytes:
     """`load_history`, serialized to gzipped JSON and cached per bucket."""
+    base_key = build_cache_key(req, current_bucket="")
     if not refresh:
-        _recent[build_cache_key(req, current_bucket="")] = (
-            _mono.monotonic(), replace(req, expiries=list(req.expiries))
-        )
-    key = _cache_key_now(req, datetime.now(IST))
+        _recent[base_key] = (_mono.monotonic(), replace(req, expiries=list(req.expiries)))
+    now_ist = datetime.now(IST)
+    key = _cache_key_now(req, now_ist)
     hit = _bodies.get(key)
     if hit and hit[0] > _mono.monotonic() and not refresh:
         return hit[1]
 
+    is_today = req.trade_date is None or req.trade_date == now_ist.date()
+    stale = _last_body.get(base_key)
+    if (
+        not refresh
+        and is_today
+        and stale
+        and _mono.monotonic() - stale[0] < _SWR_MAX_AGE_S
+    ):
+        if key not in _bg_keys:
+            _bg_keys.add(key)
+            job = replace(req, expiries=list(req.expiries))
+
+            async def _refresh_in_background() -> None:
+                try:
+                    await _compute_body(app, orch, job, key, base_key, refresh=False)
+                except Exception:
+                    logger.exception("oi history: background rebuild failed for %s", req.index)
+                finally:
+                    _bg_keys.discard(key)
+
+            t = asyncio.create_task(_refresh_in_background())
+            _bg.add(t)
+            t.add_done_callback(_bg.discard)
+        return stale[1]
+
+    return await _compute_body(app, orch, req, key, base_key, refresh=refresh)
+
+
+async def _compute_body(app, orch, req: HistoryRequest, key: str, base_key: str, *, refresh: bool) -> bytes:
     # One computation per key: concurrent cold requests wait for the first.
     lock = _locks.setdefault(key, asyncio.Lock())
     async with lock:
@@ -359,6 +400,10 @@ async def load_history_gzip(app, orch, req: HistoryRequest, *, refresh: bool = F
             while len(_bodies) >= _BODY_MAX:
                 _bodies.pop(next(iter(_bodies)))
             _bodies[key] = (now + _BODY_TTL_S, body)
+            _last_body.pop(base_key, None)
+            while len(_last_body) >= _LAST_MAX:
+                _last_body.pop(next(iter(_last_body)))
+            _last_body[base_key] = (now, body)
     if not lock.locked():
         _locks.pop(key, None)
     return body

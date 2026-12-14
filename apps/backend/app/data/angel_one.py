@@ -857,25 +857,34 @@ class AngelOneDataSource:
     async def get_available_expiries(self, index: str) -> list[str]:
         """Get all available expiry dates for an index in Angel format (e.g. ['25AUG2026', '01SEP2026'])."""
         scrips = await self._get_scrip_master()
-        underlying, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
-
-        expiries = set()
-        for s in scrips:
-            if (s.get("exch_seg") == exchange
-                    and s.get("instrumenttype") == "OPTIDX"
-                    and s.get("name") == underlying):
+        # One scan of the instrument master (~150k rows) builds the answer for
+        # every option index; it is reused until the master is reloaded. A scan
+        # per index per call held the event loop ~4s on every /expiries request
+        # (and on every collector pass that asks for expiries).
+        cached = getattr(self, "_avail_exp_cache", None)
+        if cached is None or cached[0] is not scrips:
+            wanted = {(u, ex): name for name, (u, ex) in self._OPT_UNDERLYING.items()}
+            found: dict[str, set] = {name: set() for name in self._OPT_UNDERLYING}
+            for s in scrips:
+                if s.get("instrumenttype") != "OPTIDX":
+                    continue
+                name = wanted.get((s.get("name"), s.get("exch_seg")))
+                if name is None:
+                    continue
                 exp = s.get("expiry", "").upper()
                 if exp:
-                    expiries.add(exp)
+                    found[name].add(exp)
 
-        # Sort by date
-        def ek(exp: str):
-            try:
-                return datetime.strptime(exp.upper(), "%d%b%Y")
-            except ValueError:
-                return datetime.max
+            # Sort by date
+            def ek(exp: str):
+                try:
+                    return datetime.strptime(exp.upper(), "%d%b%Y")
+                except ValueError:
+                    return datetime.max
 
-        return sorted(expiries, key=ek)
+            cached = (scrips, {name: sorted(v, key=ek) for name, v in found.items()})
+            self._avail_exp_cache = cached
+        return list(cached[1].get(index, []))
 
     async def fetch_option_chain_multi(
         self, index: str, expiries: list[str], strikes_around: int | None = None, spot: float | None = None,

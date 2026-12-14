@@ -6,6 +6,7 @@ import { Header } from "@/components/sectorscope/Header";
 import { useISTClock } from "@/hooks/useISTClock";
 import { useTheme } from "@/lib/ThemeContext";
 import { apiGet } from "@/lib/api";
+import { readRaw, writeRaw, readExpiries, writeExpiries } from "./utils/rawCache";
 
 import {
   analyse,
@@ -28,6 +29,8 @@ export default function OIBuildupIntraday() {
   const tipRef = useRef(null);
   const lastNB = useRef(0);
   const lastFut = useRef({}); // `${idx}|${exp}` -> last good /futures answer
+  const activeKey = useRef(""); // index|expiry the newest fetch is for
+  const shownKey = useRef(""); // index|expiry of the data on screen
 
   /* ---------- Dynamic API & Dropdown State ---------- */
   const ALLOWED_INDICES = ["NIFTY 50", "BANK NIFTY", "FIN NIFTY", "SENSEX"];
@@ -55,37 +58,43 @@ export default function OIBuildupIntraday() {
   });
 
   /* ---------- 1. Fetch Tradable Expiries Map ---------- */
+  // Today's map from the last visit is applied at once so the data request
+  // starts immediately; the fresh map from the server replaces it after.
   useEffect(() => {
     let isMounted = true;
+    const applyMap = (map) => {
+      setExpiriesMap(map);
+      const keys = Object.keys(map).filter((k) => ALLOWED_INDICES.includes(k));
+      const filteredKeys = keys.length > 0 ? keys : ALLOWED_INDICES;
+      setIndicesList(filteredKeys);
+      let found = "";
+      setS((prev) => {
+        // Select default index and expiry if current is not in list
+        const currentIdx = filteredKeys.includes(prev.idx) ? prev.idx : filteredKeys[0];
+        const availableExps = map[currentIdx] || [];
+        const currentExp = availableExps.includes(prev.exp) ? prev.exp : availableExps[0] || "";
+        found = currentExp;
+        setExpiriesList(availableExps);
+        if (currentIdx === prev.idx && currentExp === prev.exp) return prev;
+        return { ...prev, idx: currentIdx, exp: currentExp };
+      });
+      return found;
+    };
+    const cachedMap = readExpiries();
+    if (cachedMap && Object.keys(cachedMap).length > 0) applyMap(cachedMap);
     async function loadExpiries() {
       try {
         const res = await apiGet("/api/oi/index/expiries");
         if (!isMounted) return;
         if (res && res.expiries && Object.keys(res.expiries).length > 0) {
-          const map = res.expiries;
-          setExpiriesMap(map);
-          const keys = Object.keys(map).filter((k) => ALLOWED_INDICES.includes(k));
-          const filteredKeys = keys.length > 0 ? keys : ALLOWED_INDICES;
-          setIndicesList(filteredKeys);
-
-          // Select default index and expiry if current is not in list
-          const currentIdx = filteredKeys.includes(S.idx) ? S.idx : filteredKeys[0];
-          const availableExps = map[currentIdx] || [];
-          setExpiriesList(availableExps);
-          const currentExp = availableExps.includes(S.exp) ? S.exp : availableExps[0] || "";
-
-          setS((prev) => ({
-            ...prev,
-            idx: currentIdx,
-            exp: currentExp,
-          }));
-          if (!currentExp) setIsLoading(false);
-        } else {
+          writeExpiries(res.expiries);
+          applyMap(res.expiries);
+        } else if (!cachedMap) {
           setIsLoading(false);
         }
       } catch (err) {
         console.warn("Failed to load /api/oi/index/expiries:", err);
-        if (isMounted) {
+        if (isMounted && !cachedMap) {
           setError("Failed to load expiries from server.");
           setIsLoading(false);
         }
@@ -109,12 +118,54 @@ export default function OIBuildupIntraday() {
   }, [S.idx, expiriesMap]);
 
   /* ---------- 2. Fetch Live History & Snapshot ---------- */
+  // Builds the dataset from raw answers and puts it on screen.
+  const applyRaw = useCallback((key, raw) => {
+    const { isMarketOpen, nowMin } = getMarketWindowTimes();
+    const dataset = transformHistoryToBuildupData(
+      raw.history,
+      raw.snapshot,
+      raw.futures,
+      isMarketOpen ? nowMin : null
+    );
+    if (!dataset) return false;
+    dataset.fetchedAt = new Date(raw.at);
+    setApiDataset(dataset);
+    shownKey.current = key;
+    const endT = dataset.NB - 1;
+    const prevNB = lastNB.current;
+    lastNB.current = dataset.NB;
+    setS((prev) => {
+      const validLegs = prev.legs.filter((l) => dataset.K.includes(l.k));
+      return {
+        ...prev,
+        // Follow the live edge unless the user scrubbed back in time.
+        t: prev.t >= prevNB - 1 ? endT : prev.t,
+        legs: validLegs.length > 0 ? validLegs : [
+          { k: dataset.K[dataset.callWall[endT] || 0], c: true, p: false },
+          { k: dataset.K[dataset.putWall[endT] || 0], c: false, p: true },
+        ],
+      };
+    });
+    return true;
+  }, []);
+
   const fetchData = useCallback(async (showLoading = true) => {
     if (!S.exp) return; // wait for real expiries
-    if (showLoading) setIsLoading(true);
+    const key = `${S.idx}|${S.exp}`;
+    activeKey.current = key;
+    const current = () => activeKey.current === key;
+    if (showLoading === true) {
+      // Instant paint: today's last answer for this index+expiry, if any.
+      const cached = await readRaw(key);
+      if (!current()) return;
+      if (cached && shownKey.current !== key) {
+        lastNB.current = 0; // follow the live edge of the cached data
+        applyRaw(key, cached);
+      }
+      setIsLoading(!cached);
+    }
     setError(null);
     try {
-      const { isMarketOpen, nowMin } = getMarketWindowTimes();
       const encodedIdx = encodeURIComponent(S.idx);
       const encodedExp = encodeURIComponent(S.exp);
 
@@ -125,7 +176,7 @@ export default function OIBuildupIntraday() {
       // the whole refresh. It gets a short head start alongside history; when
       // it fails or is slow the last good answer for this index+expiry is used
       // and the late answer is kept for the next poll.
-      const futKey = `${S.idx}|${S.exp}`;
+      const futKey = key;
       const futReq = apiGet(`/api/oi/index/${encodedIdx}/futures?expiry=${encodedExp}`)
         .then((r) => {
           if (r && (Number(r.ltp) > 0 || (r.series && r.series.length))) {
@@ -141,56 +192,54 @@ export default function OIBuildupIntraday() {
           return lastFut.current[futKey] || null;
         })
         .catch(() => lastFut.current[futKey] || null);
+      // All three requests go out together (they used to run one after the
+      // other). The page is drawn as soon as history arrives and redrawn when
+      // the live snapshot lands.
+      const snapReq = apiGet(`/api/oi/index/${encodedIdx}?expiry=${encodedExp}`).catch(() => null);
       const historyRes = await apiGet(
         `/api/oi/index/${encodedIdx}/history?expiry=${encodedExp}&from=09:15&to=15:40&interval=3&strikes=true&include_strikes=true`
       );
-      const futuresRes = await Promise.race([
-        futReq,
-        new Promise((res) => setTimeout(() => res(lastFut.current[futKey] || null), 3000)),
-      ]);
-      // Snapshot only matters when history has data; skipping it avoids a 404 for empty expiries.
-      const snapshotRes = historyRes?.summary?.length
-        ? await apiGet(`/api/oi/index/${encodedIdx}?expiry=${encodedExp}`).catch(() => null)
-        : null;
-
-      const dataset = transformHistoryToBuildupData(
-        historyRes,
-        snapshotRes,
-        futuresRes,
-        isMarketOpen ? nowMin : null
-      );
-      if (dataset) {
-        dataset.fetchedAt = new Date();
-        setApiDataset(dataset);
-        const endT = dataset.NB - 1;
-        const prevNB = lastNB.current;
-        lastNB.current = dataset.NB;
-        setS((prev) => {
-          const validLegs = prev.legs.filter((l) => dataset.K.includes(l.k));
-          return {
-            ...prev,
-            // Follow the live edge unless the user scrubbed back in time.
-            t: prev.t >= prevNB - 1 ? endT : prev.t,
-            legs: validLegs.length > 0 ? validLegs : [
-              { k: dataset.K[dataset.callWall[endT] || 0], c: true, p: false },
-              { k: dataset.K[dataset.putWall[endT] || 0], c: false, p: true },
-            ],
-          };
-        });
-      } else {
-        setApiDataset(null);
+      if (!current()) return;
+      if (!historyRes?.summary?.length) {
+        if (shownKey.current !== key) setApiDataset(null);
+        return;
       }
+      const prevRaw = (await readRaw(key)) || {};
+      const at = Date.now();
+      // First draw: fresh history, plus the previous snapshot/futures if they
+      // are under a minute old (else none: the forming bucket waits a moment).
+      const recent = prevRaw.at && at - prevRaw.at < 60000;
+      applyRaw(key, {
+        history: historyRes,
+        snapshot: recent ? prevRaw.snapshot : null,
+        futures: lastFut.current[futKey] || null,
+        at,
+      });
+      if (showLoading === true) setIsLoading(false);
+      const [snapshotRes, futuresRes] = await Promise.all([
+        snapReq,
+        Promise.race([
+          futReq,
+          new Promise((res) => setTimeout(() => res(lastFut.current[futKey] || null), 3000)),
+        ]),
+      ]);
+      if (!current()) return;
+      const raw = { history: historyRes, snapshot: snapshotRes, futures: futuresRes, at: Date.now() };
+      applyRaw(key, raw);
+      writeRaw(key, raw);
     } catch (err) {
       console.error("Error fetching OI buildup data:", err);
+      if (!current()) return;
       const msg = err.status === 401
         ? "Authentication required. Please check your JWT login session."
         : err.message || "Failed to load OI buildup data from server.";
       setError(msg);
-      setApiDataset(null);
+      // Keep what is on screen for this index+expiry; a failed poll must not blank the page.
+      if (shownKey.current !== key) setApiDataset(null);
     } finally {
-      if (showLoading) setIsLoading(false);
+      if (showLoading === true && current()) setIsLoading(false);
     }
-  }, [S.idx, S.exp]);
+  }, [S.idx, S.exp, applyRaw]);
 
   useEffect(() => {
     fetchData(true);
