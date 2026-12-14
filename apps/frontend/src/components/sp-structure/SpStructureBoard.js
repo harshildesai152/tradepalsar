@@ -2,8 +2,9 @@
 
 /* =====================================================================
    SP STRUCTURE board (/sectorscope/sp-structure)
-   Data: GET /api/sp/structure -- every F&O stock's engine SP per timeframe,
-   its fixed bias, and the first hour's twelve 5M candles with the SP of each.
+   Data: GET /api/sp/structure -- every F&O stock's LONG and SHORT SP of the
+   candle from 09:15 to each 5M close (09:20 ... 10:15), its fixed bias, the
+   cumulative O/H/L/C behind each value and the live value while it forms.
    All SP maths happens in the backend (app/engine/sp_math.py); this file only
    displays it. No mock prices: with no data the board says so.
    ===================================================================== */
@@ -19,19 +20,26 @@ const TPC = 10; // 30-second steps per 5M candle (used to print timeframe finish
 const AGG = { "5M": 1, "10M": 2, "15M": 3, "30M": 6, "1H": 12 };
 const hash = (s) => [...s].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
 
+// timeframe -> slot index whose close ends it (5M = 09:20 ... 1H = 10:15)
+const TF_SLOT = { "5M": 0, "10M": 1, "15M": 2, "30M": 5, "1H": 11 };
+
 // API body -> board rows. side "L" = bullish bias, "S" = bearish bias (fixed by the stock's 1st 5M candle).
+// Every cell keeps sp (in the bias), L (LONG SP), S (SHORT SP), the 09:15-to-close O/H/L/C and its source.
 function fromApi(body) {
   const rows = Array.isArray(body?.stocks) ? body.stocks : [];
   const num = (v) => (v == null || Number.isNaN(+v) ? null : Math.round(+v));
   const stocks = rows.map((r) => {
     const side = r.bias === "bearish" ? "S" : "L";
+    const at = (i) => ({ side, sp: num(r.slot_sp?.[i]), L: num(r.slot_long?.[i]), S: num(r.slot_short?.[i]), ohlc: r.slot_ohlc?.[i] || null, src: r.slot_src?.[i] || null });
     const sp = {};
-    TFS.forEach((tf) => (sp[tf] = { side, sp: num(r.sp?.[tf]) }));
-    // Regular columns: SP of ONE candle from 09:15 to that slot's close (cumulative, computed by the backend)
-    SLOTS.forEach((sl, i) => (sp[sl] = { side, sp: num(r.slot_sp?.[i]) }));
-    const cs = (r.candles || []).map((c) => ({ o: +c.o, h: +c.h, l: +c.l, c: +c.c }));
-    const done = Array.isArray(r.slot_sp) ? r.slot_sp.length : cs.length; // finished 5M slots for this stock
-    return { done, sym: r.symbol, sector: (r.sector || "OTHER").toUpperCase(), nifty: !!r.is_nifty, liquid: !!r.is_liquid, rank: r.rank, sp, cs, chg: +r.pct_change || 0, ltp: +r.last_price || 0 };
+    TFS.forEach((tf) => (sp[tf] = at(TF_SLOT[tf])));
+    SLOTS.forEach((sl, i) => (sp[sl] = at(i)));
+    // the candle still forming right now (shown in its column until it closes)
+    const lv = r.live && r.live.slot != null && r.live.slot < SLOTS.length
+      ? { key: SLOTS[r.live.slot], tf: TFS.find((tf) => TF_SLOT[tf] === r.live.slot) || null, v: { side, sp: num(r.live.sp), L: num(r.live.long), S: num(r.live.short), ohlc: r.live.ohlc || null, src: "live", live: true } }
+      : null;
+    const done = Array.isArray(r.slot_sp) ? r.slot_sp.length : 0; // finished 5M slots for this stock
+    return { done, bias: side, sym: r.symbol, sector: (r.sector || "OTHER").toUpperCase(), nifty: !!r.is_nifty, liquid: !!r.is_liquid, rank: r.rank, sp, live: lv, chg: +r.pct_change || 0, ltp: +r.last_price || 0 };
   });
   const sectors = [...new Set(stocks.map((s) => s.sector))];
   const sectorChg = {};
@@ -42,6 +50,20 @@ function fromApi(body) {
   const n = Math.min(SLOTS.length, Math.max(0, ...stocks.map((s) => s.done)));
   return { stocks, sectors, sectorChg, n };
 }
+// "Long" / "Short" view: every stock is read on that side, so ranks, filters and cards use it
+const asSide = (stocks, show) => {
+  if (show !== "Long" && show !== "Short") return stocks;
+  const k = show === "Long" ? "L" : "S";
+  const map = (v) => (v ? { ...v, side: k, sp: v[k] } : v);
+  return stocks.map((s) => {
+    const sp = {};
+    for (const key in s.sp) sp[key] = map(s.sp[key]);
+    return { ...s, sp, live: s.live ? { ...s.live, v: map(s.live.v) } : null };
+  });
+};
+const ShowCtx = createContext("Both");
+const SRC_TXT = { broker: "broker 1-min candles (exact)", exchange: "exchange day high/low + LTP", ticks: "live ticks (not yet confirmed)", live: "forming now" };
+const ohlcTip = (v) => (v && v.ohlc ? `09:15 → this close\nO ${v.ohlc[0]}  H ${v.ohlc[1]}  L ${v.ohlc[2]}  C ${v.ohlc[3]}\nLONG ${v.L ?? "–"} · SHORT ${v.S ?? "–"}${v.src ? "\nSource: " + (SRC_TXT[v.src] || v.src) : ""}` : undefined);
 const pct = (v) => { const x = Math.round(v * 100) / 100 + 0; return (x > 0 ? "+" : "") + x.toFixed(2) + "%"; }; // never shows -0.00%
 const OPEN_SEC = 9 * 3600 + 15 * 60; // 09:15 market open, seconds after midnight
 const istSeconds = () => (Date.now() / 1000 + 5.5 * 3600) % 86400; // current time of day in India (UTC+05:30), any device time zone
@@ -87,22 +109,42 @@ function useWidth(init = 600) {
 // Long 100 and Short 0 closed at the high (super bullish); Short 100 and Long 0 closed at the low (super bearish)
 const extreme = (side, sp) => (sp === 100 || sp === 0 ? ((side === "L") === (sp === 100) ? "bull" : "bear") : null);
 
+// "Both" view: LONG and SHORT side by side; the stock's own side is the filled one
+function DuoPill({ v, on }) {
+  const C = useT();
+  const cell = (k) => {
+    const mine = v.side === k, L = k === "L", val = v[k];
+    return (
+      <span style={{ minWidth: 26, padding: "3px 6px", borderRadius: 8, fontSize: mine ? 13.5 : 12, fontWeight: mine ? 800 : 700, lineHeight: 1.2, textAlign: "center", background: mine ? (L ? (on ? C.gb : C.gs) : on ? C.rb : C.rs) : "transparent", color: L ? (mine ? C.gt : C.g) : mine ? C.rt : C.r, opacity: mine ? 1 : 0.85 }}>{val ?? "–"}</span>
+    );
+  };
+  return (
+    <span title={ohlcTip(v)} style={{ display: "inline-flex", alignItems: "center", gap: 2, padding: 2, borderRadius: 10, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap", border: v.live ? `1.5px dashed ${C.line2}` : `1px solid ${C.line}` }}>
+      {cell("L")}{cell("S")}
+    </span>
+  );
+}
+
 const Pill = memo(function Pill({ v, on, small }) {
   const C = useT();
+  const show = useContext(ShowCtx);
+  if (show === "Both" && v && v.sp != null && !v.dash && !small) return <DuoPill v={v} on={on} />;
   const base = { display: "inline-block", minWidth: small ? 40 : 50, padding: small ? "3px 8px" : "5px 12px", borderRadius: 999, fontSize: small ? 12.5 : 14.5, fontWeight: 800, lineHeight: 1.25, textAlign: "center", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums", boxSizing: "border-box" };
   if (v.dash) return <span title="SP is 0, so the side comes from the next timeframe" style={{ ...base, fontWeight: 700, color: C.mute, border: `1.5px dashed ${C.line2}`, background: C.soft2 }}>–</span>;
   if (v.sp == null) return <span title="Not finished yet" style={{ color: C.line2, fontWeight: 800 }}>·</span>;
+  const tip = ohlcTip(v);
+  if (v.live) base.border = `1.5px dashed ${v.side === "L" ? C.g : C.r}`;
   const x = extreme(v.side, v.sp);
   if (x) {
     const bull = x === "bull";
     return (
-      <span title={bull ? "Closed at the high: super bullish" : "Closed at the low: super bearish"} style={{ ...base, color: "#fff", background: bull ? bullGrad : bearGrad, boxShadow: bull ? "0 0 0 2px #0f9d6a30, 0 2px 8px #0f9d6a66" : "0 0 0 2px #e0244f30, 0 2px 8px #e0244f66" }}>
+      <span title={tip || (bull ? "Closed at the high: super bullish" : "Closed at the low: super bearish")} style={{ ...base, color: "#fff", background: bull ? bullGrad : bearGrad, boxShadow: bull ? "0 0 0 2px #0f9d6a30, 0 2px 8px #0f9d6a66" : "0 0 0 2px #e0244f30, 0 2px 8px #e0244f66" }}>
         {bull ? "▲" : "▼"} {v.sp}
       </span>
     );
   }
   const long = v.side === "L";
-  return <span style={{ ...base, background: long ? (on ? C.gb : C.gs) : on ? C.rb : C.rs, color: long ? C.gt : C.rt }}>{v.sp}</span>;
+  return <span title={tip} style={{ ...base, background: long ? (on ? C.gb : C.gs) : on ? C.rb : C.rs, color: long ? C.gt : C.rt }}>{v.sp}</span>;
 });
 const Logo = ({ sym, size = 30 }) => {
   const h = hash(sym) % 360;
@@ -378,7 +420,8 @@ const MEDALS = [["#fff1cf", "#a8710a"], ["#eceef5", "#555b73"], ["#fde3d0", "#a4
 const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector }) {
   const C = useT();
   const v = s.sp[tf];
-  const stripe = v.sp == null ? "transparent" : v.side === "L" ? C.g : C.r; // side of the stock at a glance
+  const own = s.bias || v.side; // the stock's real bias, also in the Long / Short views
+  const stripe = v.sp == null ? "transparent" : own === "L" ? C.g : C.r; // side of the stock at a glance
   const medal = MEDALS[i];
   const ch = Math.round(s.chg * 100);
   const stick = (left) => (regular ? { position: "sticky", left, zIndex: 2, alignSelf: "stretch", margin: "-7px 0", padding: "7px 0", boxSizing: "content-box" } : {});
@@ -397,9 +440,13 @@ const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector }) {
         </span>
       </span>
       {showSector && <span style={{ justifySelf: "start", fontSize: 11, fontWeight: 800, letterSpacing: 0.7, color: C.mute, background: C.soft, padding: "4px 11px", borderRadius: 999, whiteSpace: "nowrap" }}>{s.sector}</span>}
-      {tcols.map((t) => <span key={t} style={{ textAlign: "center" }}><Pill v={s.sp[t]} on={t === tf} /></span>)}
+      {tcols.map((t) => {
+        const cell = s.sp[t];
+        const lv = s.live && cell.sp == null && (s.live.key === t || s.live.tf === t) ? s.live.v : null;
+        return <span key={t} style={{ textAlign: "center" }}><Pill v={lv || cell} on={t === tf} /></span>;
+      })}
       <span style={{ textAlign: "right", fontWeight: 800, fontVariantNumeric: "tabular-nums", color: ch === 0 ? C.mute : ch > 0 ? C.g : C.r }}>{pct(s.chg)}</span>
-      <span style={{ textAlign: "center" }}>{v.sp != null && <Bias side={v.side} />}</span>
+      <span style={{ textAlign: "center" }}>{v.sp != null && <Bias side={own} />}</span>
     </div>
   );
 });
@@ -407,9 +454,10 @@ const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector }) {
 const Table = memo(function Table({ rows, tf, setTf, tcols, regular, follow, liveSlot, showSector }) {
   const C = useT();
   const box = useRef(null);
-  const CW = 74;
+  const both = useContext(ShowCtx) === "Both"; // two numbers per cell need wider columns
+  const CW = both ? 96 : 74;
   useEffect(() => { if (regular && follow && box.current) box.current.scrollLeft = Math.max(0, SLOTS.indexOf(liveSlot) * CW - 280); }, [regular, follow, liveSlot]);
-  const cols = `46px ${regular ? "170px" : "minmax(170px,1.3fr)"} ${showSector ? "minmax(110px,1fr) " : ""}repeat(${tcols.length},${regular ? CW + "px" : "minmax(78px,1fr)"}) 84px 56px`;
+  const cols = `46px ${regular ? "170px" : "minmax(170px,1.3fr)"} ${showSector ? "minmax(110px,1fr) " : ""}repeat(${tcols.length},${regular ? CW + "px" : both ? "minmax(96px,1fr)" : "minmax(78px,1fr)"}) 84px 56px`;
   const stick = (left) => (regular ? { position: "sticky", left, background: C.soft2, zIndex: 2 } : {});
   const minW = regular ? 46 + 170 + (showSector ? 110 : 0) + tcols.length * CW + 84 + 56 + 24 : 900;
   return (
@@ -570,14 +618,15 @@ function HowTo({ onClose }) {
   return (
     <Card title="How to read this page" right={<Chip onClick={onClose} aria-label="Close guide">✕ Close</Chip>} style={{ marginBottom: 16 }}>
       <div style={{ fontSize: 13, lineHeight: "20px", color: C.mute, margin: "-4px 0 14px" }}>
-        <b style={{ color: C.ink, fontWeight: 700 }}>SP (0–100)</b> shows where price closed inside its high–low range, in the stock's own direction. Every column, in both views, uses one candle from <b style={{ color: C.ink, fontWeight: 700 }}>09:15 up to that time</b> (09:35 = 09:15–09:35).
+        <b style={{ color: C.ink, fontWeight: 700 }}>LONG SP</b> = (Close − Low) ÷ (High − Low) × 100 and <b style={{ color: C.ink, fontWeight: 700 }}>SHORT SP</b> = (High − Close) ÷ (High − Low) × 100, rounded to whole numbers. Every column uses one candle from <b style={{ color: C.ink, fontWeight: 700 }}>09:15 up to that time</b> (09:35 = 09:15–09:35). Hover any value to see its Open, High, Low and Close.
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(270px,1fr))", gap: 10 }}>
         {item(<Pill v={{ side: "L", sp: 78 }} on />, "Long stock", "First candle closed up. Higher SP = closer to the high.")}
         {item(<Pill v={{ side: "S", sp: 64 }} on />, "Short stock", "First candle closed down. Higher SP = closer to the low.")}
         {item(<Pill v={{ side: "L", sp: 100 }} />, "Super bullish", "Closed exactly at the high (Long 100 or Short 0).")}
         {item(<Pill v={{ side: "S", sp: 100 }} />, "Super bearish", "Closed exactly at the low (Short 100 or Long 0).")}
-        {item(tag("SP", C.acc, C.accSoft), "Engine values", "Bias is fixed by the stock's own 1st 5M candle.")}
+        {item(<DuoPill v={{ side: "L", sp: 62, L: 62, S: 38 }} on />, "Both view", "LONG (green) and SHORT (red); the stock's own side is filled.")}
+        {item(<Pill v={{ side: "L", sp: 41, live: true }} />, "Forming now", "Dashed: the candle has not closed yet, value updates live.")}
         {item(<Pill v={{ side: "L", sp: null }} />, "Not finished yet", "A dot means that candle has not closed.")}
         {item(tag(<>10:05 <span style={{ color: C.g }}>●</span></>, C.acc, C.card), "Live column", "Ranking follows the latest finished candle.")}
       </div>
@@ -597,6 +646,7 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
   const C = THEMES[theme === "dark" ? "dark" : "light"];
   const [help, setHelp] = useState(false);
   const [mode, setMode] = useState("standard");
+  const [show, setShow] = useState("Both"); // Both | Long | Short
   const [sel, setSel] = useState(["PHARMA"]); // sectors picked at the top; the All stocks table shows the others, so no stock appears twice
   const toggleSector = useCallback((x) => setSel((p) => (p.includes(x) ? (p.length > 1 ? p.filter((y) => y !== x) : p) : [...p, x])), []);
 
@@ -607,7 +657,9 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
 
   // heavy derivation only when a new API body arrives (deferred so the clock never waits on the tables)
   const shownData = useDeferredValue(data);
-  const { stocks, sectorChg, sectors, n } = useMemo(() => fromApi(shownData), [shownData]);
+  const parsed = useMemo(() => fromApi(shownData), [shownData]);
+  const { sectorChg, sectors, n } = parsed;
+  const stocks = useMemo(() => asSide(parsed.stocks, show), [parsed, show]);
   const isToday = !!shownData?.is_today;
   const selOk = useMemo(() => { const v = sel.filter((x) => sectors.includes(x)); return v.length ? v : sectors.slice(0, 1); }, [sel, sectors]);
   const liveSlot = SLOTS[Math.max(0, n - 1)];
@@ -643,6 +695,7 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
 
   return (
     <T.Provider value={C}>
+    <ShowCtx.Provider value={show}>
       <style>{`
         @keyframes spPulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
         .sp-root button:focus-visible, .sp-root [role=button]:focus-visible { outline: 2px solid ${C.acc}; outline-offset: 2px; }
@@ -693,6 +746,7 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
             <span style={{ width: 7, height: 7, borderRadius: "50%", background: status[1], animation: status[2] ? "spPulse 1.2s infinite" : "none" }} />{status[0]}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <Seg value={show} set={setShow} options={["Both", "Long", "Short"]} labels={{ Both: "Long + Short", Long: "Long SP", Short: "Short SP" }} tone={{ Long: C.g, Short: C.r }} />
             <Seg value={mode === "standard" ? "Standard" : "Regular"} set={(o) => setMode(o.toLowerCase())} options={["Standard", "Regular"]} />
             <button onClick={() => setHelp((h) => !h)} aria-pressed={help} title="How to read this page" style={{ border: 0, height: 40, padding: "0 14px", display: "inline-flex", alignItems: "center", gap: 7, borderRadius: 14, cursor: "pointer", fontFamily: font, fontSize: 12.5, fontWeight: 700, background: help ? C.acc : C.soft, color: help ? C.accInk : C.mute }}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6" /><line x1="12" y1="17" x2="12" y2="17.01" /></svg>
@@ -725,6 +779,7 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
           </>
         )}
       </div>
+    </ShowCtx.Provider>
     </T.Provider>
   );
 }

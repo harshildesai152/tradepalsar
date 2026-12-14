@@ -233,47 +233,70 @@ SP_STRUCTURE_SLOTS = [f"{(555 + 5 * i) // 60:02d}:{(555 + 5 * i) % 60:02d}" for 
 def build_sp_structure_payload(orch) -> dict:
     """Everything the SP Structure board needs, for every F&O stock, in one body.
 
-    Per stock: the engine's cumulative SP per timeframe (5M..1H) and fixed bias
-    -- exactly what ``/api/stocks`` reports -- plus the first hour's twelve 5M
-    candles and a CUMULATIVE SP at every 5M close (Regular view).
+    Every value is the SP of ONE candle from 09:15 to a 5M close (09:20 ...
+    10:15): open of 09:15, highest high, lowest low, close at that time. The
+    candle per close comes from ``sp_live.resolve_slots`` -- broker minutes
+    when exact, else the exchange's own day open/high/low with the LTP at that
+    close (see ``app/engine/sp_live.py``). Per stock:
 
-    ``slot_sp[i]`` is the SP of ONE candle running from 09:15 to that slot's
-    close: open of 09:15, highest high, lowest low, close of the slot -- the
-    same construction the engine uses for its timeframes (``fold`` / ``merge``),
-    with the same ``directional_sp`` and bias. So 09:20 == 5M, 09:25 == 10M,
-    09:30 == 15M, 09:45 == 30M and 10:15 == 1H, and the two views agree.
-    It is NOT the SP of the single 5-minute candle.
+      slot_long / slot_short  LONG and SHORT SP at each finished close
+      slot_sp                 the SP in the stock's bias (LONG if its first 5M
+                              candle closed up, SHORT if down; doji shifts on)
+      slot_ohlc               the cumulative candle behind each value
+      slot_src                broker | exchange | ticks
+      sp / long / short       the same at 5M/10M/15M/30M/1H (= slots 0/1/2/5/11)
+      live                    the forming value right now (until 10:15)
 
-    Only FINISHED 5M candles are returned for today; before the open / on a
-    weekend the candle books hold the last session (rehydrated on startup), so
-    the board shows that session's complete first hour instead of nothing.
-    Pure in-memory read (no DB), so it is cheap enough to poll.
+    Pure in-memory read (no DB); only floats, no candle folding per request.
     """
-    from app.engine.sp_math import bias_from_candle, directional_sp
+    from app.engine.sp_live import TF_SLOT
+    from app.engine.sp_math import BULLISH, BEARISH, long_short_sp, resolve_bias
 
     now = datetime.now(_IST)
-    sp_by_symbol = {}
+    rank_by_symbol = {}
     for ranked in orch.state.sp_view.get("sectors", {}).values():
         for s in ranked:
-            sp_by_symbol[s.symbol] = s
+            rank_by_symbol[s.symbol] = s.rank
 
     trade_date = None
     rows = []
     for inst in orch.instruments:
-        book = orch.books.get(inst.symbol)
-        candles = book.first_hour_candles(5) if book is not None else []
-        if candles:
-            day = candles[0].start.astimezone(_IST).date()
-            trade_date = max(trade_date, day) if trade_date else day
-            if day == now.date():
-                # drop the bucket that is still forming
-                candles = [c for c in candles if c.start.astimezone(_IST) + timedelta(minutes=5) <= now]
+        r = orch.resolved_slots(inst.symbol, now)
+        if r["date"] is not None:
+            trade_date = max(trade_date, r["date"]) if trade_date else r["date"]
+        done = r["done"]
+        slots = r["slots"][:done]
 
-        stock_sp = sp_by_symbol.get(inst.symbol)
-        bias = stock_sp.bias if stock_sp is not None else None
-        if bias is None and candles:
-            bias = bias_from_candle(candles[0].open, candles[0].close)
-        bias = bias or "bullish"
+        oc = {tf: (slots[i][0], slots[i][3]) for tf, i in TF_SLOT.items() if i < done and slots[i]}
+        live = r["live"]
+        if not oc and live is not None:
+            oc = {"5M": (live[0], live[3])}  # first 5M still forming: provisional bias
+        bias = resolve_bias(oc) if oc else BULLISH
+
+        slot_long, slot_short, slot_sp, slot_ohlc = [], [], [], []
+        for c in slots:
+            if c is None:
+                slot_long.append(None); slot_short.append(None); slot_sp.append(None); slot_ohlc.append(None)
+                continue
+            lo, sh = long_short_sp(c[1], c[2], c[3])
+            slot_long.append(lo)
+            slot_short.append(sh)
+            slot_sp.append(sh if bias == BEARISH else lo)
+            slot_ohlc.append([round(x, 2) for x in c])
+
+        def _tf(arr):
+            return {tf: arr[i] for tf, i in TF_SLOT.items() if i < done and arr[i] is not None}
+
+        live_body = None
+        if live is not None:
+            lo, sh = long_short_sp(live[1], live[2], live[3])
+            live_body = {
+                "slot": r["live_slot"],
+                "long": lo,
+                "short": sh,
+                "sp": sh if bias == BEARISH else lo,
+                "ohlc": [round(x, 2) for x in live],
+            }
 
         if inst.is_nifty:
             category = "NIFTY"
@@ -290,15 +313,18 @@ def build_sp_structure_payload(orch) -> dict:
                 "is_nifty": inst.is_nifty,
                 "is_liquid": inst.is_liquid,
                 "bias": bias,
-                "sp": dict(stock_sp.sp) if stock_sp is not None else {},
-                "rank": stock_sp.rank if stock_sp is not None else None,
+                "sp": _tf(slot_sp),
+                "long": _tf(slot_long),
+                "short": _tf(slot_short),
+                "rank": rank_by_symbol.get(inst.symbol),
                 "pct_change": round(orch.pct_changes.get(inst.symbol, 0.0), 2),
                 "last_price": orch.last_prices.get(inst.symbol, 0.0),
-                "candles": [
-                    {"o": round(c.open, 2), "h": round(c.high, 2), "l": round(c.low, 2), "c": round(c.close, 2)}
-                    for c in candles
-                ],
-                "slot_sp": _cumulative_slot_sp(candles, bias, directional_sp),
+                "slot_sp": slot_sp,
+                "slot_long": slot_long,
+                "slot_short": slot_short,
+                "slot_ohlc": slot_ohlc,
+                "slot_src": r["src"][:done],
+                "live": live_body,
             }
         )
 
@@ -312,24 +338,3 @@ def build_sp_structure_payload(orch) -> dict:
         "count": len(rows),
         "stocks": rows,
     }
-
-
-def _cumulative_slot_sp(candles: list, bias: str, directional_sp) -> list:
-    """SP from 09:15 up to each 5M close, placed by the candle's slot.
-
-    A missing 5M bucket (no ticks) leaves None in its slot instead of shifting
-    later values left; the running 09:15 candle simply carries on.
-    """
-    open_minute = 9 * 60 + 15
-    out: list = [None] * len(SP_STRUCTURE_SLOTS)
-    last = -1
-    running = None
-    for c in candles:
-        t = c.start.astimezone(_IST)
-        idx = (t.hour * 60 + t.minute - open_minute) // 5
-        if not 0 <= idx < len(out):
-            continue
-        running = c if running is None else running.merge(c)
-        out[idx] = directional_sp(running.high, running.low, running.close, bias)
-        last = max(last, idx)
-    return out[: last + 1]

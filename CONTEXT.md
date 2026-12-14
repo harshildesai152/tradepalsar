@@ -56,6 +56,11 @@ Three ranking rules, in order:
 SP "first" candles are **cumulative from the open**, not rolling:
 5M = 09:15–09:20, 10M = 09:15–09:25, 15M = 09:15–09:30, 30M = 09:15–09:45,
 1H = 09:15–10:15. See `aggregator.py`.
+Exact values come from `sp_live.py`: the 09:15-to-now candle IS the day candle,
+so it is read from the exchange's own day open/high/low in every SNAP tick
+(+ LTP as close), snapshotted at each 5M close; broker 1-min candles win when a
+reconcile made the whole window exact. LONG = (C−L)/(H−L)×100, SHORT =
+(H−C)/(H−L)×100, each rounded half-up to a whole number.
 
 Also produces an Overall Top-30 across sectors with NIFTY / NON-NIFTY /
 NON-NIFTY-LIQUID tabs (10 each).

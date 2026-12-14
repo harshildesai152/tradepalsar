@@ -1,15 +1,15 @@
-"""GET /api/sp/structure body: per-stock SP per timeframe + the first hour's
-twelve 5M candles with the SP of each, using the engine's own bias."""
+"""GET /api/sp/structure body: LONG and SHORT SP of the 09:15-to-close candle
+at every 5M close of the first hour, from the exact sources (sp_live)."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 from app.api import payloads
 from app.api.payloads import SP_STRUCTURE_SLOTS, build_sp_structure_payload
 from app.core.timeframes import IST
-from app.engine.sp_math import directional_sp
+from app.engine.sp_live import SpTracker, resolve_slots
+from app.engine.sp_math import long_short_sp
 from app.models.domain import Instrument, StockSP
-from app.core.timeframes import Timeframe
 from tests.conftest import DAY, book_from_minutes, minute_candle
 
 
@@ -24,77 +24,69 @@ def _first_hour(symbol: str, up: bool) -> list:
     return out
 
 
-def _orch(stocks: dict[str, bool], sp_bias: dict[str, str] | None = None):
+def _orch(stocks: dict[str, bool], ranks: dict[str, int] | None = None, tracker=None):
     instruments = [Instrument(symbol=s, token=str(i), sector="IT", is_nifty=(i == 0)) for i, s in enumerate(stocks)]
     books = {s: book_from_minutes(s, _first_hour(s, up)) for s, up in stocks.items()}
-    ranked = [
-        StockSP(symbol=s, sector="IT", sp={"5M": 90.0, "1H": 80.0}, bias=b, rank=k + 1)
-        for k, (s, b) in enumerate((sp_bias or {}).items())
-    ]
+    ranked = [StockSP(symbol=s, sector="IT", sp={}, bias="bullish", rank=r) for s, r in (ranks or {}).items()]
     state = SimpleNamespace(sp_view={"sectors": {"IT": ranked}, "active_timeframe": "1H"}, sp_finalized=True, updated_at=None)
-    return SimpleNamespace(instruments=instruments, books=books, state=state, pct_changes={}, last_prices={})
+    tracker = tracker or SpTracker()
+    orch = SimpleNamespace(instruments=instruments, books=books, state=state, pct_changes={}, last_prices={}, sp_tracker=tracker)
+    orch.resolved_slots = lambda sym, now=None: resolve_slots(books.get(sym), tracker, sym, now or datetime.now(IST))
+    return orch
+
+
+def _cum(minutes, upto):
+    part = [c for c in minutes if c.start < upto]
+    return part[0].open, max(c.high for c in part), min(c.low for c in part), part[-1].close
 
 
 def test_slots_are_the_twelve_5m_closes_of_the_first_hour():
     assert SP_STRUCTURE_SLOTS[0] == "09:20" and SP_STRUCTURE_SLOTS[-1] == "10:15" and len(SP_STRUCTURE_SLOTS) == 12
 
 
-def test_previous_session_returns_all_twelve_candles_with_engine_bias():
-    body = build_sp_structure_payload(_orch({"INFY": True}, {"INFY": "bullish"}))
+def test_every_slot_has_long_and_short_of_the_0915_cumulative_candle():
+    body = build_sp_structure_payload(_orch({"INFY": True}, {"INFY": 1}))
     assert body["trade_date"] == DAY.date().isoformat() and body["is_today"] is False
     row = body["stocks"][0]
-    assert row["category"] == "NIFTY" and row["rank"] == 1 and row["sp"]["1H"] == 80.0
-    assert len(row["candles"]) == 12 and len(row["slot_sp"]) == 12
-    c = row["candles"][0]
-    assert row["slot_sp"][0] == directional_sp(c["h"], c["l"], c["c"], "bullish")
-
-
-def _cumulative(cs, i):
-    """09:15 -> slot i as one candle: highest high, lowest low, close of slot i."""
-    part = cs[: i + 1]
-    return max(x["h"] for x in part), min(x["l"] for x in part), part[-1]["c"]
-
-
-def test_regular_slot_sp_is_cumulative_from_0915_not_the_single_candle():
-    orch = _orch({"INFY": True}, {"INFY": "bullish"})
-    row = build_sp_structure_payload(orch)["stocks"][0]
-    cs = row["candles"]
+    assert row["category"] == "NIFTY" and row["rank"] == 1 and row["bias"] == "bullish"
+    mins = _first_hour("INFY", True)
     for i in range(12):
-        h, l, c = _cumulative(cs, i)
-        assert row["slot_sp"][i] == directional_sp(h, l, c, "bullish")
-    # 09:35 uses 09:15-09:35 (4 candles), not just the 09:30-09:35 candle
-    h, l, c = _cumulative(cs, 3)
-    assert (h, l) != (cs[3]["h"], cs[3]["l"])
-    # and the cumulative slots equal the engine's own timeframe candles
-    book = orch.books["INFY"]
-    for tf, slot in [("5M", 0), ("10M", 1), ("15M", 2), ("30M", 5), ("1H", 11)]:
-        first = book.first_candle(next(t for t in Timeframe if t.value == tf))
-        assert row["slot_sp"][slot] == directional_sp(first.high, first.low, first.close, "bullish")
+        o, h, l, c = _cum(mins, IST.localize(DAY.replace(hour=9, minute=20)) + timedelta(seconds=300 * i))
+        lo, sh = long_short_sp(h, l, c)
+        assert row["slot_long"][i] == lo and row["slot_short"][i] == sh
+        assert row["slot_ohlc"][i] == [o, h, l, c]
+        assert row["slot_sp"][i] == lo  # bullish bias -> LONG
+    assert row["slot_src"] == ["broker"] * 12
+    for tf, i in [("5M", 0), ("10M", 1), ("15M", 2), ("30M", 5), ("1H", 11)]:
+        assert row["sp"][tf] == row["slot_sp"][i]
+        assert row["long"][tf] == row["slot_long"][i] and row["short"][tf] == row["slot_short"][i]
 
 
-def test_bearish_bias_uses_inverted_sp_and_falls_back_to_first_candle():
-    body = build_sp_structure_payload(_orch({"TCS": False, "WIPRO": False}, {"TCS": "bearish"}))
-    tcs, wipro = body["stocks"]
-    h, l, c = _cumulative(tcs["candles"], 3)
-    assert tcs["bias"] == "bearish" and tcs["slot_sp"][3] == directional_sp(h, l, c, "bearish")
-    # WIPRO has no SP snapshot yet -> bias comes from its own first 5M candle (red)
-    assert wipro["bias"] == "bearish" and wipro["sp"] == {} and wipro["rank"] is None
+def test_bearish_bias_shows_short_sp():
+    row = build_sp_structure_payload(_orch({"TCS": False}))["stocks"][0]
+    assert row["bias"] == "bearish"
+    assert row["slot_sp"] == row["slot_short"] and row["rank"] is None
 
 
-def test_today_drops_the_5m_candle_that_is_still_forming(monkeypatch):
+def test_today_only_closed_slots_plus_live_value(monkeypatch):
     class _Now(datetime):
         @classmethod
         def now(cls, tz=None):
             return IST.localize(DAY.replace(hour=9, minute=42))
 
     monkeypatch.setattr(payloads, "datetime", _Now)
-    row = build_sp_structure_payload(_orch({"INFY": True}))["stocks"][0]
-    # 09:15-09:40 finished (5 candles); 09:40-09:45 is still forming at 09:42
-    assert len(row["candles"]) == 5 and len(row["slot_sp"]) == 5
+    t = SpTracker()
+    t.on_quote("INFY", IST.localize(DAY.replace(hour=9, minute=41, second=50)), 1027, 1000, 1027.5, 999.5)
+    row = build_sp_structure_payload(_orch({"INFY": True}, tracker=t))["stocks"][0]
+    # 09:20 ... 09:40 finished (5 values); 09:45 still forming at 09:42
+    assert len(row["slot_sp"]) == 5 and "30M" not in row["sp"]
+    assert row["live"]["slot"] == 5
+    assert (row["live"]["long"], row["live"]["short"]) == long_short_sp(1027.5, 999.5, 1027)
 
 
 def test_stock_without_candles_is_listed_empty():
     orch = _orch({"INFY": True})
     orch.instruments.append(Instrument(symbol="NEWCO", token="9", sector="AUTO", is_liquid=True))
     row = build_sp_structure_payload(orch)["stocks"][-1]
-    assert row["symbol"] == "NEWCO" and row["candles"] == [] and row["slot_sp"] == [] and row["category"] == "NON_NIFTY_LIQUID"
+    assert row["symbol"] == "NEWCO" and row["slot_sp"] == [] and row["slot_long"] == [] and row["category"] == "NON_NIFTY_LIQUID"
+    assert row["live"] is None

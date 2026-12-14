@@ -27,13 +27,32 @@ def base_sp(high: float, low: float, close: float) -> float:
 
 
 def round_sp(value: float) -> float:
-    """Round SP to the nearest integer (frac >= 0.5 rounds up, else rounds down)."""
+    """Round SP to the nearest integer (frac >= 0.5 rounds up, else rounds down).
+
+    Prices come in paise steps, so binary floats can land a hair under an exact
+    .5 (e.g. 45.4999999999 for a true 45.5) and round the wrong way. Snap to 9
+    decimals first so an exact half always rounds up, like a manual calculation.
+    """
+    value = round(value, 9)
     return float(math.floor(value) + (1 if value - math.floor(value) >= 0.5 else 0))
 
 
 def sp(high: float, low: float, close: float) -> float:
     """Bullish (positive-sector) SP, rounded per the strategy rule."""
     return round_sp(base_sp(high, low, close))
+
+
+def long_short_sp(high: float, low: float, close: float) -> tuple[float, float]:
+    """(LONG SP, SHORT SP) of one candle, each rounded to a whole number.
+
+    LONG  = (Close - Low)  / (High - Low) * 100  -- how near the close is to the high
+    SHORT = (High - Close) / (High - Low) * 100  -- how near the close is to the low
+    A zero-range candle has no position inside its range: both are 0.
+    """
+    if high - low <= 0:
+        return 0.0, 0.0
+    b = base_sp(high, low, close)
+    return round_sp(b), round_sp(100.0 - b)
 
 
 def bearish_sp(high: float, low: float, close: float) -> float:

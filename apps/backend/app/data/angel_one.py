@@ -218,6 +218,9 @@ class AngelOneDataSource:
         self._fut_close_cache: dict[tuple, dict] = {}
         # Stock price-token quotes from the WS: symbol -> {ltp, close, high, low, as_of}.
         self._ws_quote: dict[str, dict] = {}
+        # Set by the app: receives (symbol, exchange_ts, ltp, day_open,
+        # day_high, day_low) for every stock price tick (exact SP tracker).
+        self.on_day_quote = None
         # Last REST answers, used to fill the few entries the WS has not sent
         # (e.g. an index Angel does not stream) between REST refreshes.
         self._rest_indices: tuple[float, dict] | None = None   # (monotonic, data)
@@ -1714,6 +1717,23 @@ class AngelOneDataSource:
                 "low": px(tick, "low_price_of_the_day"),
                 "as_of": now_ist,
             }
+            # Exact SP: the 09:15-to-now candle is the exchange's own day
+            # candle (day open/high/low + LTP), stamped with the exchange clock.
+            cb = self.on_day_quote
+            if cb is not None and minute_start is not None:
+                raw_ts = tick.get("exchange_timestamp")
+                try:
+                    xts = datetime.fromtimestamp(int(raw_ts) / 1000.0, tz=timezone.utc).astimezone(IST)
+                except (TypeError, ValueError, OverflowError, OSError):
+                    xts = None
+                if xts is not None:
+                    try:
+                        cb(symbol, xts, ltp,
+                           px(tick, "open_price_of_the_day"),
+                           px(tick, "high_price_of_the_day"),
+                           px(tick, "low_price_of_the_day"))
+                    except Exception:
+                        logger.exception("on_day_quote failed for %s", symbol)
             if exch == EXCH_NSE_FO:  # futures mode: the price token IS the future
                 self._ws_fut[symbol] = {
                     "ltp": ltp,
