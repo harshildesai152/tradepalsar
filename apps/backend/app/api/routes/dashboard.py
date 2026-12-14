@@ -138,7 +138,12 @@ async def dashboard_snapshot(request: Request):
             for s in orch.state.sector_strength
         ],
         "sp_finalized": orch.state.sp_finalized,
-        "breakout_count": len(orch.state.breakout_filter),
+        "breakout_count": sum(
+            1 for e in orch.state.breakout_filter if e.direction == "BREAKOUT"
+        ),
+        "breakdown_count": sum(
+            1 for e in orch.state.breakout_filter if e.direction == "BREAKDOWN"
+        ),
         "cz": cz_rows,
     }
 

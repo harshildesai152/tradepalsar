@@ -1236,7 +1236,7 @@ async def save_breakouts(entries: list) -> None:
     today = _today_ist()
     async with sm() as session:
         for e in entries:
-            direction = (
+            direction = getattr(e, "direction", None) or (
                 "BREAKDOWN" if e.one_hour_low and e.breakout_price < e.one_hour_low else "BREAKOUT"
             )
             stmt, idx = _upsert_stmt(models.BreakoutEvent, ["trade_date", "symbol"])
@@ -1386,7 +1386,7 @@ async def load_breakouts() -> list:
                 await session.execute(
                     select(models.BreakoutEvent)
                     .where(models.BreakoutEvent.trade_date == today)
-                    .order_by(models.BreakoutEvent.rank)
+                    .order_by(models.BreakoutEvent.breakout_time)
                 )
             )
             .scalars()
@@ -1404,6 +1404,7 @@ async def load_breakouts() -> list:
             breakout_time=row.breakout_time,
             current_price=row.breakout_price,  # caller should update from live prices
             rank=row.rank,
+            direction=row.direction or "BREAKOUT",
         )
         for row in rows
     ]

@@ -2,14 +2,18 @@
 
 This engine is completely separate from the CZ engine (Part 4). It watches the
 first-hour zone (09:15-10:15) and records when a stock's 1-minute candle closes
-above that zone's HIGH.
+above that zone's HIGH (breakout) or below its LOW (breakdown).
 
 Rules (Part 3):
   - 1H Zone = high/low of 09:15-10:15.
   - Breakout = any 1-MINUTE candle CLOSE > 1H zone HIGH, any time AFTER 10:15.
     No upper cutoff -- a break at 11:30 or 14:00 still counts.
-  - Direction is always UP (close > zone high), regardless of sector strength.
-  - Ranking is by BREAKOUT TIME (earliest = rank 1). 1H SP is shown only as
+  - Breakdown = any 1-MINUTE candle CLOSE < 1H zone LOW, same window.
+  - Only the stock's FIRST event of the day counts (one event per stock):
+    a stock that breaks out and later breaks down stays a breakout, and
+    vice versa. Sector strength does not change the direction.
+  - Ranking is by event TIME (earliest = rank 1), separately per direction,
+    so breakdowns never shift breakout ranks. 1H SP is shown only as
     reference and does NOT affect the order.
 """
 from __future__ import annotations
@@ -33,6 +37,7 @@ class BreakoutEntry(BaseModel):
     breakout_time: datetime
     current_price: float
     rank: int | None = None
+    direction: str = "BREAKOUT"  # "BREAKOUT" | "BREAKDOWN"
 
 
 def detect_breakout(
@@ -41,12 +46,12 @@ def detect_breakout(
     book: SymbolCandleBook,
     sector_is_bearish: bool,
 ) -> BreakoutEntry | None:
-    """Return a BreakoutEntry if this stock closed above its 1H zone high.
+    """Return a BreakoutEntry for this stock's FIRST break of its 1H zone.
 
-    Scans the 1-minute candles for the FIRST close above the zone HIGH any time
-    after 10:15 (no upper cutoff). Direction is always UP regardless of sector;
-    `sector_is_bearish` only picks the reference 1H SP value.
-    Returns None if no qualifying break occurs.
+    Scans the 1-minute candles after 10:15 (no upper cutoff) for the first
+    close above the zone HIGH (direction BREAKOUT) or below the zone LOW
+    (direction BREAKDOWN). `sector_is_bearish` only picks the reference 1H SP
+    value. Returns None if no qualifying break occurs.
     """
     zone = book.hour_candle(0)  # 09:15-10:15
     if zone is None:
@@ -56,26 +61,38 @@ def detect_breakout(
 
     for minute in book.minutes_after(BREAKOUT_WINDOW_START):
         if minute.close > zone.high:
-            return BreakoutEntry(
-                symbol=symbol,
-                sector=sector,
-                one_hour_sp=one_hour_sp,
-                one_hour_high=zone.high,
-                one_hour_low=zone.low,
-                breakout_price=minute.close,
-                breakout_time=minute.end,
-                current_price=book.last_price,
-            )
+            direction = "BREAKOUT"
+        elif minute.close < zone.low:
+            direction = "BREAKDOWN"
+        else:
+            continue
+        return BreakoutEntry(
+            symbol=symbol,
+            sector=sector,
+            one_hour_sp=one_hour_sp,
+            one_hour_high=zone.high,
+            one_hour_low=zone.low,
+            breakout_price=minute.close,
+            breakout_time=minute.end,
+            current_price=book.last_price,
+            direction=direction,
+        )
     return None
 
 
 def rank_breakouts(entries: list[BreakoutEntry]) -> list[BreakoutEntry]:
-    """Rank by breakout time ascending (earliest = rank 1). SP is NOT used."""
+    """Rank by event time ascending (earliest = rank 1), per direction.
+
+    Breakouts and breakdowns are numbered independently, so adding breakdowns
+    leaves every breakout's rank exactly as before. SP is NOT used.
+    """
     ordered = sorted(entries, key=lambda e: e.breakout_time)
+    counters: dict[str, int] = {}
     ranked: list[BreakoutEntry] = []
-    for i, e in enumerate(ordered):
+    for e in ordered:
         copy = e.model_copy()
-        copy.rank = i + 1
+        counters[e.direction] = counters.get(e.direction, 0) + 1
+        copy.rank = counters[e.direction]
         ranked.append(copy)
     return ranked
 

@@ -41,10 +41,66 @@ def test_bearish_sector_still_shows_upward_break():
     assert entry.breakout_price == 1210
 
 
-def test_downward_break_does_not_trigger():
-    # A close BELOW zone low is never a breakout, in any sector.
+def test_downward_break_is_a_breakdown():
+    # A close BELOW zone low is a BREAKDOWN (never a breakout), in any sector.
     book = _stock_with_breakout("SUNPHARMA", 1205, 1165, 1180, 10, 30, 1160)  # 1160 < 1165
-    assert detect_breakout("SUNPHARMA", "PHARMA", book, sector_is_bearish=True) is None
+    entry = detect_breakout("SUNPHARMA", "PHARMA", book, sector_is_bearish=True)
+    assert entry is not None
+    assert entry.direction == "BREAKDOWN"
+    assert entry.breakout_price == 1160
+    assert entry.one_hour_low == 1165
+
+
+def test_breakdown_in_bullish_sector():
+    book = _stock_with_breakout("TCS", 4000, 3950, 3990, 10, 40, 3940)
+    entry = detect_breakout("TCS", "IT", book, sector_is_bearish=False)
+    assert entry is not None and entry.direction == "BREAKDOWN"
+
+
+def test_close_equal_to_zone_low_is_not_breakdown():
+    book = _stock_with_breakout("EQ", 100, 90, 95, 10, 30, 90)
+    assert detect_breakout("EQ", "X", book, sector_is_bearish=False) is None
+
+
+def test_upward_breakout_direction_is_breakout():
+    book = _stock_with_breakout("OFSS", 10630, 10410, 10570, 10, 22, 10640)
+    assert detect_breakout("OFSS", "IT", book, sector_is_bearish=False).direction == "BREAKOUT"
+
+
+def test_only_first_event_counts():
+    # Breaks DOWN at 10:20, then UP at 10:40 -> stays a breakdown (first event).
+    minutes = fill_hour("FLIP", 9, 15, 10, 15, high=100, low=90, open_=90, close=95)
+    minutes.append(minute_candle("FLIP", 10, 20, 89, 89, 89, 89))
+    minutes.append(minute_candle("FLIP", 10, 40, 101, 101, 101, 101))
+    entry = detect_breakout("FLIP", "X", book_from_minutes("FLIP", minutes), False)
+    assert entry.direction == "BREAKDOWN"
+    assert entry.breakout_price == 89
+
+    # And the reverse: UP first, DOWN later -> stays a breakout.
+    minutes = fill_hour("FLOP", 9, 15, 10, 15, high=100, low=90, open_=90, close=95)
+    minutes.append(minute_candle("FLOP", 10, 20, 101, 101, 101, 101))
+    minutes.append(minute_candle("FLOP", 10, 40, 89, 89, 89, 89))
+    entry = detect_breakout("FLOP", "X", book_from_minutes("FLOP", minutes), False)
+    assert entry.direction == "BREAKOUT"
+
+
+def test_breakdowns_do_not_shift_breakout_ranks():
+    # A breakdown at 10:16 (earliest of all) must not push breakouts down.
+    infy = _stock_with_breakout("INFY", 1925, 1870, 1923, 10, 17, 1928)
+    ofss = _stock_with_breakout("OFSS", 10630, 10410, 10570, 10, 22, 10640)
+    down = _stock_with_breakout("DOWN", 100, 90, 95, 10, 16, 85)
+    down2 = _stock_with_breakout("DOWN2", 100, 90, 95, 10, 30, 80)
+    section = build_breakout_filter(
+        [("INFY", "IT", False), ("OFSS", "IT", False), ("DOWN", "X", False), ("DOWN2", "X", False)],
+        {"INFY": infy, "OFSS": ofss, "DOWN": down, "DOWN2": down2},
+    )
+    got = {(e.symbol, e.direction, e.rank) for e in section}
+    assert got == {
+        ("INFY", "BREAKOUT", 1),
+        ("OFSS", "BREAKOUT", 2),
+        ("DOWN", "BREAKDOWN", 1),
+        ("DOWN2", "BREAKDOWN", 2),
+    }
 
 
 def test_ranking_is_by_time_not_sp():
