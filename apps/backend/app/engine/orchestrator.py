@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 
 from app.core.timeframes import CZ_START, IST, Timeframe
 from app.engine.aggregator import SymbolCandleBook
 from app.engine.breakout_filter import build_breakout_filter
+from app.engine.sp_live import TF_SLOT, SpTracker, resolve_slots
 from app.engine.cz_engine import evaluate_symbol_cz, latest_cz_per_number, same_cz_zone
 from app.engine.sector_scope import (
     compute_sector_strength,
@@ -98,6 +99,8 @@ class Orchestrator:
         self._fallback_building: dict[str, dict] = {}
         # Serializes update_oi_analytics across worker threads.
         self._oi_lock = threading.Lock()
+        # Exact first-hour SP candles from the exchange's day OHLC (live ticks).
+        self.sp_tracker = SpTracker()
 
     # --- ingestion ------------------------------------------------------------
 
@@ -249,9 +252,42 @@ class Orchestrator:
             self.books,
             self.pct_changes,
             finalized,
+            self.cumulative_first_candles(),
         )
         self.state.sp_finalized = finalized
         self._touch()
+
+    def resolved_slots(self, symbol: str, now: datetime | None = None) -> dict:
+        """Best 09:15-to-close candle per 5M slot for one stock (sp_live)."""
+        return resolve_slots(
+            self.books.get(symbol), self.sp_tracker, symbol, now or datetime.now(IST)
+        )
+
+    def cumulative_first_candles(self) -> dict[str, dict]:
+        """symbol -> {timeframe label: Candle} for every CLOSED timeframe, from
+        the exact sources (broker minutes / exchange day OHLC). Timeframes not
+        closed yet are left to the book's own first candle."""
+
+        now = datetime.now(IST)
+        out: dict[str, dict] = {}
+        for inst in self.instruments:
+            r = self.resolved_slots(inst.symbol, now)
+            if r["date"] is None:
+                continue
+            per: dict = {}
+            for tf, idx in TF_SLOT.items():
+                c = r["slots"][idx]
+                if c is None:
+                    continue
+                start = IST.localize(datetime.combine(r["date"], time(9, 15)))
+                per[tf] = Candle(
+                    symbol=inst.symbol, start=start,
+                    end=start + timedelta(minutes=5 * (idx + 1)),
+                    open=c[0], high=c[1], low=c[2], close=c[3],
+                )
+            if per:
+                out[inst.symbol] = per
+        return out
 
     # --- Part 3: Breakout Filter (independent) --------------------------------
 

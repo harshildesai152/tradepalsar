@@ -24,18 +24,23 @@ def compute_stock_sp(
     book: SymbolCandleBook,
     category: StockCategory,
     pct_change: float,
+    cumulative: dict | None = None,
 ) -> StockSP:
     """Compute SP across every available timeframe for a single stock.
 
     The bias (bullish/bearish) is set ONCE from the stock's own 1st 5M candle
     (Close vs Open; doji shifts 5M->10M->15M->30M->1H) and applied UNCHANGED to
     every timeframe -- Part 2.3. It is NOT derived from the sector direction.
+
+    `cumulative` (timeframe label -> Candle) overrides the book's own first
+    candle with the exact 09:15-to-close candle from ``sp_live.resolve_slots``
+    (broker minutes or the exchange day OHLC) for every timeframe that closed.
     """
     # First candle (open, close) per timeframe -> resolve the fixed bias once.
     first_candles: dict[str, "object"] = {}
     oc_by_tf: dict[str, tuple[float, float]] = {}
     for tf in Timeframe:
-        candle = book.first_candle(tf)
+        candle = (cumulative or {}).get(tf.value) or book.first_candle(tf)
         if candle is not None:
             first_candles[tf.value] = candle
             oc_by_tf[tf.value] = (candle.open, candle.close)
@@ -115,6 +120,7 @@ def build_sp_snapshot(
     books: dict[str, SymbolCandleBook],
     pct_changes: dict[str, float],
     finalized: bool,
+    cumulative: dict | None = None,
 ) -> dict:
     """Produce the full SP view: per-sector rankings + overall top-30 + tabs.
 
@@ -131,6 +137,7 @@ def build_sp_snapshot(
             compute_stock_sp(
                 inst, book, _categorise(inst),
                 pct_changes.get(inst.symbol, 0.0),
+                (cumulative or {}).get(inst.symbol),
             )
         )
 

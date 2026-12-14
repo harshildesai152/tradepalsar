@@ -183,6 +183,15 @@ class SymbolCandleBook:
         end_minute = MARKET_OPEN.hour * 60 + MARKET_OPEN.minute + 60
         return aggregate_timeframe(self._slice(MARKET_OPEN, time(end_minute // 60, end_minute % 60)), minutes)
 
+    def first_hour_minutes(self) -> tuple[list[Candle], list[bool]]:
+        """09:15-10:15 one-minute candles of the latest trading date, and for
+        each whether it came from the broker (getCandleData) rather than ticks."""
+        end_minute = MARKET_OPEN.hour * 60 + MARKET_OPEN.minute + 60
+        minutes = self._slice(MARKET_OPEN, time(end_minute // 60, end_minute % 60))
+        with self._lock:
+            exact = [c.start in self._exact for c in minutes]
+        return minutes, exact
+
     # --- Parts 3 & 4: fixed hour candles ---------------------------------------
 
     def hour_candle(self, index: int) -> Candle | None:

@@ -180,6 +180,24 @@ def build_scheduler(
     async def _sp_30m_reconcile(): await _sp_reconcile(9,  45, False)
     async def _sp_1h_reconcile():  await _sp_reconcile(10, 15, True)
 
+    # Exact-SP slots (exchange day OHLC per 5M close) -> DB every minute of the
+    # first hour, so a restart inside it keeps the closed slots exact.
+    async def _save_sp_slots():
+        from app.core.config import get_settings
+        if not get_settings().persistence_enabled:
+            return
+        day, raw = orch.sp_tracker.dump()
+        if day is None or raw is None:
+            return
+        try:
+            from app.db.repository import set_system_setting
+            await set_system_setting(f"sp_slots:{day.isoformat()}", raw)
+        except Exception:
+            logger.exception("saving SP slots failed")
+
+    scheduler.add_job(_save_sp_slots, cron(hour=9, minute="16-59"), id="sp_slots_save_9", misfire_grace_time=50)
+    scheduler.add_job(_save_sp_slots, cron(hour=10, minute="0-20"), id="sp_slots_save_10", misfire_grace_time=50)
+
     scheduler.add_job(_sp_5m_reconcile,  cron(hour=9,  minute=21), id="sp_5m_reconcile",  misfire_grace_time=120)
     scheduler.add_job(_sp_10m_reconcile, cron(hour=9,  minute=26), id="sp_10m_reconcile", misfire_grace_time=120)
     scheduler.add_job(_sp_15m_reconcile, cron(hour=9,  minute=31), id="sp_15m_reconcile", misfire_grace_time=120)

@@ -1939,6 +1939,23 @@ async def lifespan(app: FastAPI):
             "features resume when the DB is reachable"
         )
 
+    # Exact SP: every stock tick carries the exchange's day open/high/low.
+    if hasattr(app.state.data_source, "on_day_quote"):
+        app.state.data_source.on_day_quote = orch.sp_tracker.on_quote
+    if settings.persistence_enabled:
+        try:
+            from app.core.timeframes import IST as _IST_SP
+            from app.db.repository import get_system_setting
+
+            from datetime import datetime as _dt_sp
+
+            _today = _dt_sp.now(_IST_SP).date()
+            _raw = await get_system_setting(f"sp_slots:{_today.isoformat()}")
+            if _raw:
+                logger.info("SP slots restored from DB: %d", orch.sp_tracker.load(_today, _raw))
+        except Exception:
+            logger.exception("SP slots restore failed (continuing)")
+
     # The scheduler runs jobs in a worker THREAD (no event loop there), so the
     # broadcast must be marshalled onto the main loop via call_soon_threadsafe --
     # asyncio.create_task() would raise "no running event loop" from the thread.
