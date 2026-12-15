@@ -1621,25 +1621,60 @@ async def load_stock_option_oi_day(
     return [_stock_oi_row(r) for r in rows]
 
 
+# Exactly the columns the Sectorial OI aggregation reads. This query covers a
+# WHOLE trading day for every stock (~200 symbols x a snapshot every few
+# minutes), so by the afternoon it is tens of thousands of rows. Selecting the
+# ORM entity built that many StockOptionOI instances per request and held them
+# in the session's identity map; on the 512 MB instance the request ran the
+# process out of memory and died with no response, which the browser reports as
+# "Network Error". Plain column rows carry the same data without the instances.
+_STOCK_OI_ALL_COLS = (
+    models.StockOptionOI.symbol,
+    models.StockOptionOI.bucket,
+    models.StockOptionOI.expiry,
+    models.StockOptionOI.strikes,
+    models.StockOptionOI.spot,
+    models.StockOptionOI.spot_prev,
+    models.StockOptionOI.fut,
+    models.StockOptionOI.call_oi,
+    models.StockOptionOI.put_oi,
+)
+
+
 async def load_stock_option_oi_all(trade_date: date, expiries: list[date] | None = None) -> list[dict]:
-    """Every stock's snapshot rows for a day (all symbols), time-ordered."""
+    """Every stock's snapshot rows for a day (all symbols), time-ordered.
+
+    Only the columns the sector aggregation needs (see _STOCK_OI_ALL_COLS);
+    call_val / put_val / fut_prev are not read by it and are left in the DB.
+    """
     sm = get_sessionmaker()
     async with sm() as session:
         def _q(use_expiry: bool):
-            stmt = _stock_oi_select().where(models.StockOptionOI.trade_date == trade_date)
+            stmt = select(*_STOCK_OI_ALL_COLS).where(
+                models.StockOptionOI.strikes.is_not(None),
+                models.StockOptionOI.trade_date == trade_date,
+            )
             if use_expiry and expiries:
                 stmt = stmt.where(models.StockOptionOI.expiry.in_(expiries))
             return stmt.order_by(models.StockOptionOI.bucket)
 
-        rows = (await session.execute(_q(True))).scalars().all()
+        rows = (await session.execute(_q(True))).all()
         if not rows and expiries:
-            rows = (await session.execute(_q(False))).scalars().all()
-    out = []
-    for r in rows:
-        d = _stock_oi_row(r)
-        d["symbol"] = r.symbol
-        out.append(d)
-    return out
+            rows = (await session.execute(_q(False))).all()
+    return [
+        {
+            "symbol": r.symbol,
+            "bucket": to_ist(r.bucket),
+            "expiry": r.expiry,
+            "strikes": r.strikes,
+            "spot": float(r.spot or 0),
+            "spot_prev": float(r.spot_prev or 0),
+            "fut": float(r.fut or 0),
+            "call_oi": float(r.call_oi or 0),
+            "put_oi": float(r.put_oi or 0),
+        }
+        for r in rows
+    ]
 
 
 def _baseline_dict(r) -> dict:

@@ -49,6 +49,8 @@ showed "Long (Put +)" on a bearish day. That is gone.
 """
 from __future__ import annotations
 
+import asyncio
+import time as _clock
 from datetime import date as _date, datetime, time as _time, timedelta, timezone
 from typing import Optional
 
@@ -105,12 +107,64 @@ def _parse_params(
     return d, t_from, t_to, expiries
 
 
+# One visit to the page asks for the sector list, then the selected sector's
+# detail and its intraday series, and the page re-polls while it is open. Each
+# of those used to load the WHOLE day for every stock and rebuild every sector
+# from scratch, so three full-day copies were alive at once; on the 512 MB
+# instance that ran the process out of memory mid-request and the browser, left
+# without a response, showed "Could not load sector OI. Network Error."
+#
+# The build depends only on the query (date, range, expiries), so the three
+# calls share one. The lock matters as much as the cache: the three requests
+# arrive together, and without it all three would miss and all three would
+# load. It also keeps two different ranges from building at the same time,
+# which is what the memory limit cannot take.
+_METRICS_CACHE: dict[tuple, tuple[float, Optional[dict]]] = {}
+_METRICS_LOCK = asyncio.Lock()
+_METRICS_CACHE_MAX = 2  # a full day is tens of MB; never hold more than a couple
+
+
+def _metrics_ttl() -> float:
+    # A bucket is only written every few minutes, so a few seconds of sharing
+    # costs no freshness. Reuses the live-OI TTL the rest of the app uses.
+    return max(5.0, float(get_settings().oi_bucket_live_ttl))
+
+
+def _cache_get(key: tuple) -> tuple[bool, Optional[dict]]:
+    hit = _METRICS_CACHE.get(key)
+    if hit and hit[0] > _clock.monotonic():
+        return True, hit[1]
+    _METRICS_CACHE.pop(key, None)
+    return False, None
+
+
+def _cache_put(key: tuple, value: Optional[dict]) -> None:
+    now = _clock.monotonic()
+    for k, (expires, _v) in list(_METRICS_CACHE.items()):
+        if expires <= now:
+            _METRICS_CACHE.pop(k, None)
+    while len(_METRICS_CACHE) >= _METRICS_CACHE_MAX:
+        _METRICS_CACHE.pop(next(iter(_METRICS_CACHE)))
+    _METRICS_CACHE[key] = (now + _metrics_ttl(), value)
+
+
 async def _metrics(d: _date, t_from: _time, t_to: _time, expiries: list[_date]) -> Optional[dict]:
-    rows = await load_stock_option_oi_all(d, expiries)
-    if not rows:
-        return None
-    bases = await load_stock_option_oi_baselines(expiries, before=d)
-    return build_metrics(rows, bases, t_from, t_to, STOCK_SECTOR_MAP)
+    key = (d, t_from, t_to, tuple(sorted(expiries)))
+    found, cached = _cache_get(key)
+    if found:
+        return cached
+    async with _METRICS_LOCK:
+        found, cached = _cache_get(key)  # another request may have built it while we waited
+        if found:
+            return cached
+        rows = await load_stock_option_oi_all(d, expiries)
+        if not rows:
+            _cache_put(key, None)
+            return None
+        bases = await load_stock_option_oi_baselines(expiries, before=d)
+        m = build_metrics(rows, bases, t_from, t_to, STOCK_SECTOR_MAP)
+        _cache_put(key, m)
+        return m
 
 
 def _as_of(m: Optional[dict]) -> Optional[str]:
