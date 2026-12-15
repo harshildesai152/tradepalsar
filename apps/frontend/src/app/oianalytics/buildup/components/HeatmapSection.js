@@ -435,8 +435,12 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     if (!base || base === 0 || cur === undefined) return null;
     return ((cur - base) / base) * 100;
   };
-  const pctTxt = (p, d = 1) =>
-    p == null || isNaN(p) ? '' : `${p >= 0 ? '+' : '−'}${Math.abs(p).toFixed(d)}%`;
+  // Whole-number % everywhere on this page (no decimals): +163.5% -> +164%.
+  const pctTxt = (p) => {
+    if (p == null || isNaN(p)) return '';
+    const r = Math.round(p);
+    return r === 0 ? '0%' : `${r > 0 ? '+' : '−'}${Math.abs(r)}%`;
+  };
 
   /* ---------- column totals (sum of the strikes shown) ---------- */
   const sumRows = (list, f) => list.reduce((acc, i) => acc + (f(i) || 0), 0);
@@ -500,7 +504,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     const safeB = Math.max(0, Math.min(c.b ?? 0, (D.NB || 1) - 1));
     const safeAPrev = Math.max(0, Math.min(Math.max(0, (c.a ?? 1) - 1), (D.NB || 1) - 1));
     const safeI = Math.max(0, Math.min(rIdx, (D.n || 1) - 1));
-    const pctSpan = (p) => (p != null ? `<span class="pct">${pctTxt(p, 2)}</span>` : '');
+    const pctSpan = (p) => (p != null ? `<span class="pct">${pctTxt(p)}</span>` : '');
 
     if (c.base) {
       showTip(
@@ -948,7 +952,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                           </>
                         )}
                       </span>
-                      {p != null && v !== 0 && <span className="pp">{pctTxt(Math.abs(p) < 0.05 ? 0 : p)}</span>}
+                      {p != null && v !== 0 && <span className="pp">{pctTxt(p)}</span>}
                     </span>
                   );
                 });

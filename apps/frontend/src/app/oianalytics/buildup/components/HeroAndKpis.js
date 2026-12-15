@@ -61,8 +61,8 @@ export function HeroAndKpis({ A, D, S }) {
             : 'var(--call)',
       }}
     >
-      {pc >= 0 ? '+' : '−'}
-      {Math.abs(pc).toFixed(2)}%
+      {Math.round(pc) === 0 ? '' : pc >= 0 ? '+' : '−'}
+      {Math.abs(Math.round(pc))}%
     </span>
   );
 

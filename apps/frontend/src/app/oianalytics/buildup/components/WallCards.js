@@ -62,7 +62,7 @@ export function WallCards({ A, D, S }) {
                   }}
                   title="Change against this strike's OI at 9:15"
                 >
-                  {pct === null ? '—' : `${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`}
+                  {pct === null ? '—' : Math.round(pct) === 0 ? '0%' : `${pct >= 0 ? '+' : '−'}${Math.abs(Math.round(pct))}%`}
                 </span>
               </div>
             </div>
