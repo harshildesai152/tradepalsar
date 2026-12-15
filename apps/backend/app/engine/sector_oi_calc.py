@@ -3,7 +3,10 @@
 Units: SHARES, exactly the numbers the Stock OI page shows for each stock.
     sector Put OI       = sum over the sector's stocks of their Put OI
     sector Put OI chg % = (sum of current - sum of previous close) / sum of previous close
-(same for Call). Before Dec 2026 each stock was multiplied by its spot price
+(same for Call). For a custom [t_from, t_to] the numerator is the change inside
+that window only, while the base stays the previous close; every stock of the
+sector is counted, forward-filled from its latest snapshot at or before t_to.
+Before Dec 2026 each stock was multiplied by its spot price
 (Rs notional), which produced figures like "Rs 11,613 Cr" that match nothing a
 trader can check. The spot price is now used ONLY for the sector price change.
 
@@ -76,18 +79,33 @@ def build_metrics(
         if sector not in sectors:
             continue
         srows.sort(key=lambda x: x["bucket"])
-        window = [r for r in srows if t_from <= _ist_t(r["bucket"]) <= t_to]
-        if not window:
-            continue
-        end_row = window[-1]
+        # Forward-fill, exactly like the intraday chart: a stock is represented by
+        # its LATEST row at or before t_to, not only by rows that happen to fall
+        # inside the window. The all-stocks sweep stamps every stock at the minute
+        # its own quotes arrived, so a short range (Last 5 / 10 / 15 mins) contains
+        # a row for only a few of them. Dropping the rest used to pull their
+        # previous-close OI out of the sector total too, so the % base shrank and
+        # the sector silently lost members; a range that straddled no sweep at all
+        # returned nothing. A stock with no new row simply did not move: it counts,
+        # with a change of zero, on its full previous-close base.
+        upto = [r for r in srows if _ist_t(r["bucket"]) <= t_to]
+        if not upto:
+            continue  # nothing stored for this stock at or before the range end
+        window = [r for r in upto if t_from <= _ist_t(r["bucket"])]
+        end_row = upto[-1]
         w = 1.0  # OI is summed in shares; price only weights the sector price change below
         px = end_row.get("spot") or end_row.get("fut") or 0.0
         prev, source = resolve_baseline(bases.get(sym), srows)
+        start_row = None
         if t_from <= SESSION_OPEN:
             start = prev
         else:
             before = [r for r in srows if _ist_t(r["bucket"]) < t_from]
-            start = parse_strikes(before[-1]["strikes"]) if before else prev
+            if before:
+                start_row = before[-1]
+                start = parse_strikes(start_row["strikes"])
+            else:
+                start = prev
         end = parse_strikes(end_row["strikes"])
 
         S = sectors[sector]
@@ -102,14 +120,19 @@ def build_metrics(
             S[f"{key}Unwinding"] += w * u
             S[f"{key}Cur"] += w * (p_tot + b + u)
 
-        spot, spot_prev = end_row.get("spot") or 0.0, end_row.get("spot_prev") or 0.0
+        spot = end_row.get("spot") or 0.0
+        # The price move must cover the SAME window as the OI change, or the bias
+        # compares a 15-minute OI move against a whole day of price. Mid-session
+        # ranges price off the last snapshot before the range; a range that starts
+        # at (or before) the open prices off the previous close, as it always did.
+        spot_base = (start_row.get("spot") or 0.0) if start_row is not None else (end_row.get("spot_prev") or 0.0)
         if px <= 0:
             excluded.append(sym)  # OI still counted; no price for the sector price change
-        if spot > 0 and spot_prev > 0:
+        if spot > 0 and spot_base > 0:
             # each stock's price move weighted by its option-OI notional (shares x price)
             oi_w = spot * (side_total(prev, "call") + side_total(prev, "put"))
             S["_pxw"] += oi_w
-            S["_pxsum"] += oi_w * (spot / spot_prev - 1) * 100
+            S["_pxsum"] += oi_w * (spot / spot_base - 1) * 100
 
         series.setdefault(sector, {})[sym] = {
             "w": w,
@@ -146,6 +169,11 @@ def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, 
     out = []
     cur = datetime.combine(d, t_from).replace(tzinfo=IST)
     end = min(datetime.combine(d, t_to).replace(tzinfo=IST), m["as_of"].astimezone(IST) if m["as_of"] else cur)
+    if end < cur:
+        # The newest stored snapshot predates the range: nothing moved inside it.
+        # The overview still reports the sector (flat, on its full base); there is
+        # simply no point on this chart's grid to draw.
+        return []
     # align to the 09:15-anchored grid
     offset = ((cur.hour * 60 + cur.minute) - (9 * 60 + 15)) % step
     if offset:

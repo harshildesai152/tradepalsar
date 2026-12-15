@@ -23,6 +23,16 @@ Aggregation (sums of the stocks' own OI, never an average of stock %):
   dPutOI_i is per strike vs the previous close (app/engine/stock_oi_calc.py).
   Note: low-priced stocks carry more shares, so they weigh more in the sum.
 
+Custom time range (from / to):
+  dPutOI_i is the change INSIDE the range (the snapshot at or before `to` minus
+  the one at or before `from`); the % base stays the previous close, exactly as
+  on the Stock OI page. Every stock of the sector counts in both, forward-filled
+  from its own latest snapshot: the all-stocks sweep stamps each stock at the
+  minute its quotes arrived, so a short range (Last 5 / 10 / 15 mins) holds a row
+  for only some of them, and a stock with no new row simply did not move. The
+  sector price change is measured over the same range, so the bias compares like
+  with like.
+
 Only the sectors in STOCK_OI_SECTORS are collected and returned: one Angel
 account cannot refresh the full chain of every F&O stock in time.
 

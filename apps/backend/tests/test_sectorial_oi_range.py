@@ -104,3 +104,96 @@ def test_premium_rise_alone_is_not_oi_change():
     ]
     s = build_metrics(rows, {"CCC": _base({"500": [100, 100, 10, 10]})}, time(9, 15), time(15, 30), MAP)["sectors"]["BANK"]
     assert s["putPct"] == 0 and s["callPct"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Custom (short) time ranges. The all-stocks sweep stamps each stock at the
+# minute ITS quotes arrived, so a "Last 5 / 10 / 15 mins" window holds a row for
+# only some of them. Every stock must still count, on its full previous-close
+# base; a stock that did not report simply did not move.
+# ---------------------------------------------------------------------------
+
+STAGGER_MAP = {"AAA": "IT", "BBB": "IT", "CCC": "IT"}
+
+
+def _stagger_rows():
+    """AAA reports at :02, BBB at :07, CCC at :12 - never in the same bucket."""
+    plan = [
+        (9, 15, (1000, 1000), (2000, 2000), (3000, 3000)),
+        (9, 45, (1020, 1050), (2010, 2100), (3050, 3150)),
+        (10, 2, (1040, 1100), None, None),
+        (10, 7, (1040, 1100), (2030, 2200), None),
+        (10, 12, None, (2030, 2200), (3100, 3300)),
+        (10, 27, (1060, 1180), (2040, 2260), (3140, 3420)),
+    ]
+    out = []
+    for h, m, *vals in plan:
+        for sym, v in zip(("AAA", "BBB", "CCC"), vals):
+            if v:
+                out.append(_row(sym, h, m, {"100": [v[0], v[1], 0, 0]}, 100))
+    out.sort(key=lambda r: r["bucket"])
+    return out
+
+
+STAGGER_BASES = {
+    "AAA": _base({"100": [1000, 1000, 0, 0]}),
+    "BBB": _base({"100": [2000, 2000, 0, 0]}),
+    "CCC": _base({"100": [3000, 3000, 0, 0]}),
+}
+STAGGER_PUT_BASE = 1000 + 2000 + 3000
+
+
+def test_short_range_keeps_every_stock_and_its_full_pct_base():
+    # 10:00-10:10 holds a row for AAA (10:02, 10:07) and BBB (10:07) but not CCC.
+    s = build_metrics(_stagger_rows(), STAGGER_BASES, time(10, 0), time(10, 10), STAGGER_MAP)["sectors"]["IT"]
+    assert s["stocks"] == 3                      # CCC is not dropped
+    assert s["putPrev"] == STAGGER_PUT_BASE      # ... so the % base is the whole sector
+    # AAA 1050 -> 1100 (+50), BBB 2100 -> 2200 (+100), CCC did not report (0)
+    assert s["putBuildup"] == 150 and s["putUnwinding"] == 0
+    assert abs(s["putPct"] - 150 / 6000 * 100) < 1e-9
+
+
+def test_range_with_no_snapshot_is_flat_not_empty():
+    # 10:13-10:20 straddles no sweep at all: the sector is unchanged, not missing.
+    s = build_metrics(_stagger_rows(), STAGGER_BASES, time(10, 13), time(10, 20), STAGGER_MAP)["sectors"]["IT"]
+    assert s["stocks"] == 3
+    assert s["putPrev"] == STAGGER_PUT_BASE and s["callPrev"] == STAGGER_PUT_BASE
+    assert s["putBuildup"] == 0 and s["putUnwinding"] == 0
+    assert s["putPct"] == 0 and s["callPct"] == 0
+
+
+def test_each_range_reports_only_its_own_movement():
+    rows = _stagger_rows()
+    day = build_metrics(rows, STAGGER_BASES, time(9, 15), time(15, 30), STAGGER_MAP)["sectors"]["IT"]
+    win = build_metrics(rows, STAGGER_BASES, time(10, 0), time(10, 30), STAGGER_MAP)["sectors"]["IT"]
+    # whole day: 1180 + 2260 + 3420 - 6000 = +860
+    assert day["putBuildup"] + day["putUnwinding"] == 860
+    # 10:00 onwards starts from the 09:45 snapshot: 6300 -> 6860 = +560
+    assert win["putBuildup"] + win["putUnwinding"] == 560
+    assert win["putPrev"] == day["putPrev"] == STAGGER_PUT_BASE  # same base, different numerator
+
+
+def test_price_change_is_measured_over_the_selected_range():
+    rows = [
+        _row("AAA", 9, 15, {"100": [1000, 1000, 0, 0]}, 100, 100),
+        _row("AAA", 10, 0, {"100": [1000, 1000, 0, 0]}, 110, 100),
+        _row("AAA", 10, 30, {"100": [1000, 1000, 0, 0]}, 121, 100),
+    ]
+    bases = {"AAA": _base({"100": [1000, 1000, 0, 0]})}
+    day = build_metrics(rows, bases, time(9, 15), time(15, 30), {"AAA": "IT"})["sectors"]["IT"]
+    win = build_metrics(rows, bases, time(10, 15), time(15, 30), {"AAA": "IT"})["sectors"]["IT"]
+    assert abs(day["priceChgPct"] - 21.0) < 1e-9   # 121 vs the previous close, 100
+    assert abs(win["priceChgPct"] - 10.0) < 1e-9   # 121 vs 110, the 10:00 snapshot
+
+
+def test_intraday_chart_matches_the_overview_on_a_short_range():
+    m = build_metrics(_stagger_rows(), STAGGER_BASES, time(10, 0), time(10, 30), STAGGER_MAP)
+    pts = intraday_points(m, "IT", date(2026, 12, 2), time(10, 0), time(10, 30), step=5)
+    s = m["sectors"]["IT"]
+    assert pts[-1]["put"] == round(s["putBuildup"] + s["putUnwinding"], 2)
+    assert pts[-1]["call"] == round(s["callBuildup"] + s["callUnwinding"], 2)
+
+
+def test_intraday_chart_is_empty_when_no_snapshot_falls_in_the_range():
+    m = build_metrics(_stagger_rows(), STAGGER_BASES, time(10, 13), time(10, 20), STAGGER_MAP)
+    assert intraday_points(m, "IT", date(2026, 12, 2), time(10, 13), time(10, 20), step=5) == []

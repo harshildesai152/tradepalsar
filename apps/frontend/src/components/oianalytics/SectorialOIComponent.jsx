@@ -60,6 +60,7 @@ const MARKET_CLOSE = "15:30"; // exchange close: the timeline never goes past it
 const BUCKET_MIN = 1;          // rows are stamped with the IST minute their quotes arrived (all-stocks sweep every ~15 min)
 const MAX_JOIN_MIN = 35;       // a longer gap between two chart points means the feed stopped: break the line
 const BAR_MAX_PX = 176; // pixel height of the largest bar on either side
+const MIN_PLOT_PX = 30; // smallest plot area a side keeps, so the 0% line never sits on the labels
 const LAB_PX = 52;      // room for the sector name + percentage pill at each bar tip
 const GUTTER_PX = 54;   // left gutter for the % axis
 const NAME_ROW_PX = 24; // row under the plot that holds every sector name (same position for all)
@@ -392,14 +393,23 @@ export function buildMixed(rows, order, mode = "both") {
 
 export const pctOfItem = (it) => (it.kind === "put" ? it.row.putPct : it.row.callPct);
 
+// The biggest bar above the 0% line and the biggest one below it, separately.
+// ONE shared scale (the larger of the two) still sets every bar's height, so the
+// two sides stay directly comparable; the halves are only given the room their
+// own side actually uses, instead of both reserving the full scale. Without this
+// a day like "+3.1% above, -0.3% below" leaves the whole lower half empty.
+export function sideMagnitudes(columns) {
+  let up = 0, down = 0;
+  columns.flatMap((c) => c.slots || [c]).forEach((s) => {
+    if (s.up) up = Math.max(up, Math.abs(pctOfItem(s.up)));
+    if (s.down) down = Math.max(down, Math.abs(pctOfItem(s.down)));
+  });
+  return { up, down, max: Math.max(up, down) || 1 };
+}
+
 // One shared scale so bar heights are comparable across both sides.
 export function maxMagnitude(columns) {
-  let m = 0;
-  columns.flatMap((c) => c.slots || [c]).forEach(({ up, down }) => {
-    if (up) m = Math.max(m, Math.abs(pctOfItem(up)));
-    if (down) m = Math.max(m, Math.abs(pctOfItem(down)));
-  });
-  return m || 1;
+  return sideMagnitudes(columns).max;
 }
 
 /* ---------- formatting -------------------------------------------------- */
@@ -471,7 +481,8 @@ const COLORS = {
   card: "#FFFFFF",
 };
 
-// Sector overview (Step 1) palette: vivid bars on soft tracks.
+// Sector overview (Step 1) palette: vivid bars on the plain card (putTrack / callTrack
+// are the soft fills used by the sector detail cards, not by the overview chart).
 const S1 = {
   put: "#00C48C", putText: "#00875A", putSoft: "#E3F8EE", putTrack: "#EAFBF4",
   call: "#FF3B63", callText: "#E0113F", callSoft: "#FFE8EC", callTrack: "#FFF1F4",
@@ -554,12 +565,11 @@ const CSS = `
 .tp-half.down .tp-lab .tp-nm{order:2}
 .tp-half{position:relative}
 .tp-lab{position:relative;z-index:1}
-.tp-track{position:absolute;left:50%;transform:translateX(-50%);width:62%;max-width:52px;height:${BAR_MAX_PX}px;z-index:0;pointer-events:none}
-.tp-track.up{bottom:0;border-radius:12px 12px 0 0}
-.tp-track.down{top:0;border-radius:0 0 12px 12px}
-.tp-track.put{background:${S1.putTrack}}
-.tp-track.call{background:${S1.callTrack}}
-.tp-pair .tp-track{width:80%;max-width:30px}
+/* No soft "track" behind the bars. It used to be a full ${BAR_MAX_PX}px block, so every
+   bar - even a -0.0% one - painted a green or red column across the whole plot;
+   with 15 sectors x 2 sides the chart read as a wall of shades and the real bars
+   were lost in it. The dashed gridlines, the 0% line and the % pill already give
+   the scale, so the bars now sit on the plain card. */
 .tp-bar{position:relative;z-index:1;width:62%;max-width:52px;min-height:5px;transition:height .35s ease,filter .15s;animation:tpgrow .6s cubic-bezier(.2,.8,.2,1) both;animation-delay:var(--d,0s)}
 .tp-bar.up{border-radius:12px 12px 0 0;transform-origin:50% 100%}
 .tp-bar.down{border-radius:0 0 12px 12px;transform-origin:50% 0}
@@ -754,7 +764,6 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, tag, 
       onMouseLeave={onLeave}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}
     >
-      <div className={`tp-track ${side} ${kind}`} aria-hidden="true" />
       {isUp && label}
       <div className={`tp-bar ${side} ${kind}`} style={{ height: h, "--d": `${idx * 0.04}s` }} />
       {!isUp && label}
@@ -767,9 +776,16 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   const plotRef = useRef(null);
   const mix = view === "mix";
   const grouped = !!(columns[0] && columns[0].slots); // sector-aligned data comes as groups
-  const max = useMemo(() => maxMagnitude(columns), [columns]);
-  const half = BAR_MAX_PX + LAB_PX;
+  const mags = useMemo(() => sideMagnitudes(columns), [columns]);
+  const max = mags.max;
   const px = (t) => (t / max) * BAR_MAX_PX;
+  // Same pixels-per-% on both sides, but each side is only as tall as its own
+  // biggest bar (plus the label row), so an all-positive day does not leave an
+  // empty lower half. MIN_PLOT_PX keeps the 0% line off the labels.
+  const upPlot = Math.max(px(mags.up), MIN_PLOT_PX);
+  const downPlot = Math.max(px(mags.down), MIN_PLOT_PX);
+  const upHalf = upPlot + LAB_PX;
+  const downHalf = downPlot + LAB_PX;
   const barH = (it) => (Math.abs(pctOfItem(it)) / max) * BAR_MAX_PX;
   const step = niceStep(max / 4);
   const ticks = [];
@@ -793,17 +809,22 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   return (
     <div className="tp-scroll">
       <div className="tp-plot" ref={plotRef}
-        style={{ height: half * 2 + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${LAB_PX}px` }}
+        style={{ height: upHalf + downHalf + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${LAB_PX}px` }}
         onMouseLeave={leave}>
-        <div className="tp-zone up" style={{ height: half, "--z": zone(kinds.up) }} />
-        <div className="tp-zone down" style={{ top: half, height: half, "--z": zone(kinds.down) }} />
+        <div className="tp-zone up" style={{ height: upHalf, "--z": zone(kinds.up) }} />
+        <div className="tp-zone down" style={{ top: upHalf, height: downHalf, "--z": zone(kinds.down) }} />
         {ticks.map((v) => (
+          // a gridline is drawn only on the side that reaches that far
           <div key={v}>
-            <div className="tp-grid" style={{ top: half - px(v) }}><span className="num">+{v}%</span></div>
-            <div className="tp-grid" style={{ top: half + px(v) }}><span className="num">-{v}%</span></div>
+            {px(v) <= upPlot + 0.5 && (
+              <div className="tp-grid" style={{ top: upHalf - px(v) }}><span className="num">+{v}%</span></div>
+            )}
+            {px(v) <= downPlot + 0.5 && (
+              <div className="tp-grid" style={{ top: upHalf + px(v) }}><span className="num">-{v}%</span></div>
+            )}
           </div>
         ))}
-        <div className="tp-neck" style={{ top: half }}><span>0%</span></div>
+        <div className="tp-neck" style={{ top: upHalf }}><span>0%</span></div>
         <div className="tp-cols">
           {columns.map((c, i) => {
             const slots = grouped ? c.slots : [c];
@@ -814,12 +835,12 @@ function MirrorChart({ columns, view, onSelect, selected }) {
                 <div className="tp-slots">
                   {slots.map((x, j) => (
                     <div className="tp-slot" key={j}>
-                      <div style={{ height: half, display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
+                      <div style={{ height: upHalf, display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
                         {x.up
                           ? <Bar item={x.up} side="up" max={max} onSelect={onSelect} selected={selected} onHover={hover} onLeave={leave} idx={i} showName={!grouped} />
                           : <div className="tp-half" aria-hidden="true" />}
                       </div>
-                      <div style={{ height: half }}>
+                      <div style={{ height: downHalf }}>
                         {x.down
                           ? <Bar item={x.down} side="down" max={max} onSelect={onSelect} selected={selected} onHover={hover} onLeave={leave} idx={i} showName={!grouped && x.nameDown !== false} />
                           : <div className="tp-half" aria-hidden="true" />}
@@ -829,7 +850,7 @@ function MirrorChart({ columns, view, onSelect, selected }) {
                 </div>
                 {grouped && c.sector && (
                   // the sector name always sits in the same row, under the plot, for every sector
-                  <div className={`tp-gname${dim}`} style={{ top: half * 2 + 6 }}>{c.sector}</div>
+                  <div className={`tp-gname${dim}`} style={{ top: upHalf + downHalf + 6 }}>{c.sector}</div>
                 )}
               </div>
             );
