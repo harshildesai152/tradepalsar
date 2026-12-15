@@ -50,18 +50,10 @@ function fromApi(body) {
   const n = Math.min(SLOTS.length, Math.max(0, ...stocks.map((s) => s.done)));
   return { stocks, sectors, sectorChg, n };
 }
-// "Long" / "Short" view: every stock is read on that side, so ranks, filters and cards use it
-const asSide = (stocks, show) => {
-  if (show !== "Long" && show !== "Short") return stocks;
-  const k = show === "Long" ? "L" : "S";
-  const map = (v) => (v ? { ...v, side: k, sp: v[k] } : v);
-  return stocks.map((s) => {
-    const sp = {};
-    for (const key in s.sp) sp[key] = map(s.sp[key]);
-    return { ...s, sp, live: s.live ? { ...s.live, v: map(s.live.v) } : null };
-  });
-};
-const ShowCtx = createContext("Both");
+// "Bias" = one number per cell: LONG SP for a bullish stock, SHORT SP for a bearish one
+// (bias fixed by the stock's own 09:15 candle). "Both" = LONG and SHORT side by side,
+// the bias side filled. Ranking, filters and cards ALWAYS use the bias SP.
+const ShowCtx = createContext("Bias");
 const SRC_TXT = { broker: "broker 1-min candles (exact)", exchange: "exchange day high/low + LTP", ticks: "live ticks (not yet confirmed)", live: "forming now" };
 const ohlcTip = (v) => (v && v.ohlc ? `09:15 → this close\nO ${v.ohlc[0]}  H ${v.ohlc[1]}  L ${v.ohlc[2]}  C ${v.ohlc[3]}\nLONG ${v.L ?? "–"} · SHORT ${v.S ?? "–"}${v.src ? "\nSource: " + (SRC_TXT[v.src] || v.src) : ""}` : undefined);
 const pct = (v) => { const x = Math.round(v * 100) / 100 + 0; return (x > 0 ? "+" : "") + x.toFixed(2) + "%"; }; // never shows -0.00%
@@ -646,7 +638,7 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
   const C = THEMES[theme === "dark" ? "dark" : "light"];
   const [help, setHelp] = useState(false);
   const [mode, setMode] = useState("standard");
-  const [show, setShow] = useState("Both"); // Both | Long | Short
+  const [show, setShow] = useState("Bias"); // Bias | Both
   const [sel, setSel] = useState(["PHARMA"]); // sectors picked at the top; the All stocks table shows the others, so no stock appears twice
   const toggleSector = useCallback((x) => setSel((p) => (p.includes(x) ? (p.length > 1 ? p.filter((y) => y !== x) : p) : [...p, x])), []);
 
@@ -659,7 +651,7 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
   const shownData = useDeferredValue(data);
   const parsed = useMemo(() => fromApi(shownData), [shownData]);
   const { sectorChg, sectors, n } = parsed;
-  const stocks = useMemo(() => asSide(parsed.stocks, show), [parsed, show]);
+  const stocks = parsed.stocks;
   const isToday = !!shownData?.is_today;
   const selOk = useMemo(() => { const v = sel.filter((x) => sectors.includes(x)); return v.length ? v : sectors.slice(0, 1); }, [sel, sectors]);
   const liveSlot = SLOTS[Math.max(0, n - 1)];
@@ -746,7 +738,7 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
             <span style={{ width: 7, height: 7, borderRadius: "50%", background: status[1], animation: status[2] ? "spPulse 1.2s infinite" : "none" }} />{status[0]}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <Seg value={show} set={setShow} options={["Both", "Long", "Short"]} labels={{ Both: "Long + Short", Long: "Long SP", Short: "Short SP" }} tone={{ Long: C.g, Short: C.r }} />
+            <Seg value={show} set={setShow} options={["Bias", "Both"]} labels={{ Bias: "Bias SP", Both: "Long + Short" }} />
             <Seg value={mode === "standard" ? "Standard" : "Regular"} set={(o) => setMode(o.toLowerCase())} options={["Standard", "Regular"]} />
             <button onClick={() => setHelp((h) => !h)} aria-pressed={help} title="How to read this page" style={{ border: 0, height: 40, padding: "0 14px", display: "inline-flex", alignItems: "center", gap: 7, borderRadius: 14, cursor: "pointer", fontFamily: font, fontSize: 12.5, fontWeight: 700, background: help ? C.acc : C.soft, color: help ? C.accInk : C.mute }}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.2-2.4 3.6" /><line x1="12" y1="17" x2="12" y2="17.01" /></svg>
