@@ -2,7 +2,7 @@
 import { apiClient } from "@/lib/api";
 // React is imported by name so the file also works with the classic JSX runtime.
 // eslint-disable-next-line no-unused-vars
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 
 /* ==========================================================================
    TRADE PULSAR  ·  STOCKS & SECTORIAL OI  ·  SECTORIAL OI
@@ -531,8 +531,23 @@ const CSS = `
 .tp-chart-card{padding:16px 16px 12px}
 .tp-legend{display:flex;flex-wrap:wrap;gap:18px;margin-bottom:8px;font-size:12px;color:${COLORS.mute}}
 .tp-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
-.tp-chart-body{position:relative}
 .tp-scroll{overflow-x:auto}
+/* Readout under the sector chart. The numbers used to open in a card floating
+   over the plot; the plot is only a few hundred pixels tall, so that card
+   covered the bars it was describing. min-height is reserved for the empty
+   state too, so the chart never shifts as the pointer enters and leaves. */
+.tp-read{display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px;min-height:48px;margin-top:12px;padding:9px 13px;border:1px solid ${COLORS.line};border-radius:10px;background:${COLORS.bg};transition:background .15s,border-color .15s}
+.tp-read.is-on{background:#fff;border-color:#D4DBE8;box-shadow:0 1px 2px rgba(20,33,61,.05)}
+.tp-read-h{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:${COLORS.mute};white-space:nowrap}
+.tp-read-h i{width:9px;height:9px;border-radius:50%;flex:none}
+.tp-read-h b{color:${COLORS.ink};font-weight:700;letter-spacing:.03em}
+.tp-read-h strong{font-size:19px;font-weight:800;letter-spacing:-.01em;margin-left:2px}
+.tp-read-s{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;color:${COLORS.mute}}
+.tp-read-s>span{display:inline-flex;align-items:baseline;gap:6px;white-space:nowrap}
+.tp-read-s em{font-style:normal}
+.tp-read-s b{color:${COLORS.ink};font-weight:700;font-size:12.5px}
+.tp-read-n{margin-left:auto;font-size:11.5px;color:${COLORS.mute};opacity:.85}
+@media (max-width:860px){.tp-read-n{margin-left:0;flex-basis:100%}}
 .tp-plot{position:relative;min-width:720px;padding-left:${GUTTER_PX}px}
 .tp-zone{position:absolute;left:${GUTTER_PX}px;right:0;pointer-events:none}
 .tp-zone.up{top:0;background:linear-gradient(180deg,rgba(var(--z),.035),rgba(var(--z),0) 85%)}
@@ -652,12 +667,11 @@ const CSS = `
 .tp-fade{animation:tpfade .4s ease both}
 @keyframes tpgrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
 @keyframes tpfade{from{opacity:0}to{opacity:1}}
-.tp-tip{position:absolute;z-index:5;pointer-events:none;width:232px;background:#fff;border:1px solid ${COLORS.line};border-radius:10px;box-shadow:0 10px 28px rgba(20,33,61,.16);padding:9px 11px;font-size:12px;line-height:1.42;color:${COLORS.mute}}
+.tp-tip{position:absolute;z-index:5;pointer-events:none;min-width:190px;background:#fff;border:1px solid ${COLORS.line};border-radius:10px;box-shadow:0 10px 28px rgba(20,33,61,.16);padding:10px 12px;font-size:12px;line-height:1.55;color:${COLORS.mute}}
 .tp-tip b{display:flex;align-items:center;gap:7px;color:${COLORS.ink};font-size:12.5px}
 .tp-tip b i{width:9px;height:9px;border-radius:50%;display:inline-block}
-.tp-tip strong{display:block;margin:2px 0 0;color:${COLORS.ink};font-size:17px;letter-spacing:-.01em}
-.tp-tip hr{border:0;border-top:1px solid ${COLORS.line};margin:6px 0 4px}
-.tp-tip .tp-tip-f{margin-top:5px;padding-top:5px;border-top:1px solid ${COLORS.line};font-size:11px;opacity:.85}
+.tp-tip strong{display:block;margin:3px 0 1px;color:${COLORS.ink};font-size:19px;letter-spacing:-.01em}
+.tp-tip hr{border:0;border-top:1px solid ${COLORS.line};margin:7px 0 5px}
 /* composition bar + metric strip */
 .tp-comp{margin-top:16px}
 .tp-comp-t{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;font-size:12px;color:${COLORS.mute}}
@@ -761,15 +775,14 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, tag, 
       tabIndex={0}
       aria-label={`Open ${row.sector} sector OI analytics. ${name} OI ${fmtPct(pct)}`}
       onClick={open}
-      // The tooltip is anchored to THIS bar, not to the pointer, so moving
-      // across a bar must not move it. onMouseMove is only a safety net for
-      // the cases where no mouseenter arrives; onHover ignores a bar that is
-      // already the hovered one, so it costs nothing while the pointer travels.
-      // Leaving is handled once, by the plot, so sliding from one bar to the
-      // next is a single update instead of a clear followed by a set.
-      onMouseEnter={(e) => onHover(e, row, kind, side)}
-      onMouseMove={(e) => onHover(e, row, kind, side)}
-      onFocus={(e) => onHover(e, row, kind, side)}
+      // onMouseMove is only a safety net for the cases where no mouseenter
+      // arrives; onHover ignores a bar that is already the hovered one, so it
+      // costs nothing while the pointer travels along a bar. Leaving is
+      // handled once, by the plot, so sliding from one bar to the next is a
+      // single update instead of a clear followed by a set.
+      onMouseEnter={() => onHover(row, kind)}
+      onMouseMove={() => onHover(row, kind)}
+      onFocus={() => onHover(row, kind)}
       onBlur={onLeave}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}
     >
@@ -780,13 +793,8 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, tag, 
   );
 }
 
-const TIP_GAP = 10; // breathing room the tooltip keeps from the bar and from the card edges
-
 function MirrorChart({ columns, view, onSelect, selected }) {
   const [tip, setTip] = useState(null);
-  const [pos, setPos] = useState(null);
-  const wrapRef = useRef(null);
-  const tipRef = useRef(null);
   const hotRef = useRef(null);
   const plotRef = useRef(null);
   const mix = view === "mix";
@@ -809,27 +817,21 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   const kinds = mix ? { up: null, down: null } : VIEWS[view];
   const slotCount = columns.reduce((t, c) => t + (c.slots ? c.slots.length : 1), 0);
 
-  // The tooltip used to sit inside .tp-scroll and follow the pointer: it was
-  // clipped by that element's own scrolling box (overflow-x makes overflow-y
-  // scroll too, so anything past the card was simply cut off), it slid under
-  // the cursor on every mousemove, and it decided which side to open on from
-  // the whole plot width rather than the part of it you can see - so near the
-  // right of the card it opened outwards and ran off. It now lives OUTSIDE the
-  // scroller, is anchored to the hovered bar, and is measured and clamped so it
-  // always lands inside the card.
-  const hover = (e, row, kind, side) => {
+  // Hovering a bar fills the readout BELOW the plot instead of opening a card
+  // over it. The plot is only a few hundred pixels tall, so any floating panel
+  // big enough to hold these six numbers covered the bars it was describing -
+  // including the one being pointed at. The readout keeps its height whether or
+  // not anything is hovered, so the chart never shifts either.
+  const hover = (row, kind) => {
     const key = `${row.sector}|${kind}`;
-    const wrap = wrapRef.current;
-    if (!wrap || hotRef.current === key) return; // already on this bar: nothing moves
+    if (hotRef.current === key) return; // already on this bar: nothing to redraw
     hotRef.current = key;
-    const r = e.currentTarget.getBoundingClientRect();
-    const w = wrap.getBoundingClientRect();
-    setTip({ key, sector: row.sector, kind, side, cx: r.left + r.width / 2 - w.left, top: r.top - w.top, bottom: r.bottom - w.top });
+    setTip({ key, sector: row.sector, kind });
   };
   const leave = () => { hotRef.current = null; setTip(null); };
 
   // Read the row back out of the current columns, so a refresh that arrives
-  // while the pointer rests on a bar updates the tooltip instead of leaving
+  // while the pointer rests on a bar updates the readout instead of leaving
   // the numbers it was opened with.
   const tr = tip && (columns.flatMap((c) => c.slots || [c])
     .map((s) => (s.up && s.up.row.sector === tip.sector && s.up.kind === tip.kind ? s.up
@@ -840,27 +842,9 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   const cur = tr && (isPut ? tr.putCur : tr.callCur);
   const pct = tr && (isPut ? tr.putPct : tr.callPct);
 
-  useLayoutEffect(() => {
-    if (!tip || !tipRef.current || !wrapRef.current) { setPos(null); return; }
-    const t = tipRef.current.getBoundingClientRect();
-    const w = wrapRef.current.getBoundingClientRect();
-    const fit = (v, span) => Math.min(Math.max(TIP_GAP, v), Math.max(TIP_GAP, span - TIP_GAP));
-    const above = tip.top - t.height - TIP_GAP;
-    const below = tip.bottom + TIP_GAP;
-    // a bar above the 0% line is described from above it, one below from below,
-    // so the card never covers the bars on the other side of the line
-    const first = tip.side === "up" ? above : below;
-    const other = tip.side === "up" ? below : above;
-    const ok = (v) => v >= TIP_GAP && v + t.height <= w.height - TIP_GAP;
-    const top = ok(first) ? first : ok(other) ? other : fit(above, w.height - t.height + TIP_GAP);
-    setPos({ key: tip.key, left: fit(tip.cx - t.width / 2, w.width - t.width + TIP_GAP), top });
-  }, [tip]);
-
   return (
-    <div className="tp-chart-body" ref={wrapRef}>
-      {/* clearing on scroll: the tooltip is anchored to where the bar was, and
-          scrolling the plot sideways moves the bar out from under it */}
-      <div className="tp-scroll" onScroll={leave}>
+    <div className="tp-chart-body">
+      <div className="tp-scroll">
       <div className="tp-plot" ref={plotRef}
         style={{ height: upHalf + downHalf + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${LAB_PX}px` }}
         onMouseLeave={leave}>
@@ -911,25 +895,31 @@ function MirrorChart({ columns, view, onSelect, selected }) {
         </div>
       </div>
       </div>
-      {tip && tr && (
-        // measured first, then placed: hidden for that one frame so it is never
-        // seen in the corner on its way to the bar
-        <div className="tp-tip" ref={tipRef} style={
-          pos && pos.key === tip.key
-            ? { left: pos.left, top: pos.top }
-            : { left: 0, top: 0, visibility: "hidden" }
-        }>
-            <b><i style={{ background: isPut ? S1.put : S1.call }} />{tip.sector} {isPut ? "PUT" : "CALL"} OI</b>
-            <strong className="num" style={{ color: isPut ? S1.putText : S1.callText }}>{fmtPct(pct)}</strong>
-            <hr />
-            <div className="num">Previous day <b style={{ display: "inline" }}>{fmtINR(prev)}</b></div>
-            <div className="num">Current <b style={{ display: "inline" }}>{fmtINR(cur)}</b></div>
-            <div className="num">Net change <b style={{ display: "inline" }}>{fmtINR(cur - prev, { sign: true })}</b></div>
-            {tr.priceChgPct != null && <div className="num">Sector price <b style={{ display: "inline" }}>{fmtPct(tr.priceChgPct)}</b></div>}
-            {tr.bias && <div>Bias <b style={{ display: "inline" }}>{tr.bias}</b></div>}
-            <div className="tp-tip-f">OI in shares, summed over the sector&apos;s stocks &middot; click to open sector analytics</div>
-        </div>
-      )}
+      {/* One row, always present, so reading a bar never hides the bars. Its
+          height does not change between the empty and the filled state, so the
+          chart above it does not move as the pointer crosses the plot. */}
+      <div className={`tp-read${tr ? " is-on" : ""}`} aria-live="polite">
+        {tr ? (
+          <>
+            <span className="tp-read-h">
+              <i style={{ background: isPut ? S1.put : S1.call }} />
+              <b>{tip.sector}</b>
+              <span>{isPut ? "PUT" : "CALL"} OI</span>
+              <strong className="num" style={{ color: isPut ? S1.putText : S1.callText }}>{fmtPct(pct)}</strong>
+            </span>
+            <span className="tp-read-s">
+              <span><em>Previous day</em><b className="num">{fmtINR(prev)}</b></span>
+              <span><em>Current</em><b className="num">{fmtINR(cur)}</b></span>
+              <span><em>Net change</em><b className="num">{fmtINR(cur - prev, { sign: true })}</b></span>
+              {tr.priceChgPct != null && <span><em>Sector price</em><b className="num">{fmtPct(tr.priceChgPct)}</b></span>}
+              {tr.bias && <span><em>Bias</em><b>{tr.bias}</b></span>}
+            </span>
+            <span className="tp-read-n">OI in shares, summed over the sector&apos;s stocks &middot; click the bar to open sector analytics</span>
+          </>
+        ) : (
+          <span className="tp-read-n">Point at a bar to read its numbers here &middot; click it to open sector analytics</span>
+        )}
+      </div>
     </div>
   );
 }
