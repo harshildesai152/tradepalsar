@@ -60,7 +60,9 @@ class SpTracker:
         self.trade_date: date | None = None
         # symbol -> [ (o, h, l, c) | None ] * SLOT_COUNT
         self._slots: dict[str, list] = {}
-        # symbol -> (o, h, l, c, exchange_ts)
+        # symbol -> [trade time behind each slot] (newest trade wins)
+        self._slot_ts: dict[str, list] = {}
+        # symbol -> (o, h, l, c, trade_ts)
         self._live: dict[str, tuple] = {}
         self._dirty = False
 
@@ -75,7 +77,12 @@ class SpTracker:
         day_high: float,
         day_low: float,
     ) -> None:
-        """Record one tick. `ts` is the EXCHANGE timestamp of the packet (IST)."""
+        """Record one tick. `ts` is the time of the tick's LAST TRADE (IST).
+
+        A packet that arrives late (after a 5M close) but whose last trade was
+        before it still updates that close's slot; an older trade never
+        overwrites a newer one.
+        """
         if ltp <= 0 or day_open <= 0 or day_high <= 0 or day_low <= 0:
             return
         ts = ts.astimezone(IST)
@@ -96,6 +103,7 @@ class SpTracker:
                     return  # stale packet from an older session
                 self.trade_date = ts.date()
                 self._slots = {}
+                self._slot_ts = {}
                 self._live = {}
             prev = self._live.get(symbol)
             if prev is None or ts >= prev[4]:
@@ -106,8 +114,11 @@ class SpTracker:
                 if slots is None:
                     slots = [None] * SLOT_COUNT
                     self._slots[symbol] = slots
-                slots[idx] = candle
-                self._dirty = True
+                seen = self._slot_ts.setdefault(symbol, [None] * SLOT_COUNT)
+                if seen[idx] is None or ts >= seen[idx]:
+                    seen[idx] = ts
+                    slots[idx] = candle
+                    self._dirty = True
 
     # --- reads ----------------------------------------------------------------
 

@@ -90,6 +90,29 @@ def _prev_oi_from_pct(oi: float, pct: float) -> float:
     return oi * 100.0 / (100.0 + pct)
 
 
+def _trade_time(tick: dict) -> datetime | None:
+    """IST time of the tick's last trade; the packet time if it has none.
+
+    SNAP_QUOTE carries ``last_traded_timestamp`` (epoch seconds; milliseconds
+    accepted too). Every value in the packet's day open/high/low happened at or
+    before that trade, so the packet describes the day candle AS OF that time.
+    """
+    for key, scale in (("last_traded_timestamp", None), ("exchange_timestamp", 1000.0)):
+        raw = tick.get(key)
+        try:
+            v = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if v <= 0:
+            continue
+        div = scale or (1000.0 if v > 1e11 else 1.0)
+        try:
+            return datetime.fromtimestamp(v / div, tz=timezone.utc).astimezone(IST)
+        except (OverflowError, OSError, ValueError):
+            continue
+    return None
+
+
 class AngelOneDataSource:
     def __init__(self, sector_map_file: str = SECTOR_MAP_FILE) -> None:
         self.settings = get_settings()
@@ -1718,14 +1741,13 @@ class AngelOneDataSource:
                 "as_of": now_ist,
             }
             # Exact SP: the 09:15-to-now candle is the exchange's own day
-            # candle (day open/high/low + LTP), stamped with the exchange clock.
+            # candle (day open/high/low + LTP). It is placed by the time of the
+            # LAST TRADE (SNAP_QUOTE last_traded_timestamp), not the packet
+            # time: a 09:19:59 trade whose packet lands at 09:20:00.3 is still
+            # the 09:20 close (HINDPETRO 15 Dec: 388.50 vs Kite 388.20).
             cb = self.on_day_quote
             if cb is not None and minute_start is not None:
-                raw_ts = tick.get("exchange_timestamp")
-                try:
-                    xts = datetime.fromtimestamp(int(raw_ts) / 1000.0, tz=timezone.utc).astimezone(IST)
-                except (TypeError, ValueError, OverflowError, OSError):
-                    xts = None
+                xts = _trade_time(tick)
                 if xts is not None:
                     try:
                         cb(symbol, xts, ltp,

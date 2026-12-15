@@ -145,3 +145,43 @@ def test_angel_tick_feeds_exchange_day_ohlc_to_the_tracker():
         "high_price_of_the_day": 747900, "low_price_of_the_day": 740200,
     }])
     assert t.slots("ABB")[0] == (7422, 7479, 7402, 7472)
+
+
+def test_late_packet_of_a_trade_before_the_close_still_sets_that_close():
+    # HINDPETRO 15 Dec: last trade 09:19:59 at 388.20 reached us at 09:20:00.3.
+    # Kite 09:15 5M: O 390.20 H 391.00 L 385.95 C 388.20 -> LONG 45 / SHORT 55.
+    import threading
+    from types import SimpleNamespace
+
+    from app.data.angel_one import EXCH_NSE_CM, AngelOneDataSource
+
+    src = object.__new__(AngelOneDataSource)
+    for name, val in dict(
+        _index_by_token={}, _idx_fut_token_map={}, _opt_token_map={}, _fut_token_symbol={},
+        _token_symbol={"1406": "HINDPETRO"}, _last_price={}, _open_price={}, _spike_rejects={},
+        _last_price_tick_at=None, ws_gaps=[], _ws_quote={}, _ws_fut={}, _cum_vol={},
+        _building={}, _building_lock=threading.Lock(), _loop=None,
+        settings=SimpleNamespace(use_futures_prices=False),
+    ).items():
+        setattr(src, name, val)
+    t = SpTracker()
+    src.on_day_quote = t.on_quote
+
+    def tick(packet, trade, ltp, hi=391.0):
+        src._on_tick([{
+            "token": "1406", "exchange_type": EXCH_NSE_CM,
+            "exchange_timestamp": int(packet.timestamp() * 1000),
+            "last_traded_timestamp": int(trade.timestamp()),
+            "last_traded_price": ltp * 100, "open_price_of_the_day": 39020,
+            "high_price_of_the_day": hi * 100, "low_price_of_the_day": 38595,
+        }])
+
+    tick(at(9, 19, 58), at(9, 19, 57), 388.50)
+    tick(at(9, 20, 0) + timedelta(milliseconds=300), at(9, 19, 59), 388.20)  # late packet
+    tick(at(9, 20, 2), at(9, 20, 2), 388.40)
+    assert t.slots("HINDPETRO")[0] == (390.2, 391.0, 385.95, 388.2)
+    assert long_short_sp(391.0, 385.95, 388.2) == (45, 55)
+    assert t.slots("HINDPETRO")[1][3] == 388.4
+    # an older trade arriving even later never overwrites the newer one
+    tick(at(9, 20, 5), at(9, 19, 50), 388.90)
+    assert t.slots("HINDPETRO")[0][3] == 388.2
