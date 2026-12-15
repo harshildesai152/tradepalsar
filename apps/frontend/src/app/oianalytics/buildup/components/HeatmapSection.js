@@ -245,6 +245,24 @@ const CSS = `
 .hmx .legend .lg{display:inline-flex;align-items:center;gap:6px}
 .hmx .legend .hc{width:auto;min-height:20px;padding:1px 8px;transform:none;animation:none;display:inline-flex}
 .hmx .legend .hc::before{display:none}
+/* column totals (sticky footer, styled like the segment tabs) */
+.hmx .hmt tfoot td,.hmx .hmt tfoot th{position:sticky;bottom:0;z-index:6;height:60px;padding:6px 5px;background:var(--surface2);border-top:2px solid var(--line);border-bottom:0}
+.hmx .hmt tfoot th.k{z-index:9;padding:0;cursor:default}
+.hmx .hmt tfoot td.base{z-index:9;background:var(--surface2)}
+.hmx .kc.tk{flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;height:59px}
+.hmx .kc.tk .tl{font:700 12.5px var(--sans);letter-spacing:.01em;color:var(--ink)}
+.hmx .kc.tk .ts{font:500 10.5px var(--sans);color:var(--muted)}
+.hmx .tt{--rgb:var(--ink-rgb);--tc:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-height:44px;padding:4px 8px;border-radius:9px;background:var(--surface);box-shadow:0 0 0 1px var(--line),0 1px 2px rgba(0,0,0,.07);line-height:1.2}
+.hmx .tt.cr{--rgb:var(--call-rgb);--tc:var(--call)}
+.hmx .tt.cg{--rgb:var(--put-rgb);--tc:var(--put)}
+.hmx .tt.ca{--rgb:var(--acc-rgb);--tc:var(--accent)}
+.hmx .tt.cu{--rgb:var(--unw-rgb);--tc:var(--unwind)}
+.hmx .tt .pv{font:700 12.5px var(--mono);letter-spacing:-.01em;color:var(--tc);white-space:nowrap}
+.hmx .tt .pp{font:600 10.5px var(--mono);letter-spacing:-.01em;color:var(--muted);white-space:nowrap}
+.hmx .tt .ar{font-size:8px;margin-right:4px;vertical-align:1px}
+.hmx .tt.z .pv{color:var(--faint)}
+.hmx .tt.b{background:rgba(var(--rgb),.08)}
+.hmx .hmt tfoot td:hover .tt{box-shadow:0 0 0 1.5px rgba(var(--rgb),.6),0 1px 2px rgba(0,0,0,.07)}
 @media(max-width:700px){
   .hmx table.hmt{--kw:112px;--cw:88px}
   .hmx table.hmt.wide{--cw:170px}
@@ -419,6 +437,49 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
   };
   const pctTxt = (p, d = 1) =>
     p == null || isNaN(p) ? '' : `${p >= 0 ? '+' : '−'}${Math.abs(p).toFixed(d)}%`;
+
+  /* ---------- column totals (sum of the strikes shown) ---------- */
+  const sumRows = (list, f) => list.reduce((acc, i) => acc + (f(i) || 0), 0);
+  const allRows = Array.from({ length: D.n || 0 }, (_, i) => i);
+  const sideTotals = (c, list = rows) => {
+    if (c.base) {
+      return { C: sumRows(list, (i) => D.oiC?.[0]?.[i]), P: sumRows(list, (i) => D.oiP?.[0]?.[i]) };
+    }
+    return { C: sumRows(list, (i) => val('c', i, c)), P: sumRows(list, (i) => val('p', i, c)) };
+  };
+  const pick = ({ C, P }, sd) => (sd === 'c' ? C : sd === 'p' ? P : sd === 't' ? P + C : P - C);
+  // Same meaning as the % under each cell: change of the summed OI since 09:15.
+  const totalPct = (c, sd) => {
+    if (!D.openKnown || (sd !== 'c' && sd !== 'p')) return null;
+    const arr = sd === 'c' ? D.oiC : D.oiP;
+    const b = Math.max(0, Math.min(c.b ?? 0, (D.NB || 1) - 1));
+    const base = sumRows(rows, (i) => arr?.[0]?.[i]);
+    const cur = sumRows(rows, (i) => arr?.[b]?.[i]);
+    return base ? ((cur - base) / base) * 100 : null;
+  };
+  const handleTotalMouseMove = (c, e) => {
+    const span = c.base
+      ? `OI at ${timeOf(0, D.timestamps)}`
+      : S.metric === 'cum'
+      ? `${timeOf(0, D.timestamps)} to ${timeOf(c.b, D.timestamps)}`
+      : `${timeOf(Math.max(0, (c.a ?? 1) - 1), D.timestamps)} to ${timeOf(c.b, D.timestamps)}`;
+    if (!c.base && missing(c)) {
+      showTip(`<b>Total</b> · ${span}<div>No bucket stored for this time</div>`, e);
+      return;
+    }
+    const v = sideTotals(c);
+    const a = sideTotals(c, allRows);
+    const f = (x) => (c.base ? fmt(x) : x === 0 ? '0' : fmt(x, true));
+    const r = (lbl, x) => `<div class="r"><span>${lbl}</span><span class="m">${f(x)}</span></div>`;
+    showTip(
+      `<b>Total of ${rows.length} strikes shown</b> · ${span}${r('Call', v.C)}${r('Put', v.P)}${r('Net (Put − Call)', v.P - v.C)}${
+        rows.length < allRows.length
+          ? `<div style="margin-top:4px;opacity:.75">All ${allRows.length} strikes</div>${r('Call', a.C)}${r('Put', a.P)}`
+          : ''
+      }`,
+      e
+    );
+  };
 
   const sLo = cumM ? 1e5 : 1e4;
   const sHi = cumM ? 1e7 : 1e6;
@@ -853,6 +914,58 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
               );
             })}
           </tbody>
+          <tfoot>
+            <tr className="tot">
+              <th className="k" title="Sum of the strikes shown in each column">
+                <div className="kc tk">
+                  <span className="tl">Total</span>
+                  <span className="ts">{rows.length} strikes shown</span>
+                </div>
+              </th>
+              {cols.map((c, j) => {
+                const tot = sideTotals(c);
+                const tiles = sdList.map((sd, q) => {
+                  if (!c.base && missing(c))
+                    return (
+                      <span key={q} className="tt z">
+                        <span className="pv">—</span>
+                      </span>
+                    );
+                  const v = pick(tot, sd);
+                  const p = c.base ? null : totalPct(c, sd);
+                  return (
+                    <span key={q} className={`tt ${tone(v, sd)}${c.base ? ' b' : ''}`}>
+                      <span className="pv">
+                        {c.base ? (
+                          !D.openKnown ? '—' : fmt(v, sd === 'n')
+                        ) : v === 0 ? (
+                          '·'
+                        ) : (
+                          <>
+                            <span className="ar" aria-hidden="true">{v > 0 ? '▲' : '▼'}</span>
+                            {v < 0 ? '−' : '+'}
+                            {fmt(Math.abs(v))}
+                          </>
+                        )}
+                      </span>
+                      {p != null && v !== 0 && <span className="pp">{pctTxt(Math.abs(p) < 0.05 ? 0 : p)}</span>}
+                    </span>
+                  );
+                });
+                return (
+                  <td
+                    key={j}
+                    className={c.base ? 'base' : undefined}
+                    data-tc={j}
+                    onMouseEnter={() => setActiveCol(j)}
+                    onMouseMove={(e) => handleTotalMouseMove(c, e)}
+                  >
+                    {tiles.length > 1 ? <div className="two">{tiles}</div> : tiles[0]}
+                  </td>
+                );
+              })}
+            </tr>
+          </tfoot>
         </table>
       </div>
 
