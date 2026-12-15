@@ -2,7 +2,7 @@
 import { apiClient } from "@/lib/api";
 // React is imported by name so the file also works with the classic JSX runtime.
 // eslint-disable-next-line no-unused-vars
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 /* ==========================================================================
    TRADE PULSAR  ·  STOCKS & SECTORIAL OI  ·  SECTORIAL OI
@@ -531,6 +531,7 @@ const CSS = `
 .tp-chart-card{padding:16px 16px 12px}
 .tp-legend{display:flex;flex-wrap:wrap;gap:18px;margin-bottom:8px;font-size:12px;color:${COLORS.mute}}
 .tp-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.tp-chart-body{position:relative}
 .tp-scroll{overflow-x:auto}
 .tp-plot{position:relative;min-width:720px;padding-left:${GUTTER_PX}px}
 .tp-zone{position:absolute;left:${GUTTER_PX}px;right:0;pointer-events:none}
@@ -651,11 +652,12 @@ const CSS = `
 .tp-fade{animation:tpfade .4s ease both}
 @keyframes tpgrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
 @keyframes tpfade{from{opacity:0}to{opacity:1}}
-.tp-tip{position:absolute;z-index:5;pointer-events:none;min-width:190px;background:#fff;border:1px solid ${COLORS.line};border-radius:10px;box-shadow:0 10px 28px rgba(20,33,61,.16);padding:10px 12px;font-size:12px;line-height:1.55;color:${COLORS.mute}}
+.tp-tip{position:absolute;z-index:5;pointer-events:none;width:232px;background:#fff;border:1px solid ${COLORS.line};border-radius:10px;box-shadow:0 10px 28px rgba(20,33,61,.16);padding:9px 11px;font-size:12px;line-height:1.42;color:${COLORS.mute}}
 .tp-tip b{display:flex;align-items:center;gap:7px;color:${COLORS.ink};font-size:12.5px}
 .tp-tip b i{width:9px;height:9px;border-radius:50%;display:inline-block}
-.tp-tip strong{display:block;margin:3px 0 1px;color:${COLORS.ink};font-size:19px;letter-spacing:-.01em}
-.tp-tip hr{border:0;border-top:1px solid ${COLORS.line};margin:7px 0 5px}
+.tp-tip strong{display:block;margin:2px 0 0;color:${COLORS.ink};font-size:17px;letter-spacing:-.01em}
+.tp-tip hr{border:0;border-top:1px solid ${COLORS.line};margin:6px 0 4px}
+.tp-tip .tp-tip-f{margin-top:5px;padding-top:5px;border-top:1px solid ${COLORS.line};font-size:11px;opacity:.85}
 /* composition bar + metric strip */
 .tp-comp{margin-top:16px}
 .tp-comp-t{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;font-size:12px;color:${COLORS.mute}}
@@ -759,9 +761,16 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, tag, 
       tabIndex={0}
       aria-label={`Open ${row.sector} sector OI analytics. ${name} OI ${fmtPct(pct)}`}
       onClick={open}
-      onMouseEnter={(e) => onHover(e, row, kind)}
-      onMouseMove={(e) => onHover(e, row, kind)}
-      onMouseLeave={onLeave}
+      // The tooltip is anchored to THIS bar, not to the pointer, so moving
+      // across a bar must not move it. onMouseMove is only a safety net for
+      // the cases where no mouseenter arrives; onHover ignores a bar that is
+      // already the hovered one, so it costs nothing while the pointer travels.
+      // Leaving is handled once, by the plot, so sliding from one bar to the
+      // next is a single update instead of a clear followed by a set.
+      onMouseEnter={(e) => onHover(e, row, kind, side)}
+      onMouseMove={(e) => onHover(e, row, kind, side)}
+      onFocus={(e) => onHover(e, row, kind, side)}
+      onBlur={onLeave}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}
     >
       {isUp && label}
@@ -771,8 +780,14 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, tag, 
   );
 }
 
+const TIP_GAP = 10; // breathing room the tooltip keeps from the bar and from the card edges
+
 function MirrorChart({ columns, view, onSelect, selected }) {
   const [tip, setTip] = useState(null);
+  const [pos, setPos] = useState(null);
+  const wrapRef = useRef(null);
+  const tipRef = useRef(null);
+  const hotRef = useRef(null);
   const plotRef = useRef(null);
   const mix = view === "mix";
   const grouped = !!(columns[0] && columns[0].slots); // sector-aligned data comes as groups
@@ -794,20 +809,58 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   const kinds = mix ? { up: null, down: null } : VIEWS[view];
   const slotCount = columns.reduce((t, c) => t + (c.slots ? c.slots.length : 1), 0);
 
-  const hover = (e, row, kind) => {
-    const box = plotRef.current.getBoundingClientRect();
-    setTip({ row, kind, x: e.clientX - box.left, y: e.clientY - box.top, w: box.width });
+  // The tooltip used to sit inside .tp-scroll and follow the pointer: it was
+  // clipped by that element's own scrolling box (overflow-x makes overflow-y
+  // scroll too, so anything past the card was simply cut off), it slid under
+  // the cursor on every mousemove, and it decided which side to open on from
+  // the whole plot width rather than the part of it you can see - so near the
+  // right of the card it opened outwards and ran off. It now lives OUTSIDE the
+  // scroller, is anchored to the hovered bar, and is measured and clamped so it
+  // always lands inside the card.
+  const hover = (e, row, kind, side) => {
+    const key = `${row.sector}|${kind}`;
+    const wrap = wrapRef.current;
+    if (!wrap || hotRef.current === key) return; // already on this bar: nothing moves
+    hotRef.current = key;
+    const r = e.currentTarget.getBoundingClientRect();
+    const w = wrap.getBoundingClientRect();
+    setTip({ key, sector: row.sector, kind, side, cx: r.left + r.width / 2 - w.left, top: r.top - w.top, bottom: r.bottom - w.top });
   };
+  const leave = () => { hotRef.current = null; setTip(null); };
 
+  // Read the row back out of the current columns, so a refresh that arrives
+  // while the pointer rests on a bar updates the tooltip instead of leaving
+  // the numbers it was opened with.
+  const tr = tip && (columns.flatMap((c) => c.slots || [c])
+    .map((s) => (s.up && s.up.row.sector === tip.sector && s.up.kind === tip.kind ? s.up
+      : s.down && s.down.row.sector === tip.sector && s.down.kind === tip.kind ? s.down : null))
+    .find(Boolean) || {}).row;
   const isPut = tip && tip.kind === "put";
-  const tr = tip && tip.row;
-  const prev = tip && (isPut ? tr.putPrev : tr.callPrev);
-  const cur = tip && (isPut ? tr.putCur : tr.callCur);
-  const pct = tip && (isPut ? tr.putPct : tr.callPct);
-  const leave = () => setTip(null);
+  const prev = tr && (isPut ? tr.putPrev : tr.callPrev);
+  const cur = tr && (isPut ? tr.putCur : tr.callCur);
+  const pct = tr && (isPut ? tr.putPct : tr.callPct);
+
+  useLayoutEffect(() => {
+    if (!tip || !tipRef.current || !wrapRef.current) { setPos(null); return; }
+    const t = tipRef.current.getBoundingClientRect();
+    const w = wrapRef.current.getBoundingClientRect();
+    const fit = (v, span) => Math.min(Math.max(TIP_GAP, v), Math.max(TIP_GAP, span - TIP_GAP));
+    const above = tip.top - t.height - TIP_GAP;
+    const below = tip.bottom + TIP_GAP;
+    // a bar above the 0% line is described from above it, one below from below,
+    // so the card never covers the bars on the other side of the line
+    const first = tip.side === "up" ? above : below;
+    const other = tip.side === "up" ? below : above;
+    const ok = (v) => v >= TIP_GAP && v + t.height <= w.height - TIP_GAP;
+    const top = ok(first) ? first : ok(other) ? other : fit(above, w.height - t.height + TIP_GAP);
+    setPos({ key: tip.key, left: fit(tip.cx - t.width / 2, w.width - t.width + TIP_GAP), top });
+  }, [tip]);
 
   return (
-    <div className="tp-scroll">
+    <div className="tp-chart-body" ref={wrapRef}>
+      {/* clearing on scroll: the tooltip is anchored to where the bar was, and
+          scrolling the plot sideways moves the bar out from under it */}
+      <div className="tp-scroll" onScroll={leave}>
       <div className="tp-plot" ref={plotRef}
         style={{ height: upHalf + downHalf + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${LAB_PX}px` }}
         onMouseLeave={leave}>
@@ -856,12 +909,17 @@ function MirrorChart({ columns, view, onSelect, selected }) {
             );
           })}
         </div>
-        {tip && (
-          <div className="tp-tip" style={{
-            left: tip.x, top: tip.y,
-            transform: `translate(${tip.x > tip.w * 0.6 ? "calc(-100% - 16px)" : "16px"}, 14px)`,
-          }}>
-            <b><i style={{ background: isPut ? S1.put : S1.call }} />{tr.sector} {isPut ? "PUT" : "CALL"} OI</b>
+      </div>
+      </div>
+      {tip && tr && (
+        // measured first, then placed: hidden for that one frame so it is never
+        // seen in the corner on its way to the bar
+        <div className="tp-tip" ref={tipRef} style={
+          pos && pos.key === tip.key
+            ? { left: pos.left, top: pos.top }
+            : { left: 0, top: 0, visibility: "hidden" }
+        }>
+            <b><i style={{ background: isPut ? S1.put : S1.call }} />{tip.sector} {isPut ? "PUT" : "CALL"} OI</b>
             <strong className="num" style={{ color: isPut ? S1.putText : S1.callText }}>{fmtPct(pct)}</strong>
             <hr />
             <div className="num">Previous day <b style={{ display: "inline" }}>{fmtINR(prev)}</b></div>
@@ -869,12 +927,9 @@ function MirrorChart({ columns, view, onSelect, selected }) {
             <div className="num">Net change <b style={{ display: "inline" }}>{fmtINR(cur - prev, { sign: true })}</b></div>
             {tr.priceChgPct != null && <div className="num">Sector price <b style={{ display: "inline" }}>{fmtPct(tr.priceChgPct)}</b></div>}
             {tr.bias && <div>Bias <b style={{ display: "inline" }}>{tr.bias}</b></div>}
-            <div style={{ fontSize: 11, opacity: 0.8 }}>Values: OI in shares, summed over the sector&apos;s stocks</div>
-            <hr />
-            <div>Click to open sector analytics</div>
-          </div>
-        )}
-      </div>
+            <div className="tp-tip-f">OI in shares, summed over the sector&apos;s stocks &middot; click to open sector analytics</div>
+        </div>
+      )}
     </div>
   );
 }
