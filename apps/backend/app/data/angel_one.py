@@ -20,6 +20,7 @@ import json
 import logging
 import math
 import struct
+import sys
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -49,6 +50,60 @@ from app.data.angel_ws import (
 from app.models.domain import Candle, Instrument
 
 logger = logging.getLogger(__name__)
+
+def _intern(value):
+    """Share one copy of a repeated string. Angel's master repeats `exch_seg`,
+    `instrumenttype`, `name`, `expiry`, `strike` and `lotsize` across tens of
+    thousands of rows, and json.loads allocates a FRESH string for every one of
+    them (it memoises keys, not values). Interning collapses those duplicates
+    to a single object each."""
+    return sys.intern(value) if type(value) is str else value
+
+
+class _Scrip:
+    """One row of Angel's scrip master, held compactly.
+
+    The master is ~150k rows. Kept as the dicts json.loads produces, it costs
+    roughly 150 MB of RAM for the whole trading day. On Render's 512 MiB
+    instance that left almost no headroom: memory climbed to the cap within ~90
+    minutes and the instance was OOM-killed mid-session, which stopped the
+    stock-OI sweep from ever finishing a pass (17 Dec 2026).
+
+    A __slots__ object carrying only the eight fields the codebase actually
+    reads, with the repetitive ones interned, holds the same data in roughly a
+    quarter of the memory. It is read exactly like the dict it replaces --
+    `s.get("expiry")` and `s["token"]` both work -- so every existing call site
+    is unchanged.
+    """
+
+    __slots__ = (
+        "token", "symbol", "name", "expiry",
+        "strike", "lotsize", "instrumenttype", "exch_seg",
+    )
+
+    def __init__(self, row: dict) -> None:
+        # token and symbol are unique per row, so interning them would only add
+        # lookups; the other six repeat heavily and are worth sharing.
+        self.token = row.get("token")
+        self.symbol = row.get("symbol")
+        self.name = _intern(row.get("name"))
+        self.expiry = _intern(row.get("expiry"))
+        self.strike = _intern(row.get("strike"))
+        self.lotsize = _intern(row.get("lotsize"))
+        self.instrumenttype = _intern(row.get("instrumenttype"))
+        self.exch_seg = _intern(row.get("exch_seg"))
+
+    def get(self, key, default=None):
+        return getattr(self, key, default) if key in _Scrip.__slots__ else default
+
+    def __getitem__(self, key):
+        if key not in _Scrip.__slots__:
+            raise KeyError(key)
+        return getattr(self, key)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<Scrip {self.exch_seg}:{self.symbol} {self.instrumenttype}>"
+
 
 INSTRUMENT_MASTER_URL = (
     "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
@@ -169,7 +224,7 @@ class AngelOneDataSource:
         # three call sites (load_instruments + the two option-index builders) so a
         # boot downloads it ONCE instead of 3x. A futures/option roll lands on a
         # new day -> cache miss -> fresh pull.
-        self._scrip_cache: "tuple[object, list] | None" = None  # (date, scrips)
+        self._scrip_cache: "tuple[object, list] | None" = None  # (date, list[_Scrip])
         # In-progress 1-minute aggregation: symbol -> (minute_start, o,h,l,c).
         # Written by the WS tick thread and by flush_stale_building on the event
         # loop, so every access is guarded by _building_lock.
@@ -404,19 +459,50 @@ class AngelOneDataSource:
             return {}
         return json.loads(self.sector_map_file.read_text(encoding="utf-8"))
 
-    async def _get_scrip_master(self) -> list[dict]:
+    @staticmethod
+    def _compact_scrips(payload: bytes) -> list:
+        """Parse the master and keep every row as a compact `_Scrip`.
+
+        The parsed dicts are released in blocks as they are converted, so the
+        dict form and the compact form are never both fully resident. That
+        matters on a 512 MiB instance: the dict form alone is ~150 MB, and
+        holding both at once would peak right at the cap.
+
+        Runs in a worker thread (see the caller): parsing ~30 MB of JSON and
+        converting ~150k rows is CPU work, and doing it on the event loop
+        stalls /api/health past its 5s timeout, which makes Render restart the
+        instance.
+        """
+        rows = json.loads(payload)
+        out: list[_Scrip] = []
+        block = 10_000
+        while rows:
+            chunk = rows[:block]
+            del rows[:block]
+            out.extend(_Scrip(r) for r in chunk)
+            chunk.clear()
+        return out
+
+    async def _get_scrip_master(self) -> list:
         """Angel's scrip master (~30MB JSON), cached per IST calendar day and
         shared by load_instruments and the option-index builders. One boot pulls
         it once, not three times; a new day (a futures/option roll lands on one)
-        re-downloads. This is the single biggest outbound payload per boot."""
+        re-downloads. This is the single biggest outbound payload per boot.
+
+        Rows come back as `_Scrip`, not dict -- same reads, a quarter of the
+        RAM. See `_Scrip` for why that matters here.
+        """
         today = datetime.now(IST).date()
         if self._scrip_cache is not None and self._scrip_cache[0] == today:
             return self._scrip_cache[1]
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.get(INSTRUMENT_MASTER_URL)
             resp.raise_for_status()
-            scrips = resp.json()
+            payload = resp.content
+        scrips = await asyncio.to_thread(self._compact_scrips, payload)
+        del payload
         self._scrip_cache = (today, scrips)
+        logger.info("Scrip master: %d contracts loaded (compact).", len(scrips))
         return scrips
 
     async def load_instruments(self) -> list[Instrument]:
