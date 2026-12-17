@@ -3150,6 +3150,26 @@ function SectorScope({
     if (idx >= N - 1) setIdx(0);
     setPlaying(true);
   };
+
+  /* ---- timeline: the time under the pointer ----
+     The slider thumb is 18px wide, so its centre only travels between 9px and (width - 9px);
+     the ticks are placed on that same inner span, which keeps the bubble over the right tick. */
+  const sliderRef = useRef(null);
+  const [hoverIdx, setHoverIdx] = useState(null);
+  const [tlFocus, setTlFocus] = useState(false);
+  const tlLeft = useCallback((i) => `calc(9px + (100% - 18px) * ${N > 1 ? i / (N - 1) : 0})`, [N]);
+  const onTlHover = useCallback((e) => {
+    const el = sliderRef.current;
+    if (!el || N < 2) return;
+    const r = el.getBoundingClientRect();
+    const span = r.width - 18;
+    if (span <= 0) return;
+    const f = Math.min(1, Math.max(0, (e.clientX - r.left - 9) / span));
+    setHoverIdx(Math.round(f * (N - 1)));
+  }, [N]);
+  const clearTlHover = useCallback(() => setHoverIdx(null), []);
+  const tipIdx = hoverIdx != null && hoverIdx < N ? hoverIdx : tlFocus ? safeIdx : null;
+  const tipTime = tipIdx != null && frames[tipIdx] ? frames[tipIdx].time : null;
   const [showTop, setShowTop] = useState(false);
   useEffect(() => {
     const el = chartRef.current;
@@ -3186,7 +3206,6 @@ function SectorScope({
     if (tab === "overview" && pendingJump.current) { const n = pendingJump.current; pendingJump.current = null; pick(n); }
   }, [tab, pick]);
   const goLive = useCallback(() => { setPlaying(false); setIdx(Math.max(N - 1, 0)); }, [N]);
-  useEffect(() => { if (tab !== "overview") setPlaying(false); }, [tab]);
 
   const flipTheme = useCallback(() => { manualTheme.current = true; setSkin((s) => (s === "dark" ? "light" : "dark")); }, []);
   useEffect(() => {
@@ -3300,38 +3319,6 @@ function SectorScope({
                 prevRank={prevRank} selected={selected} onSelect={pick} />
             )}
           </div>
-
-          {N > 1 && (
-            <div className="ss-tl">
-              <div className="ss-tl-ctrl">
-                <button className="ss-play" onClick={togglePlay} aria-label={playing ? "Pause replay" : "Play session replay"}>
-                  {playing ? (
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
-                  ) : (
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
-                  )}
-                </button>
-                <button className="ss-speed ss-mono" onClick={() => setSpeed(speed === 1 ? 2 : speed === 2 ? 4 : 1)} aria-label={`Playback speed ${speed}x`}>{speed}×</button>
-              </div>
-
-              <div className="ss-slider">
-                <input type="range" min="0" max={N - 1} step="1" value={safeIdx} aria-label="Session time" aria-valuetext={frame.time}
-                  style={{ "--p": `${progress}%` }} onChange={(e) => { setPlaying(false); setIdx(Number(e.target.value)); }} />
-                <div className="ss-ticks" aria-hidden="true">
-                  {frames.map((f, i) => ((i % 4 === 0 && N - 1 - i >= 3) || i === N - 1) && (
-                    <span key={f.time + i} className="ss-mono" style={{ left: `calc(9px + (100% - 18px) * ${i / (N - 1)})` }}>{f.time}</span>
-                  ))}
-                </div>
-              </div>
-
-              <div className="ss-tl-time">
-                <span className="ss-clock ss-mono">{frame.time}</span>
-                {live ? <span className="ss-tag is-live">Now</span>
-                  : <button className="ss-tag is-go" onClick={() => { setPlaying(false); setIdx(N - 1); }}>Go live</button>}
-              </div>
-            </div>
-          )}
-
         </section>
 
         {!noData && (
@@ -3398,6 +3385,48 @@ function SectorScope({
     </>
   );
 
+  /* ---- session timeline ----
+     It used to live inside the Overview's chart card, so the time could only be changed there and you had to
+     come back to the Overview to move it. It now sits in its own bar under the top nav, which every module
+     shares, and it reports the time under the pointer in a small bubble above the track. */
+  const timelineBar = N > 1 && (
+    <div className="t-tlbar">
+      <div className="ss-tl">
+        <div className="ss-tl-ctrl">
+          <button className="ss-play" onClick={togglePlay} aria-label={playing ? "Pause replay" : "Play session replay"}>
+            {playing ? (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" /></svg>
+            )}
+          </button>
+          <button className="ss-speed ss-mono" onClick={() => setSpeed(speed === 1 ? 2 : speed === 2 ? 4 : 1)} aria-label={`Playback speed ${speed}x`}>{speed}×</button>
+        </div>
+
+        <div className="ss-slider" onMouseMove={onTlHover} onMouseLeave={clearTlHover}>
+          {tipTime && (
+            <span className="ss-tl-tip ss-mono" style={{ left: tlLeft(tipIdx) }} aria-hidden="true">{tipTime}</span>
+          )}
+          <input ref={sliderRef} type="range" min="0" max={N - 1} step="1" value={safeIdx} aria-label="Session time" aria-valuetext={frame.time}
+            style={{ "--p": `${progress}%` }} onChange={(e) => { setPlaying(false); setIdx(Number(e.target.value)); }}
+            onFocus={() => setTlFocus(true)} onBlur={() => setTlFocus(false)}
+            onTouchMove={(e) => e.touches[0] && onTlHover(e.touches[0])} onTouchEnd={clearTlHover} />
+          <div className="ss-ticks" aria-hidden="true">
+            {frames.map((f, i) => ((i % 4 === 0 && N - 1 - i >= 3) || i === N - 1) && (
+              <span key={f.time + i} className="ss-mono" style={{ left: tlLeft(i) }}>{f.time}</span>
+            ))}
+          </div>
+        </div>
+
+        <div className="ss-tl-time">
+          <span className="ss-clock ss-mono">{frame.time}</span>
+          {live ? <span className="ss-tag is-live">Now</span>
+            : <button className="ss-tag is-go" onClick={() => { setPlaying(false); setIdx(N - 1); }}>Go live</button>}
+        </div>
+      </div>
+    </div>
+  );
+
   const views = {
     overview,
     rs: noData ? <NoData k="rs" title="Relative strength" /> : <RelStrength />,
@@ -3439,6 +3468,8 @@ function SectorScope({
             </button>
           </div>
         </header>
+
+        {timelineBar}
 
         <div className="t-shell">
           <main className="t-modules">
@@ -3713,6 +3744,16 @@ button.ss-cnt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ss-tag.is-live{color:var(--up);background:var(--up-soft)}
 .ss-tag.is-go{cursor:pointer;color:#fff;background:var(--accent)}
 .ss-tag.is-go:hover{filter:brightness(1.1)}
+/* the bar the timeline sits in, directly under the top nav, shared by every module */
+.t-tlbar{background:var(--panel);border-bottom:1px solid var(--line);padding:12px 28px 14px}
+.t-tlbar .ss-tl{padding:22px 18px 26px}
+/* the time under the pointer */
+.ss-tl-tip{
+  position:absolute;bottom:calc(100% + 7px);transform:translateX(-50%);z-index:6;pointer-events:none;
+  padding:4px 9px;border-radius:8px;font-size:11.5px;font-weight:700;line-height:1.25;white-space:nowrap;
+  background:var(--tip-bg);color:var(--tip-ink);border:1px solid var(--tip-line);box-shadow:0 10px 24px -10px rgba(0,0,0,.55);
+}
+.ss-tl-tip::after{content:"";position:absolute;top:100%;left:50%;transform:translateX(-50%);border:5px solid transparent;border-top-color:var(--tip-bg)}
 
 /* chart-card footer */
 .ss-foot{
@@ -4052,7 +4093,7 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 
 /* ---- fixes: one content width, aligned bar, chart card, corner button, demo chip ---- */
 .t-main,.t-main.is-wide{max-width:1440px}
-.t-bar{padding-left:max(28px,calc((100% - 1440px) / 2 + 28px));padding-right:max(28px,calc((100% - 1440px) / 2 + 28px))}
+.t-bar,.t-tlbar{padding-left:max(28px,calc((100% - 1440px) / 2 + 28px));padding-right:max(28px,calc((100% - 1440px) / 2 + 28px))}
 .t-bar-r{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end}
 .ss-chartcard .ss-body{border-top:0;padding-top:0}
 .ss-topwrap{display:contents}
@@ -4061,9 +4102,16 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-live.is-demo .ss-pulse{background:currentColor;animation:none}
 .t-app{overflow-x:clip}
 .t-rs .t-tr{column-gap:22px}
-@container app (max-width:1360px){.t-bar{padding-left:28px;padding-right:28px}}
+@container app (max-width:1360px){.t-bar,.t-tlbar{padding-left:28px;padding-right:28px}}
+/* the timeline is outside .ss-flow, so it needs its own narrow-screen layout (the chart card's came from @container ssp) */
+@container app (max-width:760px){
+  .t-tlbar .ss-tl{grid-template-columns:1fr auto;grid-template-areas:"c t" "s s";row-gap:12px;padding:14px 16px 26px}
+  .t-tlbar .ss-tl-ctrl{grid-area:c}
+  .t-tlbar .ss-tl-time{grid-area:t}
+  .t-tlbar .ss-slider{grid-area:s}
+}
 @container app (max-width:640px){
-  .t-bar{padding-left:14px;padding-right:14px}
+  .t-bar,.t-tlbar{padding-left:14px;padding-right:14px}
   .ss-top{right:14px;bottom:14px;width:36px;height:36px;margin:0}
   .t-bar-r .t-seg{display:none}
 }
