@@ -128,6 +128,14 @@ async def save_candle(candle: Candle) -> None:
         await session.commit()
 
 
+# Rows per INSERT in save_candles_bulk. Measured compile cost per statement
+# (SQLAlchemy 2.x, this schema): 250 rows 18ms | 500 rows 32ms | 1000 rows
+# 68ms | 2000 rows 132ms | 50000 rows 4052ms. 1000 keeps each synchronous
+# block imperceptible (68ms) while still only taking ~50 statements for a
+# full-day sweep, and 8k bind params is far under Postgres' 65535 limit.
+_CANDLE_INSERT_CHUNK = 1000
+
+
 async def save_candles_bulk(candles: list[Candle], overwrite: bool = False) -> int:
     """Batch-insert candles (used by periodic flush). Returns count attempted.
 
@@ -164,23 +172,53 @@ async def save_candles_bulk(candles: list[Candle], overwrite: bool = False) -> i
             )
             for c in candles
         ]
-        stmt, idx = _upsert_stmt(models.Candle1m, ["symbol", "start"])
-        stmt = stmt.values(rows)
-        if overwrite:
-            stmt = stmt.on_conflict_do_update(
-                index_elements=idx,
-                set_=dict(
-                    trade_date=stmt.excluded.trade_date,
-                    open=stmt.excluded.open,
-                    high=stmt.excluded.high,
-                    low=stmt.excluded.low,
-                    close=stmt.excluded.close,
-                    volume=stmt.excluded.volume,
-                ),
-            )
-        else:
-            stmt = stmt.on_conflict_do_nothing(index_elements=idx)
-        await session.execute(stmt)
+        # Insert in bounded chunks, NOT one statement for the whole batch.
+        #
+        # SQLAlchemy compiles a multi-row VALUES into one bind param per value
+        # (8 per row), and that compile is synchronous CPU that runs ON the
+        # event loop before execute() ever awaits. One statement for a full
+        # flush buffer (up to 50k candles) or a reconcile sweep (200 symbols x
+        # 360 minutes) is hundreds of thousands of bind params, measured at
+        # ~4.0s to compile -- which is exactly the "event loop blocked ~3.0-4.6s"
+        # warning in prod on 2026-12-17, sitting right on Render's 5s
+        # /api/health timeout. The platform then killed the service every few
+        # minutes, and each kill is the ~30s outage that surfaces on the
+        # scanner as "Network Error". It is also a prime suspect for the
+        # 512Mi OOM kills, since that compile allocates heavily.
+        #
+        # NB: this does NOT reduce total compile work -- a multi-row VALUES
+        # insert is UNCACHEABLE in SQLAlchemy (verified: _generate_cache_key
+        # returns None), so every chunk is compiled from scratch and the sum
+        # is, if anything, slightly higher. That is fine and is not the point.
+        # Render's health check fails on a long UNRESPONSIVE stretch, not on
+        # total CPU. Chunking turns one 4s block into ~50 blocks of ~68ms with
+        # an await between them, so /api/health is always answered promptly
+        # and the work still finishes in about the same wall time.
+        for i in range(0, len(rows), _CANDLE_INSERT_CHUNK):
+            chunk = rows[i:i + _CANDLE_INSERT_CHUNK]
+            stmt, idx = _upsert_stmt(models.Candle1m, ["symbol", "start"])
+            stmt = stmt.values(chunk)
+            if overwrite:
+                stmt = stmt.on_conflict_do_update(
+                    index_elements=idx,
+                    set_=dict(
+                        trade_date=stmt.excluded.trade_date,
+                        open=stmt.excluded.open,
+                        high=stmt.excluded.high,
+                        low=stmt.excluded.low,
+                        close=stmt.excluded.close,
+                        volume=stmt.excluded.volume,
+                    ),
+                )
+            else:
+                stmt = stmt.on_conflict_do_nothing(index_elements=idx)
+            await session.execute(stmt)
+            # Hand the loop back between chunks so /api/health is served even
+            # in the middle of a big sweep. (execute() awaits on I/O too, but
+            # the costly compile above happens before that, synchronously.)
+            await asyncio.sleep(0)
+        # One commit for the whole batch, exactly as before this was chunked:
+        # the callers' retry paths assume a batch either lands or does not.
         await session.commit()
     return len(candles)
 
