@@ -1109,9 +1109,21 @@ export function ConsolidationZoneScannerDashboard() {
                         
                         <th className="px-5 py-3.5">SECTOR</th>
 
-                        {/* Column order: FORMATION TIME -> % RANGE -> BO/BD TIME.
-                            A zone is read left to right in the order it happens:
-                            it forms, it has a width, then it breaks. */}
+                        {/* Fixed column order, as specified:
+                            SECTOR -> BO/BD TIME -> FORMATION TIME -> % RANGE -> ACTIONS.
+                            The body cells below follow this exact sequence. */}
+                        <th
+                          className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
+                          onClick={() => handleSort("breakoutTime")}
+                        >
+                          <div className="flex items-center gap-1">
+                            {timeColumnLabel}
+                            <svg className={cn("w-3 h-3 text-muted-foreground/60 transition-transform", sortField === "breakoutTime" && "text-primary", sortField === "breakoutTime" && sortDirection === "asc" && "rotate-180")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                            </svg>
+                          </div>
+                        </th>
+
                         <th
                           className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
                           onClick={() => handleSort("formationTime")}
@@ -1131,18 +1143,6 @@ export function ConsolidationZoneScannerDashboard() {
                           <div className="flex items-center gap-1">
                             % RANGE (%)
                             <svg className={cn("w-3 h-3 text-muted-foreground/60 transition-transform", sortField === "range" && "text-primary", sortField === "range" && sortDirection === "asc" && "rotate-180")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                            </svg>
-                          </div>
-                        </th>
-
-                        <th
-                          className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
-                          onClick={() => handleSort("breakoutTime")}
-                        >
-                          <div className="flex items-center gap-1">
-                            {timeColumnLabel}
-                            <svg className={cn("w-3 h-3 text-muted-foreground/60 transition-transform", sortField === "breakoutTime" && "text-primary", sortField === "breakoutTime" && sortDirection === "asc" && "rotate-180")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                               <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                             </svg>
                           </div>
@@ -1215,6 +1215,31 @@ export function ConsolidationZoneScannerDashboard() {
                                 </span>
                               </td>
 
+                              {/* Breakout / Breakdown time (else '--') */}
+                              <td className="px-5 py-4.5">
+                                {isBroken ? (
+                                  <div className={cn(
+                                    "flex items-center gap-1.5 font-mono text-xs font-extrabold whitespace-nowrap",
+                                    isBreakdown ? "text-rose-600" : "text-emerald-600"
+                                  )}>
+                                    <svg className={cn("w-3.5 h-3.5 shrink-0", isBreakdown ? "text-rose-500" : "text-emerald-500")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                                      <circle cx="12" cy="12" r="10" />
+                                      <polyline points="12 16 12 12 16 10" />
+                                    </svg>
+                                    {/* Never fall back to formationTime here --
+                                        printing the formation time under a
+                                        BREAKOUT TIME heading reads as a break
+                                        that never happened. */}
+                                    <span>{stock.breakoutTime || "--"}</span>
+                                    <span className={cn("inline-block animate-bounce", isBreakdown ? "text-rose-500" : "text-emerald-500")}>
+                                      {isBreakdown ? "↓" : "↑"}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span className="text-muted-foreground/40 font-semibold font-mono">--</span>
+                                )}
+                              </td>
+
                               {/* Formation Time with clock icon */}
                               <td className="px-5 py-4.5 text-muted-foreground font-semibold">
                                 <div className="flex items-center gap-1.5 font-mono text-xs whitespace-nowrap">
@@ -1250,31 +1275,6 @@ export function ConsolidationZoneScannerDashboard() {
                                     />
                                   </div>
                                 </div>
-                              </td>
-
-                              {/* Breakout / Breakdown time (else '--') */}
-                              <td className="px-5 py-4.5">
-                                {isBroken ? (
-                                  <div className={cn(
-                                    "flex items-center gap-1.5 font-mono text-xs font-extrabold whitespace-nowrap",
-                                    isBreakdown ? "text-rose-600" : "text-emerald-600"
-                                  )}>
-                                    <svg className={cn("w-3.5 h-3.5 shrink-0", isBreakdown ? "text-rose-500" : "text-emerald-500")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                                      <circle cx="12" cy="12" r="10" />
-                                      <polyline points="12 16 12 12 16 10" />
-                                    </svg>
-                                    {/* Never fall back to formationTime here --
-                                        printing the formation time under a
-                                        BREAKOUT TIME heading reads as a break
-                                        that never happened. */}
-                                    <span>{stock.breakoutTime || "--"}</span>
-                                    <span className={cn("inline-block animate-bounce", isBreakdown ? "text-rose-500" : "text-emerald-500")}>
-                                      {isBreakdown ? "↓" : "↑"}
-                                    </span>
-                                  </div>
-                                ) : (
-                                  <span className="text-muted-foreground/40 font-semibold font-mono">--</span>
-                                )}
                               </td>
 
                               {/* Action Buttons: (Chart visual modal & Actions list) */}
