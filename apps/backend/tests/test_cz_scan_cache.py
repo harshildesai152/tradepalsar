@@ -156,3 +156,65 @@ def test_a_second_zone_is_added_without_disturbing_the_first(today):
     again = orch.state.cz_events[S][0]
     assert (again.cz_number, again.status, again.breakout_time) == \
            (cz1.cz_number, cz1.status, cz1.breakout_time)
+
+
+# --- a quiet scan must cost nothing ------------------------------------------
+# The 15s cadence is only affordable because an unchanged scan does NOT wake
+# the full-state broadcaster (which rebuilds the ~200-stock payload) or
+# re-upsert every zone. Render killed the service on health-check timeouts
+# when it did (2026-12-17).
+
+def test_an_unchanged_scan_does_not_report_a_state_change(today):
+    m = _hours([(1109, 1100), (1107, 1101), (1112, 1102)])
+    m = _put(m, 11, 40, 1110)
+    orch = _orch(m)
+
+    orch.run_cz()
+    assert orch.cz_changed is True          # first scan always publishes
+    first_touch = orch.state.updated_at
+
+    orch.run_cz()
+    assert orch.cz_changed is False         # nothing moved -> no broadcast
+    assert orch.state.updated_at == first_touch   # updated_at not bumped
+
+    orch.run_cz()
+    assert orch.cz_changed is False
+    assert orch.state.updated_at == first_touch
+
+
+def test_a_real_change_still_reports_and_touches(today):
+    m = _hours([(1109, 1100), (1107, 1101), (1106, 1102)])
+    orch = _orch(m)
+    orch.run_cz()
+    quiet = orch.state.updated_at
+
+    orch.run_cz()
+    assert orch.cz_changed is False
+    assert orch.state.updated_at == quiet
+
+    # The breakout prints: this MUST publish, or the board would never show it.
+    orch.books[S].add_minute(minute_candle(S, 12, 30, 1110, 1110, 1110, 1110))
+    orch.run_cz()
+    assert orch.cz_changed is True
+    assert orch.state.updated_at > quiet
+    (e,) = orch.state.cz_events[S]
+    assert e.status == CZStatus.BREAKOUT
+
+
+def test_signature_notices_every_visible_field(today):
+    """A change to any field the payload or the DB row carries must count as
+    a change -- otherwise it would be computed but never sent."""
+    m = _hours([(1109, 1100), (1107, 1101), (1106, 1102)])
+    orch = _orch(m)
+    orch.run_cz()
+    base = orch._cz_signature(orch.state.cz_events)
+
+    for field, value in [
+        ("cz_number", 9), ("base_high", 9999.0), ("base_low", 1.0),
+        ("cz_range", 99.9), ("status", CZStatus.BREAKOUT),
+        ("sector", "METAL"),
+    ]:
+        mutated = {k: [e.model_copy(deep=True) for e in v]
+                   for k, v in orch.state.cz_events.items()}
+        setattr(mutated[S][0], field, value)
+        assert orch._cz_signature(mutated) != base, f"{field} not in signature"

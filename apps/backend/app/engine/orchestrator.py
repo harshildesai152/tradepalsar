@@ -97,6 +97,12 @@ class Orchestrator:
         # showed a breakout up to ~76s after it printed. A repaired candle
         # bumps the revision, so a correction is never hidden by the cache.
         self._cz_scan_cache: dict = {}
+        # Set by run_cz: did this scan change anything a client or the DB can
+        # see? The WS push and the CZ persist both skip a scan that changed
+        # nothing. Starts True so the very first scan after a restart always
+        # broadcasts and saves.
+        self.cz_changed: bool = True
+        self._last_cz_signature = None
         # Prev-day OI baseline (symbol -> OI at last session close), used to
         # compute the OI change that drives buildup classification. Seeded from
         # the DB on startup; falls back to the session's first OI reading.
@@ -405,7 +411,60 @@ class Orchestrator:
             # else: no valid base yet (book rehydrating) -> keep carried events.
         self.state.cz_events = cz
         self._log_cz_summary(cz)
-        self._touch()
+
+        # Only report "state moved" when the CZ rows actually moved.
+        #
+        # _touch() is not free: it bumps state.updated_at, which wakes the
+        # full-state broadcaster into rebuilding the ~200-stock payload + the
+        # CZ payload + SP meta and pushing all three, and the scheduler then
+        # persists every zone as its own upsert (~116 round-trips to Neon).
+        # That was tolerable once a minute; at the 15s scan cadence it ran
+        # four times a minute and starved the event loop on a 0.1-CPU / 512Mi
+        # instance -- Render killed the service on "health check timed out"
+        # every few minutes on 2026-12-17.
+        #
+        # The scan itself is cheap now (memoised per book revision), so the
+        # cadence can stay at 15s as long as the EXPENSIVE half only runs when
+        # there is something new to send. Net effect: a breakout is still
+        # broadcast within ~15s of printing, and a quiet minute now costs
+        # nothing at all -- strictly less work than the old once-a-minute scan,
+        # which rebuilt and re-persisted everything even when nothing changed.
+        signature = self._cz_signature(cz)
+        self.cz_changed = signature != getattr(self, "_last_cz_signature", None)
+        if self.cz_changed:
+            self._last_cz_signature = signature
+            self._touch()
+
+    @staticmethod
+    def _cz_signature(cz: dict[str, list]):
+        """Everything about the CZ rows that a client or the DB can observe.
+
+        Covers every CZEvent field that reaches build_cz_payload and
+        save_cz_events, so no visible change can slip through unbroadcast.
+        (`category` is derived from the static instrument list, not from the
+        event, so it cannot change without one of these changing too.)
+        """
+        return tuple(
+            (
+                sym,
+                tuple(
+                    (
+                        e.cz_number,
+                        e.base_high,
+                        e.base_low,
+                        e.cz_range,
+                        e.formation_time,
+                        e.last_seen_time,
+                        e.breakout_time,
+                        e.status,
+                        e.signal,
+                        e.sector,
+                    )
+                    for e in evts
+                ),
+            )
+            for sym, evts in sorted(cz.items())
+        )
 
     def _log_cz_summary(self, cz: dict[str, list]) -> None:
         """One INFO line whenever the CZ scanner's totals change (not every

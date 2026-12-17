@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/lib/ThemeContext";
 import { Sidebar } from "@/components/ui/Sidebar";
@@ -488,6 +488,10 @@ export function ConsolidationZoneScannerDashboard() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState("");
+  // Failed polls in a row -> retry sooner than the next scheduled poll, with
+  // a backoff so an outage does not turn into a request flood.
+  const failStreakRef = useRef(0);
+  const retryTimerRef = useRef(null);
 
   // Sorting States
   const [sortField, setSortField] = useState("recent"); // recent, symbol, range, formationTime, breakoutTime
@@ -503,7 +507,13 @@ export function ConsolidationZoneScannerDashboard() {
   // Fetch CZ data from API
   const fetchCzData = async (showLoading = false) => {
     if (showLoading) setIsLoading(true);
-    setError(null);
+    // Deliberately NOT clearing `error` here. Clearing on entry made the
+    // banner flash off and back on with every retry during an outage; it is
+    // cleared on success instead, which is the only moment it stops being true.
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     try {
       // Build base params (category and cz)
       const baseParams = new URLSearchParams();
@@ -557,14 +567,28 @@ export function ConsolidationZoneScannerDashboard() {
         hour12: true,
       };
       setLastUpdated(now.toLocaleTimeString("en-US", options));
+      failStreakRef.current = 0;
+      setError(null);
     } catch (err) {
       console.error("Error fetching CZ data:", err);
       setError(err.message || "Failed to load Consolidation Zone data.");
+      // Come back sooner than the next scheduled poll (30s live / 60s closed),
+      // backing off so a long outage does not become a request flood:
+      // 3s, 6s, 12s, 24s, then every 30s.
+      failStreakRef.current += 1;
+      const delay = Math.min(30000, 3000 * 2 ** (failStreakRef.current - 1));
+      retryTimerRef.current = setTimeout(() => fetchCzData(false), delay);
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
     }
   };
+
+  // Drop any pending retry when the component goes away, so a backgrounded
+  // page does not wake up and fire a stale request.
+  useEffect(() => () => {
+    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+  }, []);
 
   // Fetch data on filter changes and handle auto-refresh polling
   useEffect(() => {
@@ -590,6 +614,13 @@ export function ConsolidationZoneScannerDashboard() {
     return () => {
       clearTimeout(debounce);
       if (apiInterval) clearInterval(apiInterval);
+      // Also drop a retry queued by a failed poll: it closed over the OLD
+      // filters, so letting it land would briefly paint the previous
+      // filter's rows over the ones just requested.
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
     };
   }, [selectedIndexTab, selectedCzLevels, selectedStatuses, selectedSectors, isInitialized]);
 
@@ -625,8 +656,22 @@ export function ConsolidationZoneScannerDashboard() {
   // WS data arrives before the first REST round-trip finishes, so once a frame
   // has been seen the spinner is pointless -- there are rows on screen already.
   const effectiveLoading = isLoading && !liveData;
-  // A REST poll failure must not blank the table while the socket is delivering.
-  const effectiveError = liveData ? null : error;
+
+  // A fetch failure is only worth taking the table away for when there is
+  // nothing left to show. The backend is one small instance that restarts
+  // from time to time; during those seconds the socket drops and the REST
+  // poll fails, and the scanner used to replace every row with a red
+  // "Error loading data: Network Error" and then quietly refill a few
+  // seconds later. The zones on screen are still the last known truth, so
+  // they stay up and are marked stale instead -- the footer's "Last updated"
+  // already says how old they are.
+  // Non-empty rows are themselves the proof that a fetch once succeeded --
+  // restStocksData starts empty -- so this needs no extra "have we loaded"
+  // flag (and a ref must not be read during render anyway).
+  const hasRowsToShow = liveData ? true : restStocksData.length > 0;
+  const blockingError = liveData || hasRowsToShow ? null : error;
+  // Backend unreachable, but we still have zones from the last good fetch.
+  const isReconnecting = !!error && !liveData && hasRowsToShow;
 
   // Zone count per sector, straight from the current category/CZ dataset.
   const sectorCounts = useMemo(() => {
@@ -1067,10 +1112,23 @@ export function ConsolidationZoneScannerDashboard() {
                     <span className="text-[11px] font-black uppercase text-muted-foreground tracking-wider">
                       Live Scanner Feed
                     </span>
-                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[8.5px] font-black tracking-wider uppercase">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping"></span>
-                      SCANNING
-                    </span>
+                    {/* Says what is actually true: live, or showing the last
+                        known zones while the backend is unreachable. The rows
+                        stay on screen either way. */}
+                    {isReconnecting ? (
+                      <span
+                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-[8.5px] font-black tracking-wider uppercase"
+                        title="Can't reach the scanner. Showing the last known zones and retrying automatically."
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+                        RECONNECTING
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[8.5px] font-black tracking-wider uppercase">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping"></span>
+                        SCANNING
+                      </span>
+                    )}
                   </div>
 
                   {/* Stock search input box */}
@@ -1178,10 +1236,24 @@ export function ConsolidationZoneScannerDashboard() {
                             </div>
                           </td>
                         </tr>
-                      ) : effectiveError ? (
+                      ) : blockingError ? (
                         <tr>
-                          <td colSpan="7" className="text-center py-12 text-rose-500 font-semibold">
-                            Error loading data: {effectiveError}
+                          <td colSpan="7" className="py-12 text-center">
+                            <div className="flex flex-col items-center gap-2">
+                              <span className="text-sm font-bold text-foreground">
+                                Can&apos;t reach the scanner right now
+                              </span>
+                              <span className="text-xs font-semibold text-muted-foreground">
+                                Retrying automatically&hellip;
+                              </span>
+                              <button
+                                type="button"
+                                onClick={handleRefresh}
+                                className="mt-1 rounded-lg border border-border bg-secondary/50 px-3 py-1.5 text-[11px] font-bold text-foreground hover:bg-secondary cursor-pointer transition-colors"
+                              >
+                                Retry now
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ) : filteredStocks.length === 0 ? (

@@ -36,6 +36,14 @@ async def persist_for(event: str, orch) -> None:
             if await repo.save_breakouts(orch.state.breakout_filter) == 0:
                 return
         elif event == "cz":
+            # Runs every 15s now. save_cz_events upserts every zone as its own
+            # round-trip (~116 of them), so re-saving an unchanged scan four
+            # times a minute is what pushed the instance past its health-check
+            # budget. run_cz sets cz_changed when the rows actually moved; a
+            # quiet scan touches the DB zero times and writes no app-log row
+            # either, exactly as the breakout filter above does.
+            if not getattr(orch, "cz_changed", True):
+                return
             await repo.save_cz_events(orch.state.cz_events)
         await repo.log_event("INFO", event, f"updated_at={orch.state.updated_at}")
     except Exception:
