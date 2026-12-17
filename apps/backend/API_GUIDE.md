@@ -54,11 +54,13 @@ Simple, 3 core flows + token management. **Always call auth endpoints with
 ### `POST /api/auth/send-otp` — email a 6-digit code (purpose-scoped)
 ```jsonc
 { "email": "john@company.com", "purpose": "register" }   // "register" | "forget"
-{ "message": "OTP sent to your email.", "expires_in": 600 }   // 200
+{ "message": "Check your email for a 6-digit code.", "expires_in": 600 }   // 200
 ```
-- `purpose: "register"` → **409** if the email already has an account.
-- `purpose: "forget"` → always **200** (no account enumeration); only actually
-  sends if the account exists.
+- Always the same **200** reply, whether or not the email has an account (no
+  account enumeration). A new email gets a sign-up code; an email that already
+  has an account gets a "you already have an account" email instead;
+  `forget` only sends a code if the account exists.
+- Per-IP cap of 10 sends per 10 minutes across all emails.
 - **Anti-abuse (429):** 60s resend cooldown, max 5 sends/hour, and a lockout
   after 5 wrong verifications (a new send does NOT lift the lockout). 429
   responses include a `Retry-After` header.
@@ -71,7 +73,8 @@ Simple, 3 core flows + token management. **Always call auth endpoints with
 // 201 -> account created + logged in:
 { "access_token": "eyJ...", "token_type": "bearer", "expires_in": 900,
   "user": { "id": 1, "email": "john@company.com", "name": "john" } }
-// 409 email exists · 400 invalid/expired OTP · 422 password < 8 chars
+// 400 invalid/expired code (also when the email already has an account)
+// 400 weak password (< 8 chars, > 72 bytes, or equal to the email) · 422 bad input
 ```
 (`name` defaults to the part before `@`.)
 
@@ -79,22 +82,25 @@ Simple, 3 core flows + token management. **Always call auth endpoints with
 ```jsonc
 { "email": "john@company.com", "password": "min8chars" }   // body
 // 200 -> same shape as register (access_token + user); sets refresh cookie
-// 401 invalid email or password
+// 401 invalid email or password (same reply for unknown emails)
+// 429 locked: 5 wrong passwords lock the account for 15 minutes
 ```
+A password equal to the email address is never accepted.
 
 ### `POST /api/auth/forget` — reset password (OTP-verified)
 First call `send-otp` **with `purpose: "forget"`**, then:
 ```jsonc
 { "email": "john@company.com", "otp": "123456", "new_password": "min8chars" }  // body
 // 200 -> { "message": "Password reset successful. You can now log in." }
-// 404 no account · 400 invalid/expired OTP · 422 password < 8 chars
+// 400 invalid/expired code (also when there is no account) · 400 weak password
 ```
+A successful reset signs out every existing session.
 
 ### `POST /api/auth/refresh` — new access token (no body)
 Reads the refresh cookie, returns a fresh access token (rotates the cookie).
 `401` if cookie missing/expired → send user to login.
 
-### `POST /api/auth/logout` — clears the refresh cookie.
+### `POST /api/auth/logout` — revokes this refresh token server-side and clears the cookie.
 ### `GET /api/auth/me` — `{ user }` for the current Bearer token (401 if none).
 
 **In one line:**
@@ -336,7 +342,10 @@ intraday OI build-up table. Updates ~every 60s (index options only).
 ## WebSocket — live updates
 
 Connect to `wss://tradepalsar.onrender.com/ws`. The server pushes **two kinds of
-messages** (the client never has to send anything except an optional keepalive):
+messages**. The first frame the client sends must be
+`{"action": "auth", "token": "<access token>"}`; without a valid token the
+server closes the socket with code `4401` and pushes nothing. After that the
+client only sends an optional keepalive.
 
 ### 1. `price_update` — live prices, every ~2s (indices + all 210 stocks)
 ```jsonc
@@ -371,6 +380,7 @@ re-`GET` the matching endpoint (or `/api/dashboard`).
 ### Recommended frontend pattern (hybrid)
 ```js
 const ws = new WebSocket("wss://tradepalsar.onrender.com/ws");
+ws.onopen = () => ws.send(JSON.stringify({ action: "auth", token: accessToken }));
 ws.onmessage = (e) => {
   const m = JSON.parse(e.data);
   if (m.event === "price_update")          applyPrices(m.prices);            // live, in place
@@ -439,5 +449,6 @@ async function loadDashboard() {
 
 // optional live refresh
 const ws = new WebSocket("wss://tradepalsar.onrender.com/ws");
+ws.onopen = () => ws.send(JSON.stringify({ action: "auth", token: accessToken }));
 ws.onmessage = () => loadDashboard().then(render);
 ```

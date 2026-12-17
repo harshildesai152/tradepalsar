@@ -35,11 +35,11 @@ uvicorn app.main:app --reload --reload-dir app
 Then drive the pipeline manually (replay has no wall clock):
 
 ```bash
-curl -X POST localhost:8000/api/admin/run/sector_scope
-curl -X POST localhost:8000/api/admin/run/sp_initial
-curl -X POST localhost:8000/api/admin/run/sp_final
-curl -X POST localhost:8000/api/admin/run/breakout
-curl -X POST localhost:8000/api/admin/run/cz
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8000/api/admin/run/sector_scope
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8000/api/admin/run/sp_initial
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8000/api/admin/run/sp_final
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8000/api/admin/run/breakout
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" localhost:8000/api/admin/run/cz
 
 curl localhost:8000/api/sectors/ranking
 curl localhost:8000/api/sp/overall
@@ -73,7 +73,7 @@ observations at 09:25/09:30/09:45, 1H final rank at 10:15, breakout scan
 | GET | `/api/sp/overall/{tab}` | 2 (tab = NIFTY / NON_NIFTY / NON_NIFTY_LIQUID) |
 | GET | `/api/breakout-filter` | 3 |
 | GET | `/api/cz`, `/api/cz/sector/{sector}`, `/api/cz/{symbol}` | 4 |
-| POST | `/api/admin/run/{step}` | replay/manual trigger |
+| POST | `/api/admin/run/{step}` | replay/manual trigger (admin users only) |
 | WS | `/ws` | push updates after each scheduled job |
 
 ## Tests

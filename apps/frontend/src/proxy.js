@@ -15,6 +15,7 @@ const PROTECTED_PREFIXES = [
   "/dmpe",
   "/stock",
   "/ops",
+  "/account",
 ];
 
 export function proxy(request) {
@@ -66,5 +67,6 @@ export const config = {
     "/dmpe/:path*",
     "/stock/:path*",
     "/ops/:path*",
+    "/account/:path*",
   ],
 };

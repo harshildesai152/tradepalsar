@@ -406,7 +406,7 @@ class Settings(BaseSettings):
 
     # --- Auth ---------------------------------------------------------------
     # Secret for signing JWTs. MUST be overridden in prod via JWT_SECRET.
-    jwt_secret: str = "dev-only-change-me-in-production"
+    jwt_secret: str = "dev-only-change-me-in-production"  # see DEFAULT_JWT_SECRET / _harden
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 15  # short-lived access token
     refresh_token_days: int = 7  # long-lived refresh (HTTP-only cookie)
@@ -420,6 +420,16 @@ class Settings(BaseSettings):
     # Simple per-IP+email request rate limiting on auth endpoints:
     auth_rate_limit: int = 10  # requests
     auth_rate_window_seconds: int = 60  # per this window
+    # Per-IP caps across ALL emails, so rotating the email address (password
+    # spraying, inbox bombing) does not reset the limit.
+    auth_ip_rate_limit: int = 30  # login/register/forget requests per IP
+    auth_ip_rate_window_seconds: int = 300
+    otp_ip_send_limit: int = 10  # send-otp requests per IP (any email)
+    otp_ip_send_window_seconds: int = 600
+    # Account lockout after repeated wrong passwords (stored on the user row,
+    # so it survives restarts and IP changes).
+    login_max_failures: int = 5
+    login_lockout_minutes: int = 15
     # Refresh cookie attributes. Cross-site (Vercel <-> Render) needs
     # SameSite=None + Secure. Set cookie_domain only if you need it shared.
     cookie_secure: bool = True
@@ -435,6 +445,42 @@ class Settings(BaseSettings):
     email_from_name: str = "Trade Palsar"
 
 
+DEFAULT_JWT_SECRET = "dev-only-change-me-in-production"
+
+
+def is_production() -> bool:
+    """True when running on Render (or another host that sets ENVIRONMENT=production)."""
+    return bool(os.environ.get("RENDER")) or os.environ.get("ENVIRONMENT", "").lower() == "production"
+
+
+def _harden(cfg: Settings) -> Settings:
+    """Refuse unsafe auth settings in production.
+
+    * A missing / default JWT_SECRET would let anyone forge a login token with
+      the secret that is printed in this public repo. Use a random per-process
+      secret instead: sessions then only last until the next restart, but no
+      token can be forged.
+    * DEV_BYPASS_OTP switches email verification off; it is ignored in prod.
+    """
+    if not is_production():
+        return cfg
+    import logging
+    import secrets as _secrets
+
+    log = logging.getLogger(__name__)
+    update: dict = {}
+    if not cfg.jwt_secret or cfg.jwt_secret == DEFAULT_JWT_SECRET:
+        log.critical(
+            "JWT_SECRET is not set: using a random secret for this process. "
+            "Set JWT_SECRET in the Render environment so logins survive restarts."
+        )
+        update["jwt_secret"] = _secrets.token_urlsafe(48)
+    if cfg.dev_bypass_otp:
+        log.critical("DEV_BYPASS_OTP is set in production and is being IGNORED.")
+        update["dev_bypass_otp"] = False
+    return cfg.model_copy(update=update) if update else cfg
+
+
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    return _harden(Settings())

@@ -2490,9 +2490,45 @@ def _calculate_local_market_status(now: datetime, IST, MARKET_OPEN: time, MARKET
     }
 
 
+WS_AUTH_TIMEOUT_SECONDS = 10
+WS_CLOSE_UNAUTHORIZED = 4401
+
+
+async def _ws_authenticate(ws: WebSocket) -> bool:
+    """Accept the socket, then require {"action":"auth","token":<access token>}
+    as the first frame (sent in the body, never in the URL, so it does not end
+    up in proxy/access logs). Closes with 4401 when it is missing or invalid.
+    Live data is only pushed to a socket after this returns True.
+    """
+    import asyncio
+    import json
+
+    from app.api.routes.auth import user_from_access_token
+
+    await ws.accept()
+    try:
+        raw = await asyncio.wait_for(ws.receive_text(), timeout=WS_AUTH_TIMEOUT_SECONDS)
+        msg = json.loads(raw)
+        token = msg.get("token") if isinstance(msg, dict) and msg.get("action") == "auth" else None
+        user = await user_from_access_token(token if isinstance(token, str) else None)
+    except WebSocketDisconnect:
+        return False
+    except Exception:
+        user = None
+    if user is None:
+        try:
+            await ws.close(code=WS_CLOSE_UNAUTHORIZED, reason="unauthorized")
+        except Exception:
+            pass
+        return False
+    return True
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
-    await manager.connect(ws)
+    if not await _ws_authenticate(ws):
+        return
+    await manager.connect(ws, accept=False)
     try:
         while True:
             await ws.receive_text()  # keepalive; we only push
@@ -2507,7 +2543,9 @@ async def ws_chart_endpoint(ws: WebSocket):
 
     from app.api.chart_ws import chart_manager
 
-    await chart_manager.connect(ws)
+    if not await _ws_authenticate(ws):
+        return
+    await chart_manager.connect(ws, accept=False)
     try:
         while True:
             raw = await ws.receive_text()
