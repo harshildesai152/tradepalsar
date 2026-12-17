@@ -270,6 +270,20 @@ const formatDateTime = (isoString) => {
   }
 };
 
+// Split a formatted time into the clock digits and the AM/PM suffix, so the
+// breakout time can be set in two weights -- the digits are the data, the
+// meridiem is just a qualifier and should not compete with them.
+//   "01:48 PM"        -> ["01:48", "PM"]
+//   "16 Dec, 01:48 PM"-> ["16 Dec, 01:48", "PM"]   (a zone from an earlier day)
+// Split on a whitespace CLASS, never a literal " ": Intl emits a narrow
+// no-break space (U+202F) before the meridiem on current browsers, so a
+// literal-space split silently leaves "01:48 PM" in one span on those.
+const splitMeridiem = (text) => {
+  if (!text) return [null, null];
+  const m = String(text).match(/^(.*\S)\s+(AM|PM)$/i);
+  return m ? [m[1], m[2].toUpperCase()] : [String(text), null];
+};
+
 // The WS cz_update frame carries the SAME rows as GET /api/cz (both are built
 // by build_cz_payload), just unfiltered. While the socket is connected we
 // replicate the route's server-side filters here so the table and counts come
@@ -1215,28 +1229,56 @@ export function ConsolidationZoneScannerDashboard() {
                                 </span>
                               </td>
 
-                              {/* Breakout / Breakdown time (else '--') */}
+                              {/* Breakout / Breakdown time -- the column the
+                                  trader acts on, so it is set a step above the
+                                  rest of the row: a direction chip (same shape
+                                  as the Signal filter chips above), then the
+                                  digits large, black and tabular so they align
+                                  down the column, with the meridiem dropped to
+                                  a small muted suffix. Never falls back to
+                                  formationTime: that would read as a break
+                                  that never happened. */}
                               <td className="px-5 py-4.5">
-                                {isBroken ? (
-                                  <div className={cn(
-                                    "flex items-center gap-1.5 font-mono text-xs font-extrabold whitespace-nowrap",
-                                    isBreakdown ? "text-rose-600" : "text-emerald-600"
-                                  )}>
-                                    <svg className={cn("w-3.5 h-3.5 shrink-0", isBreakdown ? "text-rose-500" : "text-emerald-500")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                                      <circle cx="12" cy="12" r="10" />
-                                      <polyline points="12 16 12 12 16 10" />
-                                    </svg>
-                                    {/* Never fall back to formationTime here --
-                                        printing the formation time under a
-                                        BREAKOUT TIME heading reads as a break
-                                        that never happened. */}
-                                    <span>{stock.breakoutTime || "--"}</span>
-                                    <span className={cn("inline-block animate-bounce", isBreakdown ? "text-rose-500" : "text-emerald-500")}>
-                                      {isBreakdown ? "↓" : "↑"}
-                                    </span>
-                                  </div>
+                                {isBroken && stock.breakoutTime ? (
+                                  (() => {
+                                    const [clock, meridiem] = splitMeridiem(stock.breakoutTime);
+                                    return (
+                                      <div className={cn(
+                                        "flex items-center gap-2 whitespace-nowrap",
+                                        isBreakdown ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"
+                                      )}>
+                                        <span
+                                          className={cn(
+                                            "flex h-5 w-5 shrink-0 items-center justify-center rounded-md",
+                                            isBreakdown
+                                              ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                                              : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                          )}
+                                          aria-hidden="true"
+                                        >
+                                          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
+                                            {isBreakdown ? (
+                                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14m0 0l-6-6m6 6l6-6" />
+                                            ) : (
+                                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 19V5m0 0l-6 6m6-6l6 6" />
+                                            )}
+                                          </svg>
+                                        </span>
+                                        <span className="flex items-baseline gap-1 font-mono">
+                                          <span className="text-[15px] font-black tabular-nums tracking-tight leading-none">
+                                            {clock}
+                                          </span>
+                                          {meridiem && (
+                                            <span className="text-[10px] font-bold uppercase leading-none opacity-70">
+                                              {meridiem}
+                                            </span>
+                                          )}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()
                                 ) : (
-                                  <span className="text-muted-foreground/40 font-semibold font-mono">--</span>
+                                  <span className="font-mono text-xs font-semibold text-muted-foreground/40">--</span>
                                 )}
                               </td>
 
