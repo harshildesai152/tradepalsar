@@ -6,7 +6,7 @@ Schedule (all IST, weekdays):
   09:30  -> SP 15M (observe)
   09:45  -> SP 30M (observe)
   10:15  -> SP 1H FINAL rank
-  10:15-15:59 (every minute) -> Breakout Filter scan
+  10:15-15:59 (every 15s)    -> Breakout Filter scan
   11:15-15:15 (every 5 min)  -> Consolidation Zone scan
   10:08-15:08 (hourly, :08)  -> pre-sweep: books+DB broker-exact before :15 calcs
   09:25-15:30 (every 2 min)  -> high/low differ-detector: targeted repairs
@@ -206,18 +206,35 @@ def build_scheduler(
     # the remaining 10:08-10:15 gap that the pre-sweep can't reach in time.
     scheduler.add_job(_sp_1h_reconcile,  cron(hour=10, minute=16), id="sp_1h_reconcile",  misfire_grace_time=120)
 
-    # Breakout Filter: scan every minute from 10:15 to session close. A break
-    # can print any time after the 1H zone forms, so the scan must keep running
-    # all day, not stop at 11:00.
+    # Breakout Filter: scan every 15s from 10:15 to session close. A break can
+    # print any time after the 1H zone forms, so the scan must keep running all
+    # day, not stop at 11:00.
+    #
+    # Why 15s and not once a minute: a 1-minute candle closes on the minute but
+    # reaches the book a second or two later, so a once-a-minute scan that fired
+    # at :00 only saw that close at the NEXT minute -- the board showed a break
+    # up to ~60s after it happened. At 15s the worst case is ~15s. The scan is
+    # memoised per book revision (see build_breakout_filter), so the three extra
+    # passes a minute only touch symbols that actually printed a new candle.
     scheduler.add_job(
         job("breakout_filter", orch.run_breakout_filter),
-        CronTrigger(day_of_week="mon-fri", hour=10, minute="15-59", timezone=IST),
+        CronTrigger(
+            day_of_week="mon-fri", hour=10, minute="15-59", second="0,15,30,45", timezone=IST
+        ),
         id="breakout_10",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=10,
     )
     scheduler.add_job(
         job("breakout_filter", orch.run_breakout_filter),
-        CronTrigger(day_of_week="mon-fri", hour="11-15", minute="*", timezone=IST),
+        CronTrigger(
+            day_of_week="mon-fri", hour="11-15", minute="*", second="0,15,30,45", timezone=IST
+        ),
         id="breakout_rest",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=10,
     )
 
     # Consolidation Zone: scan every minute from 11:15 to session close.

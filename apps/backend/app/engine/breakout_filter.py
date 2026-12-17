@@ -100,14 +100,44 @@ def rank_breakouts(entries: list[BreakoutEntry]) -> list[BreakoutEntry]:
 def build_breakout_filter(
     instruments_with_sector_dir: list[tuple[str, str, bool]],  # (symbol, sector, is_bearish)
     books: dict[str, SymbolCandleBook],
+    cache: dict | None = None,
 ) -> list[BreakoutEntry]:
-    """Scan all tracked stocks and return the ranked Breakout Filter section."""
+    """Scan all tracked stocks and return the ranked Breakout Filter section.
+
+    ``cache`` (optional, caller-owned dict) memoises each symbol's scan against
+    the pair that fully determines it: the book's mutation ``revision`` and the
+    sector's bullish/bearish flag (the flag only picks which reference 1H SP is
+    reported). While both are unchanged the stored result is reused, because
+    rescanning identical candles can only produce the identical answer. Any new
+    or repaired minute bumps the revision and forces a real rescan, so the
+    cache never hides a correction -- it only removes repeated work.
+
+    This matters because the scan runs several times a minute over ~200 books
+    and each pass walks every 1-minute candle since 09:15 (a few hundred by the
+    close, with timezone conversions per candle). Without the memo the cost
+    grows through the session and the scan cannot be run often enough to show a
+    break promptly; with it, only the symbols that actually printed a new
+    candle are rescanned.
+    """
     entries: list[BreakoutEntry] = []
     for symbol, sector, is_bearish in instruments_with_sector_dir:
         book = books.get(symbol)
         if book is None:
             continue
-        entry = detect_breakout(symbol, sector, book, is_bearish)
+
+        key = (book.revision, sector, is_bearish)
+        hit = cache.get(symbol) if cache is not None else None
+        if hit is not None and hit[0] == key:
+            entry = hit[1]
+            if entry is not None:
+                # current_price is the only field that moves without a candle
+                # mutation; keep it as live as an uncached scan would.
+                entry = entry.model_copy(update={"current_price": book.last_price})
+        else:
+            entry = detect_breakout(symbol, sector, book, is_bearish)
+            if cache is not None:
+                cache[symbol] = (key, entry)
+
         if entry is not None:
             entries.append(entry)
     return rank_breakouts(entries)

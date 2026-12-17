@@ -1231,33 +1231,66 @@ async def save_sp_ranking(phase: str, scope: str, stocks: list) -> None:
         await session.commit()
 
 
-async def save_breakouts(entries: list) -> None:
-    sm = get_sessionmaker()
+# Last values successfully committed per (trade_date, symbol), so a scan that
+# found nothing new costs no DB round trip. The breakout scan runs every 15s;
+# re-upserting ~20 unchanged rows four times a minute for five hours is pure
+# write amplification against the database. Keyed by trade_date, so a new
+# session starts with a clean slate, and only updated AFTER a successful
+# commit -- a failed write is retried by the next scan.
+_breakout_written: dict[tuple, tuple] = {}
+
+
+async def save_breakouts(entries: list) -> int:
+    """Upsert today's breakout/breakdown events; returns how many rows changed.
+
+    Rows whose values are identical to the last committed ones are skipped.
+    """
     today = _today_ist()
+    pending: list[tuple[tuple, dict, tuple]] = []
+    for e in entries:
+        direction = getattr(e, "direction", None) or (
+            "BREAKDOWN" if e.one_hour_low and e.breakout_price < e.one_hour_low else "BREAKOUT"
+        )
+        values = dict(
+            trade_date=today,
+            symbol=e.symbol,
+            sector=e.sector,
+            direction=direction,
+            one_hour_sp=e.one_hour_sp,
+            one_hour_high=e.one_hour_high,
+            one_hour_low=e.one_hour_low,
+            breakout_price=e.breakout_price,
+            breakout_time=e.breakout_time,
+            rank=e.rank,
+        )
+        key = (today, e.symbol)
+        fingerprint = tuple(sorted((k, v) for k, v in values.items()))
+        if _breakout_written.get(key) == fingerprint:
+            continue
+        pending.append((key, values, fingerprint))
+
+    if not pending:
+        return 0
+
+    # Drop other days' fingerprints: this process outlives a session, and a
+    # stale day's keys are dead weight once the date rolls over.
+    for stale in [k for k in _breakout_written if k[0] != today]:
+        del _breakout_written[stale]
+
+    sm = get_sessionmaker()
     async with sm() as session:
-        for e in entries:
-            direction = getattr(e, "direction", None) or (
-                "BREAKDOWN" if e.one_hour_low and e.breakout_price < e.one_hour_low else "BREAKOUT"
-            )
+        for _key, values, _fp in pending:
             stmt, idx = _upsert_stmt(models.BreakoutEvent, ["trade_date", "symbol"])
-            values = dict(
-                trade_date=today,
-                symbol=e.symbol,
-                sector=e.sector,
-                direction=direction,
-                one_hour_sp=e.one_hour_sp,
-                one_hour_high=e.one_hour_high,
-                one_hour_low=e.one_hour_low,
-                breakout_price=e.breakout_price,
-                breakout_time=e.breakout_time,
-                rank=e.rank,
-            )
             stmt = stmt.values(**values).on_conflict_do_update(
                 index_elements=idx,
                 set_={k: values[k] for k in values if k not in ("trade_date", "symbol")},
             )
             await session.execute(stmt)
         await session.commit()
+
+    for key, _values, fingerprint in pending:
+        _breakout_written[key] = fingerprint
+    return len(pending)
 
 
 async def load_cz_events() -> dict[str, list]:

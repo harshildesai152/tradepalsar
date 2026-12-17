@@ -8,13 +8,20 @@
 // BreakoutEvent table, sp["1H"] from the SP engine, pct_change from the live
 // feed. Nothing is computed or invented here beyond sorting and counting.
 //
-// Ranking follows the Part-3 spec: earliest breakout time = rank 1.
-// Only events the backend flags `sp_panel_eligible` (candle closed after 10:15
-// and by 11:15 IST) are listed, so nothing new is added after 11:15. The zone
-// range % (09:15-10:15 low -> high) also comes from the backend.
+// Order vs rank (Part-3 spec): RANK is still the order of occurrence --
+// earliest event of the day is rank 1, numbered independently per direction --
+// but rows are LISTED newest-first by default so a stock that just broke out
+// appears at the top of the board and older ones fall below it. The sort
+// control flips back to earliest-first; nothing about the data changes either
+// way. Only events the backend flags `sp_panel_eligible` (candle closed after
+// 10:15 and by 11:15 IST) are listed. The zone range % (09:15-10:15 low ->
+// high) also comes from the backend.
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+
+// How long a just-arrived row stays highlighted.
+const FRESH_MS = 12000;
 
 const PILL_PALETTE = [
   "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 dark:text-indigo-300",
@@ -75,6 +82,8 @@ function fmtUpdated(iso) {
   return d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true }).toUpperCase();
 }
 
+const eventKey = (e) => `${e.kind}-${e.symbol}`;
+
 function StockLogo({ symbol, size = "w-8 h-8" }) {
   const [failed, setFailed] = useState(false);
   if (failed) {
@@ -95,7 +104,26 @@ function StockLogo({ symbol, size = "w-8 h-8" }) {
   );
 }
 
-function SpMeter({ value, mode }) {
+// Direction chip -- only rendered in the combined "Both" tab, where a row's
+// kind is no longer implied by the active tab.
+function KindBadge({ kind, className }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center rounded-md border px-1.5 py-px text-[9px] font-black uppercase tracking-wider",
+        kind === "BO"
+          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+        className
+      )}
+      title={kind === "BO" ? "Breakout: closed above the 09:15–10:15 zone high" : "Breakdown: closed below the 09:15–10:15 zone low"}
+    >
+      {kind}
+    </span>
+  );
+}
+
+function SpMeter({ value, kind }) {
   if (value === null) {
     return <span className="text-xs font-bold text-muted-foreground/50" title="1H SP not computed yet">—</span>;
   }
@@ -104,7 +132,7 @@ function SpMeter({ value, mode }) {
     <div className="flex items-center gap-2.5 justify-end">
       <div className="w-20 h-1.5 rounded-full bg-secondary overflow-hidden">
         <div
-          className={cn("h-full rounded-full transition-all duration-500", mode === "BO" ? "bg-emerald-500" : "bg-rose-500")}
+          className={cn("h-full rounded-full transition-all duration-500", kind === "BO" ? "bg-emerald-500" : "bg-rose-500")}
           style={{ width: `${Math.max(3, v)}%` }}
         />
       </div>
@@ -124,9 +152,11 @@ function StatCard({ label, value, sub, accent }) {
 }
 
 export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false }) {
-  const [mode, setMode] = useState("BO"); // "BO" | "BD"
+  const [mode, setMode] = useState("BO"); // "BO" | "BD" | "ALL"
   const [sectorFilter, setSectorFilter] = useState("ALL");
   const [query, setQuery] = useState("");
+  // Newest event on top, so a fresh break never lands below the fold.
+  const [newestFirst, setNewestFirst] = useState(true);
 
   // Flatten every stock carrying a real event into one list.
   const { events, tracked } = useMemo(() => {
@@ -156,12 +186,59 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
           if (s.breakdown_time) push("BD", s.breakdown_time);
         });
       });
+
+    // Occurrence rank, numbered per direction (earliest = 1) exactly as the
+    // backend ranks them. Computed over the whole day's events, so it never
+    // depends on the active tab, the sector filter, the search box or the
+    // chosen sort order -- a stock keeps the same rank wherever it is shown.
+    const seq = {};
+    [...out]
+      .sort((a, b) => a.minutes - b.minutes || a.symbol.localeCompare(b.symbol))
+      .forEach((e) => {
+        seq[e.kind] = (seq[e.kind] || 0) + 1;
+        e.rank = seq[e.kind];
+      });
+
     return { events: out, tracked: count };
   }, [sectors]);
 
-  const modeEvents = useMemo(() => events.filter((e) => e.kind === mode), [events, mode]);
   const boCount = useMemo(() => events.filter((e) => e.kind === "BO").length, [events]);
   const bdCount = events.length - boCount;
+  const modeEvents = useMemo(
+    () => (mode === "ALL" ? events : events.filter((e) => e.kind === mode)),
+    [events, mode]
+  );
+
+  // Rows that appeared since the last payload: highlighted briefly so a trader
+  // who is watching the board sees WHICH stock just entered, not just that the
+  // list grew. Purely visual -- it changes no value and no ordering.
+  const seenRef = useRef(null);
+  const [freshKeys, setFreshKeys] = useState(() => new Set());
+  useEffect(() => {
+    const keys = events.map(eventKey);
+    if (seenRef.current === null) {
+      // First payload of the session: everything already on the board is
+      // history, not news.
+      seenRef.current = new Set(keys);
+      return;
+    }
+    const added = keys.filter((k) => !seenRef.current.has(k));
+    if (!added.length) return;
+    added.forEach((k) => seenRef.current.add(k));
+    setFreshKeys((prev) => {
+      const next = new Set(prev);
+      added.forEach((k) => next.add(k));
+      return next;
+    });
+    const t = setTimeout(() => {
+      setFreshKeys((prev) => {
+        const next = new Set(prev);
+        added.forEach((k) => next.delete(k));
+        return next;
+      });
+    }, FRESH_MS);
+    return () => clearTimeout(t);
+  }, [events]);
 
   // Sector chips with counts for the active tab.
   const sectorCounts = useMemo(() => {
@@ -175,11 +252,14 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
 
   const rows = useMemo(() => {
     const q = query.trim().toUpperCase();
+    const dir = newestFirst ? -1 : 1;
     return modeEvents
       .filter((e) => activeSector === "ALL" || e.sector === activeSector)
       .filter((e) => !q || e.symbol.includes(q) || (e.name || "").toUpperCase().includes(q))
-      .sort((a, b) => a.minutes - b.minutes || (b.sp ?? -1) - (a.sp ?? -1) || a.symbol.localeCompare(b.symbol));
-  }, [modeEvents, activeSector, query]);
+      // Same minute: stronger 1H SP first, then symbol, so the order is stable
+      // between pushes instead of jittering on every frame.
+      .sort((a, b) => dir * (a.minutes - b.minutes) || (b.sp ?? -1) - (a.sp ?? -1) || a.symbol.localeCompare(b.symbol));
+  }, [modeEvents, activeSector, query, newestFirst]);
 
   // Largest zone range % in the active tab: scales the Range % bars so each
   // row reads relative to today's widest 09:15-10:15 zone. Display-only.
@@ -198,7 +278,13 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
     return { first, strongest, topSector };
   }, [modeEvents, sectorCounts]);
 
-  const label = mode === "BO" ? "Breakout" : "Breakdown";
+  const isAll = mode === "ALL";
+  const label = isAll ? "Event" : mode === "BO" ? "Breakout" : "Breakdown";
+  const accentText = isAll
+    ? "text-indigo-600 dark:text-indigo-400"
+    : mode === "BO"
+      ? "text-emerald-600 dark:text-emerald-400"
+      : "text-rose-600 dark:text-rose-400";
   const updated = fmtUpdated(sectors.updated_at);
   const openChart = (e) =>
     window.open(`/sectorscope/charts?symbols=${encodeURIComponent(e.symbol)}&sector=${encodeURIComponent(e.sector)}`, "_blank");
@@ -221,19 +307,22 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
             </span>
           </div>
           <p className="mt-1 text-xs font-medium text-muted-foreground">
-            Stocks whose 1-minute close crossed the 09:15–10:15 zone {mode === "BO" ? "high" : "low"} between 10:15 and 11:15 AM. Earliest {label.toLowerCase()} is rank 1.
+            Stocks whose 1-minute close crossed the 09:15–10:15 zone {isAll ? "high or low" : mode === "BO" ? "high" : "low"} between 10:15 and 11:15 AM.{" "}
+            {newestFirst ? "Newest first" : "Earliest first"}; rank is the order it happened (1 = first of the day).
           </p>
         </div>
 
-        {/* BO / BD tabs */}
+        {/* BO / BD / Both tabs */}
         <div className="inline-flex self-start rounded-xl border border-border bg-card p-1 shadow-sm md:self-auto">
           {[
             { id: "BO", text: "Breakouts", n: boCount, on: "bg-emerald-500 shadow-sm" },
             { id: "BD", text: "Breakdowns", n: bdCount, on: "bg-rose-500 shadow-sm" },
+            { id: "ALL", text: "Both", n: events.length, on: "bg-indigo-500 shadow-sm" },
           ].map((t) => (
             <button
               key={t.id}
               onClick={() => setMode(t.id)}
+              title={t.id === "ALL" ? "Track breakouts and breakdowns together" : undefined}
               className={cn(
                 "group flex items-center gap-2 rounded-lg px-3.5 py-1.5 transition-colors cursor-pointer",
                 mode === t.id ? t.on : "hover:bg-secondary/60"
@@ -251,10 +340,10 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
       {/* Summary cards */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <StatCard
-          label={`Total ${label}s`}
+          label={isAll ? "Total Events" : `Total ${label}s`}
           value={isLoading && !tracked ? "…" : modeEvents.length}
           sub={tracked ? `of ${tracked} F&O stocks tracked` : "Waiting for data"}
-          accent={mode === "BO" ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}
+          accent={accentText}
         />
         <StatCard
           label={`First ${label}`}
@@ -269,7 +358,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
         <StatCard
           label="Most Active Sector"
           value={summary?.topSector ? summary.topSector[0] : "—"}
-          sub={summary?.topSector ? `${summary.topSector[1]} ${label.toLowerCase()}${summary.topSector[1] > 1 ? "s" : ""}` : "None yet today"}
+          sub={summary?.topSector ? `${summary.topSector[1]} ${isAll ? "event" : label.toLowerCase()}${summary.topSector[1] > 1 ? "s" : ""}` : "None yet today"}
         />
       </div>
 
@@ -300,16 +389,35 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               </button>
             ))}
           </div>
-          <div className="relative w-full text-xs font-semibold text-foreground lg:w-60">
-            <svg className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M11 18a7 7 0 100-14 7 7 0 000 14z" />
-            </svg>
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search stock"
-              className="w-full rounded-lg border border-border bg-background py-1.5 pl-8 pr-3 placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
-            />
+          <div className="flex items-center gap-2">
+            {/* Sort order: newest-first keeps a just-broken stock at the top. */}
+            <button
+              onClick={() => setNewestFirst((v) => !v)}
+              title={newestFirst ? "Newest first — latest event on top" : "Earliest first — rank 1 on top"}
+              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 transition-colors cursor-pointer hover:bg-secondary/60"
+            >
+              <svg className="h-3.5 w-3.5 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                {newestFirst ? (
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 5h12M3 10h9M3 15h6M17 18V6m0 0l-3 3m3-3l3 3" />
+                ) : (
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 5h6M3 10h9M3 15h12M17 6v12m0 0l-3-3m3 3l3-3" />
+                )}
+              </svg>
+              <span className="whitespace-nowrap text-[10px] font-black uppercase tracking-wider text-muted-foreground">
+                {newestFirst ? "Newest" : "Earliest"}
+              </span>
+            </button>
+            <div className="relative w-full text-xs font-semibold text-foreground lg:w-60">
+              <svg className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M11 18a7 7 0 100-14 7 7 0 000 14z" />
+              </svg>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search stock"
+                className="w-full rounded-lg border border-border bg-background py-1.5 pl-8 pr-3 placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+              />
+            </div>
           </div>
         </div>
 
@@ -327,7 +435,9 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               </svg>
             </div>
             <p className="text-sm font-bold text-foreground">
-              {modeEvents.length ? `No ${label.toLowerCase()}s match this filter` : `No ${label.toLowerCase()}s in the 10:15–11:15 window`}
+              {modeEvents.length
+                ? `No ${isAll ? "events" : `${label.toLowerCase()}s`} match this filter`
+                : `No ${isAll ? "events" : `${label.toLowerCase()}s`} in the 10:15–11:15 window`}
             </p>
             <p className="max-w-sm text-xs text-muted-foreground">
               {modeEvents.length
@@ -342,7 +452,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-border bg-secondary/40 text-[10px] font-black uppercase tracking-widest text-muted-foreground">
-                    <th className="w-14 py-3 pl-5 pr-2">Rank</th>
+                    <th className="w-14 py-3 pl-5 pr-2" title="Order of occurrence today (1 = first), numbered separately for breakouts and breakdowns. Independent of the sort order.">Rank</th>
                     <th className="px-3 py-3">Stock</th>
                     <th className="px-3 py-3">Sector</th>
                     <th className="px-3 py-3">{label} Time</th>
@@ -352,30 +462,43 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {rows.map((e, i) => (
+                  {rows.map((e) => {
+                    const key = eventKey(e);
+                    const fresh = freshKeys.has(key);
+                    return (
                     <tr
-                      key={`${e.kind}-${e.symbol}`}
+                      key={key}
                       onClick={() => openChart(e)}
                       title={`Open ${e.symbol} chart`}
-                      className="group cursor-pointer transition-colors hover:bg-secondary/40"
+                      className={cn(
+                        "group cursor-pointer transition-colors hover:bg-secondary/40",
+                        fresh && "animate-in fade-in slide-in-from-top-1 duration-500",
+                        fresh && (e.kind === "BO" ? "bg-emerald-500/[0.07]" : "bg-rose-500/[0.07]")
+                      )}
                     >
                       <td className="py-3 pl-5 pr-2">
                         <span
                           className={cn(
                             "inline-flex h-7 w-7 items-center justify-center rounded-lg font-mono text-xs font-black",
-                            i < 3
-                              ? mode === "BO" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                            e.rank <= 3
+                              ? e.kind === "BO" ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
                               : "text-muted-foreground"
                           )}
                         >
-                          {i + 1}
+                          {e.rank}
                         </span>
                       </td>
                       <td className="px-3 py-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <StockLogo symbol={e.symbol} />
                           <div className="min-w-0">
-                            <div className="text-sm font-extrabold tracking-tight text-foreground group-hover:text-indigo-600 dark:group-hover:text-indigo-400">{e.symbol}</div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-sm font-extrabold tracking-tight text-foreground group-hover:text-indigo-600 dark:group-hover:text-indigo-400">{e.symbol}</span>
+                              {isAll && <KindBadge kind={e.kind} />}
+                              {fresh && (
+                                <span className="shrink-0 rounded-md bg-indigo-600 px-1.5 py-px text-[9px] font-black uppercase tracking-wider text-white dark:bg-indigo-500">New</span>
+                              )}
+                            </div>
                             {displayName(e) && <div className="max-w-[220px] truncate text-[11px] font-medium text-muted-foreground">{displayName(e)}</div>}
                           </div>
                         </div>
@@ -439,27 +562,39 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                         })()}
                       </td>
                       <td className="py-3 pl-3 pr-5">
-                        <SpMeter value={e.sp} mode={mode} />
+                        <SpMeter value={e.sp} kind={e.kind} />
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
             {/* Mobile cards */}
             <div className="divide-y divide-border/60 md:hidden">
-              {rows.map((e, i) => (
+              {rows.map((e) => {
+                const key = eventKey(e);
+                const fresh = freshKeys.has(key);
+                return (
                 <button
-                  key={`${e.kind}-${e.symbol}`}
+                  key={key}
                   onClick={() => openChart(e)}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-secondary/40"
+                  className={cn(
+                    "flex w-full items-center gap-3 px-4 py-3 text-left active:bg-secondary/40",
+                    fresh && "animate-in fade-in slide-in-from-top-1 duration-500",
+                    fresh && (e.kind === "BO" ? "bg-emerald-500/[0.07]" : "bg-rose-500/[0.07]")
+                  )}
                 >
-                  <span className="w-5 shrink-0 font-mono text-xs font-black text-muted-foreground">{i + 1}</span>
+                  <span className="w-5 shrink-0 font-mono text-xs font-black text-muted-foreground">{e.rank}</span>
                   <StockLogo symbol={e.symbol} size="w-9 h-9" />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-extrabold text-foreground">{e.symbol}</span>
+                      {isAll && <KindBadge kind={e.kind} />}
+                      {fresh && (
+                        <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-px text-[9px] font-black uppercase text-white dark:bg-indigo-500">New</span>
+                      )}
                       <span className={cn("shrink-0 rounded border px-1.5 py-px text-[9px] font-black uppercase", pillClass(e.sector))}>{e.sector}</span>
                     </div>
                     <div className="mt-0.5 flex flex-wrap gap-x-1.5 font-mono text-[11px] font-semibold text-muted-foreground">
@@ -475,7 +610,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                     </span>
                   </div>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </>
         )}
@@ -486,6 +622,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
             <span>SP: Strength Percentage (1H candle, 09:15–10:15)</span>
             <span>Range: 09:15–10:15 low → high %</span>
             <span>Window: 10:15–11:15 AM</span>
+            <span>Rank: order it happened (1 = first)</span>
             <span>Click a row to open its chart</span>
           </div>
           {updated && <span className="font-mono normal-case">Updated {updated} IST</span>}

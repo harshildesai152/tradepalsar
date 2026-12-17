@@ -80,6 +80,13 @@ class Orchestrator:
         self.last_prices: dict[str, float] = {}
         self.state = EngineState()
         self._sector_is_bearish: dict[str, bool] = {}
+        # Breakout-scan memo: symbol -> ((book revision, sector, is_bearish),
+        # BreakoutEntry | None). Lets run_breakout_filter fire several times a
+        # minute -- so a break reaches the Sector Scope board within seconds
+        # instead of up to a minute -- without rescanning every candle of every
+        # unchanged book. Invalidated automatically by the book's revision, so
+        # a repaired candle is always rescanned.
+        self._breakout_scan_cache: dict = {}
         # Prev-day OI baseline (symbol -> OI at last session close), used to
         # compute the OI change that drives buildup classification. Seeded from
         # the DB on startup; falls back to the session's first OI reading.
@@ -296,7 +303,9 @@ class Orchestrator:
             (inst.symbol, inst.sector, self._sector_is_bearish.get(inst.sector, False))
             for inst in self.instruments
         ]
-        self.state.breakout_filter = build_breakout_filter(triples, self.books)
+        self.state.breakout_filter = build_breakout_filter(
+            triples, self.books, cache=self._breakout_scan_cache
+        )
         self._touch()
 
     # --- Part 4: Consolidation Zone (independent) -----------------------------

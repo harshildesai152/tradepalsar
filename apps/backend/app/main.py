@@ -623,6 +623,17 @@ async def _consume_feed(app: FastAPI) -> None:
     # over /ws whenever the engine state actually changes -- clients update
     # instantly without a REST round-trip. Frames only fire on change, so a flat
     # market sends nothing (clients keep their last good values).
+
+    # Shared "engine state moved" signal. The scheduler's on_update hook (set up
+    # in lifespan) sets it from the worker thread via call_soon_threadsafe, so
+    # the full-state push below fires as soon as a job finishes rather than on a
+    # fixed timer. Created here if lifespan has not already made it, so the
+    # order the two start in never matters.
+    state_dirty = getattr(app.state, "state_dirty", None)
+    if state_dirty is None:
+        state_dirty = asyncio.Event()
+        app.state.state_dirty = state_dirty
+
     async def broadcast_full_state():
         from app.api.payloads import (
             build_cz_payload,
@@ -634,7 +645,22 @@ async def _consume_feed(app: FastAPI) -> None:
         last_state_ts = None
         last_oi_ts = None
         while True:
-            await asyncio.sleep(10)
+            # Wake as soon as an engine job reports new state (state_dirty is
+            # set by on_update, below), instead of always sleeping out a fixed
+            # 10s tick. A breakout detected at 10:33:02 used to reach the
+            # browser up to ten seconds later purely because this loop was
+            # asleep; now it goes out within milliseconds of the scan.
+            #
+            # The 10s timeout stays as the safety net for anything that changes
+            # state without going through on_update, and MIN_PUSH_GAP keeps a
+            # burst of jobs finishing together from rebuilding the full
+            # ~200-stock payload several times in the same second.
+            MIN_PUSH_GAP = 1.0
+            try:
+                await asyncio.wait_for(state_dirty.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                pass
+            state_dirty.clear()
             try:
                 if not manager._connections:
                     continue
@@ -696,8 +722,11 @@ async def _consume_feed(app: FastAPI) -> None:
                         )
                     )
                     last_oi_ts = oi_ts
+
+                await asyncio.sleep(MIN_PUSH_GAP)
             except Exception:
                 logger.exception("full-state broadcast failed")
+                await asyncio.sleep(MIN_PUSH_GAP)
 
     app.state.tasks.append(asyncio.create_task(broadcast_full_state()))
 
@@ -1962,12 +1991,23 @@ async def lifespan(app: FastAPI):
     main_loop = asyncio.get_running_loop()
     _start_loop_stall_watchdog(main_loop)
 
+    # Set whenever an engine job finishes; the full-state WS push in
+    # _consume_feed waits on it, so a fresh breakout reaches the browser as
+    # soon as the scan that found it returns.
+    if getattr(app.state, "state_dirty", None) is None:
+        app.state.state_dirty = asyncio.Event()
+    state_dirty = app.state.state_dirty
+
     def on_update(event: str):
         payload = {"event": event, "updated_at": str(orch.state.updated_at)}
         try:
             main_loop.call_soon_threadsafe(
                 lambda: main_loop.create_task(manager.broadcast(payload))
             )
+            # Wake the full-state broadcaster now instead of letting it sleep
+            # out its safety tick. Event.set() is not thread-safe on its own,
+            # so it goes through the loop like the broadcast above.
+            main_loop.call_soon_threadsafe(state_dirty.set)
         except Exception:
             logger.exception("on_update broadcast dispatch failed")
 

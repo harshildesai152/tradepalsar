@@ -92,6 +92,14 @@ class SymbolCandleBook:
         # Minutes written by an authoritative source (getCandleData reconcile /
         # backfill). A late live-feed piece of such a minute is ignored.
         self._exact: set = set()
+        # Bumped on every real mutation of _minutes (new minute, out-of-order
+        # insert, authoritative replace, live merge). Readers that rescan the
+        # whole day on a timer -- the breakout filter runs several times a
+        # minute across ~200 books -- use it to skip a symbol whose candles
+        # have not moved since their last scan. A repair bumps it too, so a
+        # corrected minute always forces a fresh scan: the counter is a cache
+        # key, never a substitute for rescanning changed data.
+        self._revision: int = 0
 
     def add_minute(self, candle: Candle, live: bool = False) -> Candle:
         """Add a 1-minute candle (kept in chronological order); returns what is
@@ -118,6 +126,7 @@ class SymbolCandleBook:
             m = self._minutes
             if not m or candle.start > m[-1].start:
                 m.append(candle)
+                self._revision += 1
                 if not live:
                     self._exact.add(candle.start)
                 return candle
@@ -129,16 +138,29 @@ class SymbolCandleBook:
                 i = bisect.bisect_left(starts, candle.start)
                 if not (i < len(m) and m[i].start == candle.start):
                     m.insert(i, candle)
+                    self._revision += 1
                     if not live:
                         self._exact.add(candle.start)
                     return candle
             # Same minute already stored.
             if not live:
                 m[i] = candle
+                self._revision += 1
                 self._exact.add(candle.start)
             elif candle.start not in self._exact:
                 m[i] = m[i].merge(candle)
+                self._revision += 1
             return m[i]
+
+    @property
+    def revision(self) -> int:
+        """Monotonic counter of candle mutations in this book.
+
+        Equal values between two reads mean the stored minutes are byte-for-byte
+        the same, so a derived result computed from them is still valid.
+        """
+        with self._lock:
+            return self._revision
 
     def _slice(self, start: time, end: time) -> list[Candle]:
         """1-min candles whose start falls in [start, end) by IST wall clock,

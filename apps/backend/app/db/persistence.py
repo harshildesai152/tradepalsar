@@ -29,7 +29,12 @@ async def persist_for(event: str, orch) -> None:
         elif event == "sp_1h_final":
             await _persist_sp(orch, phase="FINAL")
         elif event == "breakout_filter":
-            await repo.save_breakouts(orch.state.breakout_filter)
+            # Runs every 15s now. save_breakouts skips rows it already wrote, so
+            # an unchanged scan touches the DB zero times -- and must not write
+            # an app-log row either, or the quiet scans alone would add ~1200
+            # rows a session.
+            if await repo.save_breakouts(orch.state.breakout_filter) == 0:
+                return
         elif event == "cz":
             await repo.save_cz_events(orch.state.cz_events)
         await repo.log_event("INFO", event, f"updated_at={orch.state.updated_at}")

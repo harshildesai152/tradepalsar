@@ -118,3 +118,106 @@ def test_ranking_is_by_time_not_sp():
     )
     order = [(e.symbol, e.rank) for e in section]
     assert order == [("INFY", 1), ("OFSS", 2), ("VEDL", 3)]
+
+
+# --- scan memoisation (sub-minute rescans) ----------------------------------
+#
+# run_breakout_filter now fires every 15s so a break reaches the Sector Scope
+# board within seconds. build_breakout_filter memoises each symbol against its
+# book revision to keep that affordable. These tests pin the property that
+# makes the memo safe: a cached run must return exactly what an uncached run
+# would, including after the candles change underneath it.
+
+
+def _triples():
+    return [("INFY", "IT", False), ("DOWN", "X", False)]
+
+
+def _books():
+    return {
+        "INFY": _stock_with_breakout("INFY", 1925, 1870, 1923, 10, 17, 1928),
+        "DOWN": _stock_with_breakout("DOWN", 100, 90, 95, 10, 16, 85),
+    }
+
+
+def _shape(section):
+    return [
+        (e.symbol, e.direction, e.rank, e.breakout_price, e.breakout_time, e.one_hour_sp)
+        for e in section
+    ]
+
+
+def test_cached_scan_matches_uncached_scan():
+    books = _books()
+    cache = {}
+    first = build_breakout_filter(_triples(), books, cache=cache)
+    second = build_breakout_filter(_triples(), books, cache=cache)  # served from cache
+    plain = build_breakout_filter(_triples(), books)                # no cache at all
+    assert _shape(first) == _shape(second) == _shape(plain)
+    assert len(second) == 2
+
+
+def test_a_new_candle_invalidates_the_cache():
+    # FLAT has no event yet; the cache must not freeze that "no event" answer
+    # when the next minute actually breaks the zone.
+    book = _stock_with_breakout("FLAT", 100, 90, 95, 10, 30, 99)  # 99 < 100: no event
+    books = {"FLAT": book}
+    cache = {}
+    assert build_breakout_filter([("FLAT", "X", False)], books, cache=cache) == []
+
+    book.add_minute(minute_candle("FLAT", 10, 31, 101, 101, 101, 101))
+    section = build_breakout_filter([("FLAT", "X", False)], books, cache=cache)
+    assert [(e.symbol, e.direction, e.breakout_price) for e in section] == [
+        ("FLAT", "BREAKOUT", 101.0)
+    ]
+
+
+def test_a_repaired_candle_invalidates_the_cache():
+    # A broker-exact repair that REMOVES the break (the 1-min close is nudged
+    # back inside the zone) must be picked up, not masked by the memo.
+    book = _stock_with_breakout("FIX", 100, 90, 95, 10, 30, 101)
+    books = {"FIX": book}
+    cache = {}
+    assert len(build_breakout_filter([("FIX", "X", False)], books, cache=cache)) == 1
+
+    # same minute, authoritative source -> replaces it
+    book.add_minute(minute_candle("FIX", 10, 30, 99, 99, 99, 99), live=False)
+    assert build_breakout_filter([("FIX", "X", False)], books, cache=cache) == []
+
+
+def test_sector_direction_flip_rescans_instead_of_serving_the_cache():
+    # The sector's bullish/bearish flag is an input to detect_breakout (it
+    # selects the reference 1H SP) and the 30s sector_scope job can flip it
+    # with no candle moving, so it is part of the cache key: after a flip the
+    # memo must re-run the scan and agree with an uncached one.
+    books = {"SUN": _stock_with_breakout("SUN", 1205, 1165, 1180, 10, 30, 1210)}
+    cache = {}
+    build_breakout_filter([("SUN", "PHARMA", False)], books, cache=cache)
+    assert cache["SUN"][0][2] is False
+
+    flipped = build_breakout_filter([("SUN", "PHARMA", True)], books, cache=cache)
+    assert cache["SUN"][0][2] is True  # key moved -> a real rescan happened
+    assert _shape(flipped) == _shape(build_breakout_filter([("SUN", "PHARMA", True)], books))
+
+
+def test_cached_entry_keeps_current_price_live():
+    # current_price is the one field that moves without a candle mutation
+    # being relevant to the scan; a cache hit must still report the latest.
+    book = _stock_with_breakout("LIVE", 100, 90, 95, 10, 30, 101)
+    books = {"LIVE": book}
+    cache = {}
+    build_breakout_filter([("LIVE", "X", False)], books, cache=cache)
+    book.add_minute(minute_candle("LIVE", 10, 31, 105, 105, 105, 105))
+    entry = build_breakout_filter([("LIVE", "X", False)], books, cache=cache)[0]
+    assert entry.current_price == 105.0
+    assert entry.breakout_price == 101.0  # first event still wins
+
+
+def test_book_revision_moves_only_on_real_mutations():
+    book = _stock_with_breakout("REV", 100, 90, 95, 10, 30, 99)
+    start = book.revision
+    book.add_minute(minute_candle("REV", 10, 31, 98, 98, 98, 98))
+    assert book.revision > start
+    steady = book.revision
+    assert build_breakout_filter([("REV", "X", False)], {"REV": book}, cache={}) == []
+    assert book.revision == steady  # scanning never mutates the book
