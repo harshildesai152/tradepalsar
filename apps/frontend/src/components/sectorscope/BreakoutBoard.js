@@ -103,11 +103,11 @@ function byAppearance(a, b) {
   return a.symbol.localeCompare(b.symbol);
 }
 
-function StockLogo({ symbol, size = "w-8 h-8" }) {
+function StockLogo({ symbol, size = "w-8 h-8", className }) {
   const [failed, setFailed] = useState(false);
   if (failed) {
     return (
-      <div className={cn(size, "rounded-full flex items-center justify-center text-[10px] font-extrabold bg-secondary text-foreground/70 shrink-0 border border-border")}>
+      <div className={cn(size, "rounded-full flex items-center justify-center text-[10px] font-extrabold bg-secondary text-foreground/70 shrink-0 border border-border", className)}>
         {symbol.slice(0, 2)}
       </div>
     );
@@ -117,9 +117,32 @@ function StockLogo({ symbol, size = "w-8 h-8" }) {
     <img
       src={`/logos/${symbol}.png`}
       alt=""
+      title={symbol}
       onError={() => setFailed(true)}
-      className={cn(size, "rounded-full object-contain shrink-0 bg-white border border-border/60 p-0.5")}
+      className={cn(size, "rounded-full object-contain shrink-0 bg-white border border-border/60 p-0.5", className)}
     />
+  );
+}
+
+// The sector tag used in the table, reused in the summary cards so a sector
+// reads the same colour wherever it appears on the page.
+function SectorPill({ sector, className }) {
+  if (!sector) return null;
+  return (
+    <span className={cn("inline-block shrink-0 rounded-md border px-1.5 py-px text-[9px] font-black uppercase tracking-wider", pillClass(sector), className)}>
+      {sector}
+    </span>
+  );
+}
+
+// Up to three logos from one sector, overlapped.
+function LogoStack({ symbols }) {
+  return (
+    <div className="flex shrink-0 -space-x-2">
+      {symbols.slice(0, 3).map((sym) => (
+        <StockLogo key={sym} symbol={sym} size="w-8 h-8" className="ring-2 ring-card" />
+      ))}
+    </div>
   );
 }
 
@@ -141,13 +164,44 @@ function SpMeter({ value, kind }) {
   );
 }
 
-function StatCard({ label, value, sub, accent }) {
+function StatShell({ label, children }) {
   return (
-    <div className="rounded-2xl border border-border bg-card px-4 py-3.5 shadow-sm min-w-0">
+    <div className="flex min-w-0 flex-col rounded-2xl border border-border bg-card px-4 py-3 shadow-sm">
       <div className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{label}</div>
-      <div className={cn("mt-1.5 text-xl font-black tracking-tight truncate", accent || "text-foreground")}>{value}</div>
-      <div className="mt-0.5 text-[11px] font-semibold text-muted-foreground truncate">{sub}</div>
+      <div className="mt-2 flex flex-1 items-center">{children}</div>
     </div>
+  );
+}
+
+// Same two-line block in every card -- a 32px badge on the left, then the
+// headline with a meta line under it -- so the four cards read as one row
+// instead of four differently-shaped boxes.
+function StatBody({ badge, value, valueClass, meta, onClick, title }) {
+  const Tag = onClick ? "button" : "div";
+  return (
+    <Tag
+      onClick={onClick}
+      title={title}
+      className={cn("group flex w-full min-w-0 items-center gap-2.5 text-left", onClick && "cursor-pointer")}
+    >
+      {badge}
+      <div className="min-w-0 flex-1">
+        <div className={cn("truncate text-lg font-black leading-tight tracking-tight", valueClass || "text-foreground", onClick && "group-hover:text-indigo-600 dark:group-hover:text-indigo-400")}>
+          {value}
+        </div>
+        <div className="mt-1 flex min-w-0 items-center gap-1.5">{meta}</div>
+      </div>
+    </Tag>
+  );
+}
+
+function StatEmpty() {
+  return (
+    <StatBody
+      badge={<div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground/60">—</div>}
+      value={<span className="text-muted-foreground">—</span>}
+      meta={<span className="truncate text-[11px] font-semibold text-muted-foreground">None yet today</span>}
+    />
   );
 }
 
@@ -302,7 +356,10 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
     const withSp = modeEvents.filter((e) => e.sp !== null);
     const strongest = withSp.length ? withSp.reduce((a, b) => (b.sp > a.sp ? b : a)) : null;
     const topSector = sectorCounts[0];
-    return { first, strongest, topSector };
+    const topSectorSymbols = topSector
+      ? modeEvents.filter((e) => e.sector === topSector[0]).map((e) => e.symbol)
+      : [];
+    return { first, strongest, topSector, topSectorSymbols };
   }, [modeEvents, sectorCounts]);
 
   const isAll = mode === "ALL";
@@ -312,6 +369,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
     : mode === "BO"
       ? "text-emerald-600 dark:text-emerald-400"
       : "text-rose-600 dark:text-rose-400";
+  const modeTint = isAll ? "bg-indigo-500/10" : mode === "BO" ? "bg-emerald-500/10" : "bg-rose-500/10";
   const updated = fmtUpdated(sectors.updated_at);
   const openChart = (e) =>
     window.open(`/sectorscope/charts?symbols=${encodeURIComponent(e.symbol)}&sector=${encodeURIComponent(e.sector)}`, "_blank");
@@ -338,29 +396,92 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
         </p>
       </div>
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatCard
-          label={isAll ? "Total Events" : `Total ${label}s`}
-          value={isLoading && !tracked ? "…" : modeEvents.length}
-          sub={tracked ? `of ${tracked} F&O stocks tracked` : "Waiting for data"}
-          accent={accentText}
-        />
-        <StatCard
-          label={`First ${label}`}
-          value={summary ? summary.first.symbol : "—"}
-          sub={summary ? `at ${summary.first.time} · ${summary.first.sector}` : "None yet today"}
-        />
-        <StatCard
-          label="Highest 1H SP"
-          value={summary?.strongest ? summary.strongest.symbol : "—"}
-          sub={summary?.strongest ? `SP ${Math.round(summary.strongest.sp)} · ${summary.strongest.sector}` : "None yet today"}
-        />
-        <StatCard
-          label="Most Active Sector"
-          value={summary?.topSector ? summary.topSector[0] : "—"}
-          sub={summary?.topSector ? `${summary.topSector[1]} ${isAll ? "event" : label.toLowerCase()}${summary.topSector[1] > 1 ? "s" : ""}` : "None yet today"}
-        />
+      {/* Summary cards. Every card that names a stock shows its logo, and
+          every sector is the same coloured tag the table uses, so the strip
+          can be read at a glance instead of parsed as text. The two cards
+          that name a stock open its chart, like the rows do. */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <StatShell label={isAll ? "Total Events" : `Total ${label}s`}>
+          <StatBody
+            badge={
+              <div className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full", modeTint)}>
+                <svg className={cn("h-4 w-4", accentText)} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 13h4l3 7 4-16 3 9h4" />
+                </svg>
+              </div>
+            }
+            value={isLoading && !tracked ? "…" : modeEvents.length}
+            valueClass={accentText}
+            meta={
+              <span className="truncate text-[11px] font-semibold text-muted-foreground">
+                {tracked ? `of ${tracked} F&O stocks tracked` : "Waiting for data"}
+              </span>
+            }
+          />
+        </StatShell>
+
+        <StatShell label={`First ${label}`}>
+          {summary ? (
+            <StatBody
+              badge={<StockLogo symbol={summary.first.symbol} size="w-8 h-8" />}
+              value={summary.first.symbol}
+              onClick={() => openChart(summary.first)}
+              title={`Open ${summary.first.symbol} chart`}
+              meta={
+                <>
+                  <span className="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">{summary.first.time}</span>
+                  <SectorPill sector={summary.first.sector} />
+                </>
+              }
+            />
+          ) : (
+            <StatEmpty />
+          )}
+        </StatShell>
+
+        <StatShell label="Highest 1H SP">
+          {summary?.strongest ? (
+            <StatBody
+              badge={<StockLogo symbol={summary.strongest.symbol} size="w-8 h-8" />}
+              value={summary.strongest.symbol}
+              onClick={() => openChart(summary.strongest)}
+              title={`Open ${summary.strongest.symbol} chart`}
+              meta={
+                <>
+                  <span className={cn("shrink-0 rounded-md px-1.5 py-px font-mono text-[11px] font-black", modeTint, accentText)}>
+                    SP {Math.round(summary.strongest.sp)}
+                  </span>
+                  <SectorPill sector={summary.strongest.sector} />
+                </>
+              }
+            />
+          ) : (
+            <StatEmpty />
+          )}
+        </StatShell>
+
+        <StatShell label="Most Active Sector">
+          {summary?.topSector ? (
+            <StatBody
+              badge={<LogoStack symbols={summary.topSectorSymbols} />}
+              value={summary.topSector[0]}
+              meta={
+                <>
+                  <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">
+                    {summary.topSector[1]} {isAll ? "event" : label.toLowerCase()}{summary.topSector[1] > 1 ? "s" : ""}
+                  </span>
+                  {summary.topSectorSymbols.length > 3 && (
+                    <span className="shrink-0 text-[11px] font-semibold text-muted-foreground/70">
+                      +{summary.topSectorSymbols.length - 3} more
+                    </span>
+                  )}
+                </>
+              }
+            />
+          ) : (
+            <StatEmpty />
+          )}
+        </StatShell>
       </div>
 
       {/* Board */}
