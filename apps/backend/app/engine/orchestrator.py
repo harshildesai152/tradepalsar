@@ -87,6 +87,16 @@ class Orchestrator:
         # unchanged book. Invalidated automatically by the book's revision, so
         # a repaired candle is always rescanned.
         self._breakout_scan_cache: dict = {}
+        # Same memo, for the CZ scan: symbol -> ((book revision, sector),
+        # [CZEvent]). evaluate_symbol_cz is pure over the book's candles
+        # (sector is only a label -- CZ is direction-neutral), so while the
+        # revision is unchanged the stored events are still the right answer.
+        # Without this the CZ scan re-walked every 1-minute candle of ~200
+        # books on every tick and took 12-16s on Render's instance (measured
+        # in prod logs 2026-12-17), which capped the scan at once a minute and
+        # showed a breakout up to ~76s after it printed. A repaired candle
+        # bumps the revision, so a correction is never hidden by the cache.
+        self._cz_scan_cache: dict = {}
         # Prev-day OI baseline (symbol -> OI at last session close), used to
         # compute the OI change that drives buildup classification. Seeded from
         # the DB on startup; falls back to the session's first OI reading.
@@ -349,14 +359,31 @@ class Orchestrator:
                 continue
             # Every stock is scanned for both directions; the sector's live
             # bullish/bearish state is deliberately NOT an input to CZ.
-            events = evaluate_symbol_cz(inst.symbol, inst.sector, book)
-            # Only keep events from today to prevent stale carry-over
-            # when books still hold yesterday's rehydrated candles.
-            todays_events = [
-                e for e in events if e.formation_time.astimezone(IST).date() == today
-            ]
-            if todays_events:
-                collapsed = latest_cz_per_number(todays_events)
+            # Memoised on (book revision, sector): rescanning identical candles
+            # can only give the identical answer, so only books that actually
+            # printed or repaired a minute are walked again. This is what makes
+            # a sub-minute scan cadence affordable.
+            # `today` is part of the key as well: the cached list is already
+            # date-filtered, so a book that printed no new candle across a day
+            # rollover must never serve yesterday's events as today's.
+            key = (book.revision, inst.sector, today)
+            hit = self._cz_scan_cache.get(inst.symbol)
+            if hit is not None and hit[0] == key:
+                cached = hit[1]
+            else:
+                events = evaluate_symbol_cz(inst.symbol, inst.sector, book)
+                # Only keep events from today to prevent stale carry-over
+                # when books still hold yesterday's rehydrated candles.
+                todays_events = [
+                    e for e in events if e.formation_time.astimezone(IST).date() == today
+                ]
+                cached = latest_cz_per_number(todays_events) if todays_events else []
+                self._cz_scan_cache[inst.symbol] = (key, cached)
+            if cached:
+                # Copy before the sticky-terminal merge below: the cached list
+                # must stay exactly what the engine returned, or a carried-over
+                # status would be baked into it and replayed on every later hit.
+                collapsed = [e.model_copy(deep=True) for e in cached]
                 for e in collapsed:
                     prior = prev_terminal.get((e.symbol, e.cz_number))
                     if (

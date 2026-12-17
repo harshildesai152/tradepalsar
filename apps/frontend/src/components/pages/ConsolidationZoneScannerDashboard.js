@@ -9,7 +9,6 @@ import { TipChat } from "@/components/ui/TipChat";
 import { NewsSectionDashboard } from "@/components/NewsSectionDashboard";
 import { useRouter, usePathname } from "next/navigation";
 import { apiClient } from "@/lib/api";
-import { StarButton } from "@/components/ui/StarButton";
 import { pollInterval, formatISTTime } from "@/lib/market";
 import { useISTClock } from "@/hooks/useISTClock";
 import { useFullStateWebSocket } from "@/hooks/useFullStateWebSocket";
@@ -22,6 +21,17 @@ const INDEX_TABS = [
   { id: "NON NIFTY LIQUID", label: "NON NIFTY LIQUID", icon: "bar" },
 ];
 const INDEX_TAB_IDS = INDEX_TABS.map((t) => t.id);
+
+// "ALL" is the only tab that applies no category filter; every other tab maps
+// to a real `category=` the backend filters on. Clearing filters must return
+// here, not to NIFTY (which silently hid every non-NIFTY zone).
+const DEFAULT_INDEX_TAB = "ALL";
+const DEFAULT_CZ_LEVELS = [1];
+
+// CZ Range % that fills the row's bar. A zone wider than this pins at 100%.
+// Fixed on purpose: a scale derived from the rows in view would redraw every
+// bar whenever a filter changed, so the same zone would look different.
+const RANGE_BAR_FULL_PCT = 4;
 
 // Icon per sector. Sectors absent here still render with SectorIcon's default
 // glyph, so a new sector from the backend never breaks the row.
@@ -362,8 +372,11 @@ export function ConsolidationZoneScannerDashboard() {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   // Filter States
-  const [selectedIndexTab, setSelectedIndexTab] = useState("NIFTY"); // ALL, NIFTY, NON NIFTY, NON NIFTY LIQUID
-  const [selectedCzLevels, setSelectedCzLevels] = useState([1]); // Array of numbers: 1, 2, 3
+  // Same value "Clear filters" returns to, so the default view and the cleared
+  // view are the same board (they disagreed before: default NIFTY, clear NIFTY,
+  // but ALL treated as the no-filter state).
+  const [selectedIndexTab, setSelectedIndexTab] = useState(DEFAULT_INDEX_TAB); // ALL, NIFTY, NON NIFTY, NON NIFTY LIQUID
+  const [selectedCzLevels, setSelectedCzLevels] = useState([...DEFAULT_CZ_LEVELS]); // Array of numbers: 1, 2, 3
   const [selectedSectors, setSelectedSectors] = useState([]); // Array of sectors clicked, e.g. ["IT", "BANKING"]
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedStatuses, setSelectedStatuses] = useState([]); // Array of strings: "BREAKOUT", "BREAKDOWN"
@@ -434,18 +447,23 @@ export function ConsolidationZoneScannerDashboard() {
     }
   }, [selectedIndexTab, selectedCzLevels, selectedSectors, selectedStatuses, isInitialized, pathname, router]);
 
+  // Only ALL means "no index filter". NIFTY was previously treated as a
+  // no-op default, so "Clear filters" switched the board from ALL to NIFTY --
+  // it quietly dropped every non-NIFTY zone instead of clearing anything, and
+  // the button stayed hidden while a real NIFTY filter was active.
   const hasActiveFilters = useMemo(() => {
-    // "NIFTY" (default) and "ALL" both mean no index filter is applied
-    return (selectedIndexTab !== "NIFTY" && selectedIndexTab !== "ALL") ||
+    return (
+      selectedIndexTab !== DEFAULT_INDEX_TAB ||
       selectedSectors.length > 0 ||
       selectedStatuses.length > 0 ||
-      selectedCzLevels.length !== 1 ||
-      selectedCzLevels[0] !== 1;
+      selectedCzLevels.length !== DEFAULT_CZ_LEVELS.length ||
+      !DEFAULT_CZ_LEVELS.every((lvl) => selectedCzLevels.includes(lvl))
+    );
   }, [selectedIndexTab, selectedSectors, selectedStatuses, selectedCzLevels]);
 
   const handleClearFilters = () => {
-    setSelectedIndexTab("NIFTY");
-    setSelectedCzLevels([1]);
+    setSelectedIndexTab(DEFAULT_INDEX_TAB);
+    setSelectedCzLevels([...DEFAULT_CZ_LEVELS]);
     setSelectedSectors([]);
     setSelectedStatuses([]);
   };
@@ -544,9 +562,10 @@ export function ConsolidationZoneScannerDashboard() {
     const debounce = setTimeout(() => {
       fetchCzData(true);
     }, 300);
-    // Adaptive cadence: ~10s while the market is live (CZ recomputes every
-    // minute), 60s when closed -- instead of a flat 60s that showed breakouts
-    // up to a minute late.
+    // Adaptive cadence (REST safety net only -- the live board comes from the
+    // /ws cz_update frame): 30s while the market is live, 60s when closed.
+    // The backend scans CZ every 15s, so the socket is always the faster path;
+    // this poll just keeps the table moving if the socket drops.
     const intervalMs = pollInterval();
     let apiInterval = null;
     if (intervalMs > 0) {
@@ -643,10 +662,18 @@ export function ConsolidationZoneScannerDashboard() {
       ? countsData.filter((s) => selectedSectors.includes((s.sector || "").toUpperCase()))
       : countsData;
 
+    // Count on `status` ALONE -- the exact predicate the Breakout/Breakdown
+    // chips send to the server (`?status=BREAKOUT`) and that applyCzFilters
+    // uses for the WS rows. The old version also counted any row that merely
+    // carried a breakoutTime, so a zone whose status was not BREAKOUT still
+    // bumped the badge: the chip could read 29 and then show 28 rows when
+    // clicked. The engine already mirrors status to the signal direction, so
+    // status is the single source of truth for both.
     rows.forEach((s) => {
-      if (s.status === "BREAKOUT" || (s.breakoutTime && s.status !== "BREAKDOWN")) {
+      const status = (s.status || "").toUpperCase();
+      if (status === "BREAKOUT") {
         boCount++;
-      } else if (s.status === "BREAKDOWN") {
+      } else if (status === "BREAKDOWN") {
         bdCount++;
       }
     });
@@ -1081,7 +1108,22 @@ export function ConsolidationZoneScannerDashboard() {
                         </th>
                         
                         <th className="px-5 py-3.5">SECTOR</th>
-                        
+
+                        {/* Column order: FORMATION TIME -> % RANGE -> BO/BD TIME.
+                            A zone is read left to right in the order it happens:
+                            it forms, it has a width, then it breaks. */}
+                        <th
+                          className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
+                          onClick={() => handleSort("formationTime")}
+                        >
+                          <div className="flex items-center gap-1">
+                            FORMATION TIME
+                            <svg className={cn("w-3 h-3 text-muted-foreground/60 transition-transform", sortField === "formationTime" && "text-primary", sortField === "formationTime" && sortDirection === "asc" && "rotate-180")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                            </svg>
+                          </div>
+                        </th>
+
                         <th
                           className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
                           onClick={() => handleSort("range")}
@@ -1093,7 +1135,7 @@ export function ConsolidationZoneScannerDashboard() {
                             </svg>
                           </div>
                         </th>
-                        
+
                         <th
                           className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
                           onClick={() => handleSort("breakoutTime")}
@@ -1106,18 +1148,6 @@ export function ConsolidationZoneScannerDashboard() {
                           </div>
                         </th>
 
-                        <th
-                          className="px-5 py-3.5 cursor-pointer hover:text-foreground transition-colors"
-                          onClick={() => handleSort("formationTime")}
-                        >
-                          <div className="flex items-center gap-1">
-                            FORMATION TIME
-                            <svg className={cn("w-3 h-3 text-muted-foreground/60 transition-transform", sortField === "formationTime" && "text-primary", sortField === "formationTime" && sortDirection === "asc" && "rotate-180")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                            </svg>
-                          </div>
-                        </th>
-                        
                         <th className="px-5 py-3.5 text-right w-24">ACTIONS</th>
                       </tr>
                     </thead>
@@ -1152,7 +1182,11 @@ export function ConsolidationZoneScannerDashboard() {
                           const isBreakdown = stock.status === "BREAKDOWN";
                           const isBreakout = stock.status === "BREAKOUT";
                           return (
-                            <tr key={`${stock.symbol}-${stock.level}-${idx}`} className={cn(
+                            // Key without the row index: with idx in it every
+                            // row remounted on each sort / live frame, which
+                            // re-fetched all the logos and flickered the table.
+                            // symbol+level is unique (one row per CZ number).
+                            <tr key={`${stock.symbol}-${stock.level}`} className={cn(
                               "transition-colors",
                               isBreakout ? "bg-emerald-500/5 hover:bg-emerald-500/10" :
                               isBreakdown ? "bg-rose-500/5 hover:bg-rose-500/10" :
@@ -1168,7 +1202,6 @@ export function ConsolidationZoneScannerDashboard() {
                                   <span className="text-sm font-extrabold uppercase tracking-tight text-foreground">
                                     {stock.symbol}
                                   </span>
-                                  <StarButton symbol={stock.symbol} size="sm" />
                                 </div>
                               </td>
 
@@ -1182,52 +1215,66 @@ export function ConsolidationZoneScannerDashboard() {
                                 </span>
                               </td>
 
+                              {/* Formation Time with clock icon */}
+                              <td className="px-5 py-4.5 text-muted-foreground font-semibold">
+                                <div className="flex items-center gap-1.5 font-mono text-xs whitespace-nowrap">
+                                  <svg className="w-3.5 h-3.5 shrink-0 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                                    <circle cx="12" cy="12" r="10" />
+                                    <polyline points="12 6 12 12 16 14" />
+                                  </svg>
+                                  {stock.formationTime || "--"}
+                                </div>
+                              </td>
+
                               {/* % Range percent and dynamic progress bar */}
                               <td className="px-5 py-4.5">
-                                <div className="flex flex-col max-w-[100px]">
-                                  <span className="text-xs font-extrabold font-mono text-emerald-600">
+                                <div className="flex flex-col w-20">
+                                  <span className={cn(
+                                    "text-xs font-extrabold font-mono tabular-nums",
+                                    isBreakdown ? "text-rose-600" : "text-emerald-600"
+                                  )}>
                                     {stock.range.toFixed(2)}%
                                   </span>
-                                  {/* Progress bar mapping range value */}
-                                  <div className="w-20 bg-secondary rounded-full h-1.5 mt-1 border border-border/30 overflow-hidden shadow-2xs">
+                                  {/* Bar is the zone's width against RANGE_BAR_FULL_PCT,
+                                      a fixed scale so the same zone looks the same on
+                                      every refresh and between filters. */}
+                                  <div className="w-full bg-secondary rounded-full h-1.5 mt-1 border border-border/30 overflow-hidden shadow-2xs">
                                     <div
-                                      className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                                      style={{ width: `${Math.min(100, (stock.range / 4) * 100)}%` }}
+                                      className={cn(
+                                        "h-full rounded-full transition-all duration-500",
+                                        isBreakdown ? "bg-rose-500" : "bg-emerald-500"
+                                      )}
+                                      style={{
+                                        width: `${Math.max(0, Math.min(100, (stock.range / RANGE_BAR_FULL_PCT) * 100))}%`,
+                                      }}
                                     />
                                   </div>
                                 </div>
                               </td>
 
-                              {/* Breakout Time (Green rocket arrow if active, else '--') */}
+                              {/* Breakout / Breakdown time (else '--') */}
                               <td className="px-5 py-4.5">
                                 {isBroken ? (
                                   <div className={cn(
-                                    "flex items-center gap-1.8 font-mono text-xs font-extrabold",
+                                    "flex items-center gap-1.5 font-mono text-xs font-extrabold whitespace-nowrap",
                                     isBreakdown ? "text-rose-600" : "text-emerald-600"
                                   )}>
-                                    <svg className={cn("w-3.5 h-3.5", isBreakdown ? "text-rose-500" : "text-emerald-500")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                                    <svg className={cn("w-3.5 h-3.5 shrink-0", isBreakdown ? "text-rose-500" : "text-emerald-500")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                                       <circle cx="12" cy="12" r="10" />
                                       <polyline points="12 16 12 12 16 10" />
                                     </svg>
-                                    <span>{stock.breakoutTime || stock.formationTime}</span>
-                                    <span className={cn("text-xs inline-block animate-bounce ml-0.5", isBreakdown ? "text-rose-500" : "text-emerald-500")}>
+                                    {/* Never fall back to formationTime here --
+                                        printing the formation time under a
+                                        BREAKOUT TIME heading reads as a break
+                                        that never happened. */}
+                                    <span>{stock.breakoutTime || "--"}</span>
+                                    <span className={cn("inline-block animate-bounce", isBreakdown ? "text-rose-500" : "text-emerald-500")}>
                                       {isBreakdown ? "↓" : "↑"}
                                     </span>
                                   </div>
                                 ) : (
-                                  <span className="text-muted-foreground/40 font-semibold font-mono text-center block max-w-[40px]">--</span>
+                                  <span className="text-muted-foreground/40 font-semibold font-mono">--</span>
                                 )}
-                              </td>
-
-                              {/* Formation Time with clock icon */}
-                              <td className="px-5 py-4.5 text-muted-foreground font-semibold">
-                                <div className="flex items-center gap-1.5 font-mono text-xs">
-                                  <svg className="w-3.5 h-3.5 text-muted-foreground/60" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                                    <circle cx="12" cy="12" r="10" />
-                                    <polyline points="12 6 12 12 16 14" />
-                                  </svg>
-                                  {stock.formationTime}
-                                </div>
                               </td>
 
                               {/* Action Buttons: (Chart visual modal & Actions list) */}

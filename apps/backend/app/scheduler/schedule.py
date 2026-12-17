@@ -237,12 +237,34 @@ def build_scheduler(
         misfire_grace_time=10,
     )
 
-    # Consolidation Zone: scan every minute from 11:15 to session close.
+    # Consolidation Zone: scan every 15s from 11:15 to session close.
     # ponytail: was */5 — breakouts were silently delayed up to 5 min for every stock.
+    #
+    # Then it was once a minute, which was still too slow for the same reason
+    # the Breakout Filter above runs at 15s: a 1-minute candle closes on the
+    # minute but only reaches the book a second or two later, so the scan that
+    # fired at :00 did not see that close until the NEXT minute. Prod logs on
+    # 2026-12-17 showed the scan itself finishing at :12-:16 past the minute
+    # (it re-walked every candle of ~200 books, unmemoised), so a CZ break
+    # could print on screen up to ~76s after it actually happened — which is
+    # what made zones look like they appeared late or were skipped entirely.
+    # run_cz is now memoised per book revision (see Orchestrator._cz_scan_cache),
+    # so these four passes a minute only rescan symbols that printed a new or
+    # repaired candle: a repeat pass over unchanged books measured 247x cheaper
+    # than a cold one. The :00 pass still does most of the work (that is when
+    # the whole universe prints its minute) and can overrun into the :15 slot,
+    # which max_instances=1 + coalesce then skip rather than queue -- so the
+    # realistic worst case is ~30s and the typical case ~15s, against up to
+    # ~76s before.
     scheduler.add_job(
         job("cz", orch.run_cz),
-        CronTrigger(day_of_week="mon-fri", hour="11-15", minute="*", timezone=IST),
+        CronTrigger(
+            day_of_week="mon-fri", hour="11-15", minute="*", second="0,15,30,45", timezone=IST
+        ),
         id="cz",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=10,
     )
 
     # --- live accuracy layers (pre-sweep + high/low differ-detector) ----------
