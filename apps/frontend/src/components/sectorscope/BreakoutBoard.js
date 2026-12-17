@@ -123,25 +123,6 @@ function StockLogo({ symbol, size = "w-8 h-8" }) {
   );
 }
 
-// Direction chip -- only rendered in the combined "Both" tab, where a row's
-// kind is no longer implied by the active tab.
-function KindBadge({ kind, className }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex shrink-0 items-center rounded-md border px-1.5 py-px text-[9px] font-black uppercase tracking-wider",
-        kind === "BO"
-          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-          : "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300",
-        className
-      )}
-      title={kind === "BO" ? "Breakout: closed above the 09:15–10:15 zone high" : "Breakdown: closed below the 09:15–10:15 zone low"}
-    >
-      {kind}
-    </span>
-  );
-}
-
 function SpMeter({ value, kind }) {
   if (value === null) {
     return <span className="text-xs font-bold text-muted-foreground/50" title="1H SP not computed yet">—</span>;
@@ -172,7 +153,10 @@ function StatCard({ label, value, sub, accent }) {
 
 export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false }) {
   const [mode, setMode] = useState("BO"); // "BO" | "BD" | "ALL"
-  const [sectorFilter, setSectorFilter] = useState("ALL");
+  // Sectors are multi-select: [] means "all". Clicking a chip toggles it, so
+  // PHARMA + IT + BANK can be watched together instead of one at a time.
+  const [selectedSectors, setSelectedSectors] = useState([]);
+  const [showAllChips, setShowAllChips] = useState(false);
   const [query, setQuery] = useState("");
   // Newest event on top, so a fresh break never lands below the fold.
   const [newestFirst, setNewestFirst] = useState(true);
@@ -226,36 +210,40 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
     return [...scoped].sort(byAppearance).map((e, i) => ({ ...e, rank: i + 1 }));
   }, [events, mode]);
 
-  // Rows that appeared since the last payload: highlighted briefly so a trader
-  // who is watching the board sees WHICH stock just entered, not just that the
-  // list grew. Purely visual -- it changes no value and no ordering.
+  // "NEW" marks the single latest arrival -- the stock sitting at the top of
+  // the board -- for a few seconds, never a whole screen of rows.
+  //
+  // Seeding matters: the very first render happens while `sectors` is still {}
+  // (the payload has not landed), so seeding the seen-set there left it empty
+  // and the first real payload made EVERY event look brand new. Wait for the
+  // payload that actually carries the universe -- `tracked` > 0 -- and treat
+  // whatever is on the board at that moment as history.
   const seenRef = useRef(null);
-  const [freshKeys, setFreshKeys] = useState(() => new Set());
+  const freshTimer = useRef(null);
+  const [freshKey, setFreshKey] = useState(null);
   useEffect(() => {
     const keys = events.map(eventKey);
     if (seenRef.current === null) {
-      // First payload of the session: everything already on the board is
-      // history, not news.
+      if (!tracked) return; // no universe yet -- nothing is "already seen"
       seenRef.current = new Set(keys);
       return;
     }
     const added = keys.filter((k) => !seenRef.current.has(k));
     if (!added.length) return;
     added.forEach((k) => seenRef.current.add(k));
-    setFreshKeys((prev) => {
-      const next = new Set(prev);
-      added.forEach((k) => next.add(k));
-      return next;
-    });
-    const t = setTimeout(() => {
-      setFreshKeys((prev) => {
-        const next = new Set(prev);
-        added.forEach((k) => next.delete(k));
-        return next;
-      });
-    }, FRESH_MS);
-    return () => clearTimeout(t);
-  }, [events]);
+    // Several can land in one push; flag only the latest of them, which is the
+    // one that takes the top row under the default newest-first order.
+    const latest = added
+      .map((k) => events.find((e) => eventKey(e) === k))
+      .filter(Boolean)
+      .sort(byAppearance)
+      .pop();
+    if (!latest) return;
+    setFreshKey(eventKey(latest));
+    clearTimeout(freshTimer.current);
+    freshTimer.current = setTimeout(() => setFreshKey(null), FRESH_MS);
+  }, [events, tracked]);
+  useEffect(() => () => clearTimeout(freshTimer.current), []);
 
   // Sector chips with counts for the active tab.
   const sectorCounts = useMemo(() => {
@@ -264,8 +252,30 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
     return Object.entries(m).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }, [modeEvents]);
 
-  // Reset a sector filter that no longer has any rows in this tab.
-  const activeSector = sectorFilter !== "ALL" && !sectorCounts.some(([s]) => s === sectorFilter) ? "ALL" : sectorFilter;
+  // Drop any picked sector that has no rows in this tab (the tabs carry
+  // different sector mixes), so a stale pick can never blank the board.
+  const activeSectors = useMemo(() => {
+    const present = new Set(sectorCounts.map(([s]) => s));
+    return selectedSectors.filter((s) => present.has(s));
+  }, [selectedSectors, sectorCounts]);
+  const picked = useMemo(() => new Set(activeSectors), [activeSectors]);
+  const toggleSector = (s) =>
+    setSelectedSectors((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : [...prev, s]));
+
+  // The chip grid is 9 wide and two rows tall: "All" plus 17 sectors. Most
+  // days that is every sector there is. If a day brings more, the 18th slot
+  // becomes a "+N" button rather than letting the grid grow a third row --
+  // except that a picked sector is always kept visible, so a selection can
+  // never hide behind the overflow.
+  const CHIP_SLOTS = 18;
+  const { visibleSectorCounts, hiddenChips } = useMemo(() => {
+    if (showAllChips || sectorCounts.length <= CHIP_SLOTS - 1) {
+      return { visibleSectorCounts: sectorCounts, hiddenChips: 0 };
+    }
+    const head = sectorCounts.slice(0, CHIP_SLOTS - 2); // leave a slot for "+N"
+    const tail = sectorCounts.slice(CHIP_SLOTS - 2).filter(([sec]) => picked.has(sec));
+    return { visibleSectorCounts: [...head, ...tail], hiddenChips: sectorCounts.length - head.length - tail.length };
+  }, [sectorCounts, showAllChips, picked]);
 
   const rows = useMemo(() => {
     const q = query.trim().toUpperCase();
@@ -273,10 +283,10 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
     // "Newest" is its exact reverse. Sorting on anything else here is what
     // would let the numbers run out of order down the page.
     return modeEvents
-      .filter((e) => activeSector === "ALL" || e.sector === activeSector)
+      .filter((e) => picked.size === 0 || picked.has(e.sector))
       .filter((e) => !q || e.symbol.includes(q) || (e.name || "").toUpperCase().includes(q))
       .sort((a, b) => (newestFirst ? b.rank - a.rank : a.rank - b.rank));
-  }, [modeEvents, activeSector, query, newestFirst]);
+  }, [modeEvents, picked, query, newestFirst]);
 
   // Largest zone range % in the active tab: scales the Range % bars so each
   // row reads relative to today's widest 09:15-10:15 zone. Display-only.
@@ -355,15 +365,72 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
 
       {/* Board */}
       <div className="rounded-2xl border border-border bg-card shadow-sm">
-        {/* Controls: direction tabs + sort + search on one line, sector chips
-            under them. The tabs live here, directly above the table, so
-            switching Breakouts / Breakdowns / Both never means scrolling back
-            up past the heading and the stat cards. All three controls on the
-            top line are h-9 so their boxes line up exactly. */}
-        <div className="flex flex-col gap-3 border-b border-border p-4">
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            {/* BO / BD / Both tabs */}
-            <div className="inline-flex h-9 shrink-0 items-center self-start rounded-xl border border-border bg-secondary/50 p-1 lg:self-auto">
+        {/* Controls. Sector chips fill the LEFT in a fixed 9-per-row grid (two
+            rows hold the usual 18 chips); the direction tabs sit to their
+            RIGHT with the sort toggle and search under them, so both columns
+            are two rows tall and line up top and bottom.
+            The side-by-side split starts at 1360px, not at Tailwind's xl
+            (1280px): measured at 1280 the 1/9 column is a few pixels too
+            narrow for the longest label (HEALTHCARE) and it truncated. Below
+            1360 the right column moves above the chips, which then get the
+            full row width and stay 9-per-row with room to spare. */}
+        <div className="flex flex-col gap-3 border-b border-border p-4 min-[1360px]:flex-row min-[1360px]:items-start min-[1360px]:gap-4">
+          {/* LEFT: sector chips, multi-select */}
+          <div className="order-2 min-w-0 flex-1 min-[1360px]:order-1">
+            <div className="flex flex-wrap gap-1.5 lg:grid lg:grid-cols-9">
+              <button
+                onClick={() => setSelectedSectors([])}
+                title="Show every sector"
+                className={cn(
+                  "flex h-7 min-w-0 items-center justify-center gap-0.5 rounded-full border px-2 leading-none transition-colors cursor-pointer 2xl:px-2.5",
+                  picked.size === 0 ? "border-slate-900 bg-slate-900 dark:border-white dark:bg-white" : "border-border hover:bg-secondary/60"
+                )}
+              >
+                <span className={cn("truncate text-[9px] font-black uppercase 2xl:text-[10px] 2xl:tracking-wider", picked.size === 0 ? "text-white dark:text-slate-900" : "text-muted-foreground")}>All</span>
+                <span className={cn("shrink-0 text-[9px] font-black 2xl:text-[10px]", picked.size === 0 ? "text-white/70 dark:text-slate-900/70" : "text-muted-foreground/70")}>· {modeEvents.length}</span>
+              </button>
+              {visibleSectorCounts.map(([sec, n]) => {
+                const on = picked.has(sec);
+                return (
+                  <button
+                    key={sec}
+                    onClick={() => toggleSector(sec)}
+                    title={`${sec} · ${n} — click to add or remove; pick as many sectors as you like`}
+                    className={cn(
+                      "flex h-7 min-w-0 items-center justify-center gap-0.5 rounded-full border px-2 leading-none transition-colors cursor-pointer 2xl:px-2.5",
+                      on ? "border-slate-900 bg-slate-900 dark:border-white dark:bg-white" : "border-border hover:bg-secondary/60"
+                    )}
+                  >
+                    <span className={cn("truncate text-[9px] font-black uppercase 2xl:text-[10px] 2xl:tracking-wider", on ? "text-white dark:text-slate-900" : "text-muted-foreground")}>{sec}</span>
+                    <span className={cn("shrink-0 text-[9px] font-black 2xl:text-[10px]", on ? "text-white/70 dark:text-slate-900/70" : "text-muted-foreground/70")}>· {n}</span>
+                  </button>
+                );
+              })}
+              {/* Only when a day brings more sectors than the two rows hold. */}
+              {(hiddenChips > 0 || showAllChips) && (
+                <button
+                  onClick={() => setShowAllChips((v) => !v)}
+                  className="flex h-7 min-w-0 items-center justify-center rounded-full border border-dashed border-border px-2 leading-none transition-colors cursor-pointer hover:bg-secondary/60 2xl:px-2.5"
+                >
+                  <span className="truncate text-[9px] font-black uppercase text-muted-foreground 2xl:text-[10px] 2xl:tracking-wider">
+                    {showAllChips ? "Less" : `+${hiddenChips}`}
+                  </span>
+                </button>
+              )}
+            </div>
+            {picked.size > 0 && (
+              <button
+                onClick={() => setSelectedSectors([])}
+                className="mt-2 text-[10px] font-black uppercase tracking-wider text-indigo-600 transition-colors cursor-pointer hover:text-indigo-500 dark:text-indigo-400"
+              >
+                {picked.size} sector{picked.size > 1 ? "s" : ""} selected · clear
+              </button>
+            )}
+          </div>
+
+          {/* RIGHT: direction tabs, then sort + search */}
+          <div className="order-1 flex shrink-0 flex-col gap-2 min-[1360px]:order-2 min-[1360px]:items-end">
+            <div className="inline-flex h-9 shrink-0 items-center self-start rounded-xl border border-border bg-secondary/50 p-1 min-[1360px]:self-auto">
               {[
                 { id: "BO", text: "Breakouts", n: boCount, on: "bg-emerald-500 shadow-sm" },
                 { id: "BD", text: "Breakdowns", n: bdCount, on: "bg-rose-500 shadow-sm" },
@@ -374,13 +441,13 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                   onClick={() => setMode(t.id)}
                   title={t.id === "ALL" ? "Track breakouts and breakdowns together" : undefined}
                   className={cn(
-                    "group flex h-7 items-center gap-1.5 rounded-lg px-3 transition-colors cursor-pointer",
+                    "group flex h-7 items-center gap-1.5 rounded-lg px-2.5 transition-colors cursor-pointer 2xl:px-3",
                     mode === t.id ? t.on : "hover:bg-background/70"
                   )}
                 >
                   {/* Text styles live on spans: a global unlayered `button { color/font: inherit }`
                       rule overrides Tailwind utilities set on the <button> itself. */}
-                  <span className={cn("whitespace-nowrap text-[11px] font-black uppercase tracking-wider", mode === t.id ? "text-white" : "text-muted-foreground group-hover:text-foreground")}>{t.text}</span>
+                  <span className={cn("whitespace-nowrap text-[10px] font-black uppercase tracking-wider 2xl:text-[11px]", mode === t.id ? "text-white" : "text-muted-foreground group-hover:text-foreground")}>{t.text}</span>
                   <span className={cn("rounded-md px-1.5 py-px font-mono text-[10px] font-bold", mode === t.id ? "bg-white/20 text-white" : "bg-background text-muted-foreground")}>{t.n}</span>
                 </button>
               ))}
@@ -404,7 +471,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                   {newestFirst ? "Newest" : "Earliest"}
                 </span>
               </button>
-              <div className="relative w-full text-xs font-semibold text-foreground lg:w-60">
+              <div className="relative w-full text-xs font-semibold text-foreground sm:w-52 min-[1360px]:w-44 2xl:w-60">
                 <svg className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M11 18a7 7 0 100-14 7 7 0 000 14z" />
                 </svg>
@@ -416,30 +483,6 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                 />
               </div>
             </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            <button
-              onClick={() => setSectorFilter("ALL")}
-              className={cn(
-                "rounded-full border px-3 py-1 leading-none transition-colors cursor-pointer",
-                activeSector === "ALL" ? "border-slate-900 bg-slate-900 dark:border-white dark:bg-white" : "border-border hover:bg-secondary/60"
-              )}
-            >
-              <span className={cn("text-[10px] font-black uppercase tracking-wider", activeSector === "ALL" ? "text-white dark:text-slate-900" : "text-muted-foreground")}>All · {modeEvents.length}</span>
-            </button>
-            {sectorCounts.map(([s, n]) => (
-              <button
-                key={s}
-                onClick={() => setSectorFilter(s === activeSector ? "ALL" : s)}
-                className={cn(
-                  "rounded-full border px-3 py-1 leading-none transition-colors cursor-pointer",
-                  activeSector === s ? "border-slate-900 bg-slate-900 dark:border-white dark:bg-white" : "border-border hover:bg-secondary/60"
-                )}
-              >
-                <span className={cn("text-[10px] font-black uppercase tracking-wider", activeSector === s ? "text-white dark:text-slate-900" : "text-muted-foreground")}>{s} · {n}</span>
-              </button>
-            ))}
           </div>
         </div>
 
@@ -486,7 +529,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                 <tbody className="divide-y divide-border/60">
                   {rows.map((e) => {
                     const key = eventKey(e);
-                    const fresh = freshKeys.has(key);
+                    const fresh = key === freshKey;
                     return (
                     <tr
                       key={key}
@@ -516,7 +559,6 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
                               <span className="text-sm font-extrabold tracking-tight text-foreground group-hover:text-indigo-600 dark:group-hover:text-indigo-400">{e.symbol}</span>
-                              {isAll && <KindBadge kind={e.kind} />}
                               {fresh && (
                                 <span className="shrink-0 rounded-md bg-indigo-600 px-1.5 py-px text-[9px] font-black uppercase tracking-wider text-white dark:bg-indigo-500">New</span>
                               )}
@@ -597,7 +639,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
             <div className="divide-y divide-border/60 md:hidden">
               {rows.map((e) => {
                 const key = eventKey(e);
-                const fresh = freshKeys.has(key);
+                const fresh = key === freshKey;
                 return (
                 <button
                   key={key}
@@ -613,7 +655,6 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate text-sm font-extrabold text-foreground">{e.symbol}</span>
-                      {isAll && <KindBadge kind={e.kind} />}
                       {fresh && (
                         <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-px text-[9px] font-black uppercase text-white dark:bg-indigo-500">New</span>
                       )}
