@@ -228,8 +228,10 @@ function Clock() {
 }
 
 /* ------------------------------ Sector Flux board (the original Sector Flux component, kept as it is) ------------------------------
-   Wrapped in its own scope so its names do not clash with the rest of the page. It reports its selected time
-   through onTimeChange and follows syncCursor, so it and Sector Scope share one timeline. */
+   Wrapped in its own scope so its names do not clash with the rest of the page. It owns its own range and
+   reports it through onTimeChange, which is what the Sector performance tiles at the top of the page follow.
+   It no longer shares a timeline with Sector Scope: that board keeps its own. (syncCursor is still accepted
+   for any caller that does want to drive it from outside.) */
 const SectorFluxBoard = (() => {
 /* ──────────────────────────────────────────────────────────────
    SECTOR FLUX · NSE India intraday sector performance
@@ -841,6 +843,9 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
       <header className="top">
         <div className="brand">
           <h2>SF <i>//</i> Sector Flux</h2>
+          <small className="measure" title="Each percentage here is the move inside the range you picked below, not the change since the previous close.">
+            Change % = move from <b className="mono">{TIMES[from]}</b> to <b className="mono">{TIMES[cursor]}</b>
+          </small>
         </div>
         <div className="ctrls">
           <div className="sortc">
@@ -1339,6 +1344,8 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 
 .ss>header.top{position:static;padding:0;margin:0 0 14px;background:none}
 .ss .brand{align-items:baseline;gap:10px;flex-wrap:wrap}
+.ss .brand small.measure{color:var(--ink-2)}
+.ss .brand small.measure b{font-weight:700;color:var(--ink)}
 .ss .brand h2{font:700 23px 'Archivo Narrow',sans-serif;letter-spacing:.01em}
 .ss .brand h2 i{font-style:normal;color:var(--acc)}
 .ss .brand small{font:500 12.5px 'IBM Plex Mono',monospace;color:var(--ink-3)}
@@ -3279,7 +3286,7 @@ function SectorScope({
           <button className={`ss-top ${showTop ? "is-on" : ""}`} onClick={backToChart} tabIndex={showTop ? 0 : -1}
             aria-label="Back to sector chart" title="Back to chart"><IconUp s={16} w={2.6} /></button>
         </div>
-        <Head k="overview" title="Sector performance overview" desc="">
+        <Head k="overview" title="Sector performance overview" desc={`Each bar is the sector\u2019s change against the previous close, as it stood at ${frame.time}.`}>
           <button className={`ss-chipbtn ${autoScale ? "is-on" : ""}`} onClick={() => setAutoScale(!autoScale)}
             aria-pressed={autoScale} title="Fit the axis to this time step instead of the whole day">
             Scale: {autoScale ? "Now" : "Day"}
@@ -4158,11 +4165,12 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     return list;
   }, [stocks, demo, stockCache]);
 
-  /* ---- the shared time (a 5-minute slot). Sector Scope uses 15-minute frames: these slots ----
-     One source of truth: { slot, live }. "live" follows the newest slot as data arrives (every refresh adds
-     slots during market hours); otherwise the chosen slot stays put. Both boards report changes, but a report
-     that only echoes what this page already shows is ignored, so they can never push each other back and
-     forth (that ping-pong pulled the time backwards, stopped replays on every refresh and could loop React). */
+  /* ---- the time the Sector performance tiles show ----
+     Each board now keeps its own time: the Sector Flux board has its own range, and Sector Scope its own
+     frame, so moving one no longer drags the other. The tiles at the top of this page have no time control
+     of their own, so they follow the Flux board's range end, which is what they sat on before.
+     "live" follows the newest slot as data arrives (every refresh adds slots during market hours);
+     otherwise the chosen slot stays put. */
   const [shared, setShared] = useState(() => ({ slot: latest, live: true }));
   const frameSlots = useMemo(() => {
     const a = [];
@@ -4170,25 +4178,16 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     if (a[a.length - 1] !== latest) a.push(latest);
     return a;
   }, [latest]);
-  const frameOfIn = (fs, slot) => { let k = 0; for (let j = 0; j < fs.length; j++) if (fs[j] <= slot) k = j; return k; };
-  const frameOf = useCallback((slot) => frameOfIn(frameSlots, slot), [frameSlots]);
   const cursor = shared.live ? latest : Math.min(shared.slot, latest);
-  // the callbacks below stay the same function for the page's lifetime; they read the newest values from here
-  const live = useRef({ latest, frameSlots });
-  live.current = { latest, frameSlots };
+  // the callback below stays the same function for the page's lifetime; it reads the newest value from here
+  const live = useRef({ latest });
+  live.current = { latest };
   const onFluxTime = useCallback((t) => setShared((s) => {
     const L = live.current.latest;
     const nowLive = t.cursor >= L && !t.playing;
     const cur = s.live ? L : Math.min(s.slot, L);
     if (cur === t.cursor && s.live === nowLive) return s;
     return { slot: Math.min(t.cursor, L), live: nowLive };
-  }), []);
-  // Scope reports its frame; it only moves the shared time when that frame differs from the one shown now
-  const onScopeIdx = useCallback((k) => setShared((s) => {
-    const { latest: L, frameSlots: fs } = live.current;
-    const cur = s.live ? L : Math.min(s.slot, L);
-    if (frameOfIn(fs, cur) === k) return s;
-    return { slot: fs[k] ?? cur, live: k >= fs.length - 1 };
   }), []);
 
   /* Sector Flux board input: the same sectors, with how many of their stocks were up / down at every slot */
@@ -4412,7 +4411,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
 
         {/* ---------- the original Sector Flux board ---------- */}
         <div className="sx-flux">
-          <SectorFluxBoard data={fluxData} marketClosed={closed} replayMs={replayMs} onTimeChange={onFluxTime} syncCursor={cursor} />
+          <SectorFluxBoard data={fluxData} marketClosed={closed} replayMs={replayMs} onTimeChange={onFluxTime} />
         </div>
       </div>
 
@@ -4420,8 +4419,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
       <div className="sx-scope" ref={scopeRef}>
         {!showScope ? <div className="sx-scope-wait" role="status" aria-label="Loading Sector Scope"><span>Loading Sector Scope…</span></div> : <SectorScopeApp timeline={scopeTimeline} stocks={scopeStocks} performance={performance} benchmark={benchmark}
           status={!demo && closed ? "closed" : undefined} sample={demo} sessionEnd={TIMES[latest]} currency={currency} theme={scopeTheme}
-          onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts}
-          syncIndex={frameOf(cursor)} onIndexChange={onScopeIdx} />}
+          onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} />}
       </div>
       <BackTop pageRef={pageTopRef} cardsRef={cardsRef} scopeRef={scopeRef} originRef={backOrigin} />
       {demo && <p className="sx-disc">Sample data: generated sector moves, stocks and weekly / monthly figures, not real quotes. Not investment advice.</p>}
