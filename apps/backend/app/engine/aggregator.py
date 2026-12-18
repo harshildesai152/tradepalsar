@@ -153,6 +153,19 @@ class SymbolCandleBook:
             return m[i]
 
     @property
+    def trading_date(self):
+        """IST date of the newest candle in the book, or None when empty.
+
+        This is the day the book is actually holding. After a restart it can
+        still be YESTERDAY for a symbol whose today minutes have not been
+        rehydrated yet, so readers that must not mix days check it rather than
+        assuming the book is current.
+        """
+        with self._lock:
+            last = self._minutes[-1] if self._minutes else None
+        return last.start.astimezone(IST).date() if last else None
+
+    @property
     def revision(self) -> int:
         """Monotonic counter of candle mutations in this book.
 

@@ -101,6 +101,7 @@ def build_breakout_filter(
     instruments_with_sector_dir: list[tuple[str, str, bool]],  # (symbol, sector, is_bearish)
     books: dict[str, SymbolCandleBook],
     cache: dict | None = None,
+    trading_date=None,
 ) -> list[BreakoutEntry]:
     """Scan all tracked stocks and return the ranked Breakout Filter section.
 
@@ -111,6 +112,14 @@ def build_breakout_filter(
     rescanning identical candles can only produce the identical answer. Any new
     or repaired minute bumps the revision and forces a real rescan, so the
     cache never hides a correction -- it only removes repeated work.
+
+    ``trading_date`` (optional) pins the scan to one day: a book whose newest
+    candle is from another date is skipped entirely. Without it a book that
+    still holds only yesterday's minutes -- normal for the first minutes after
+    a restart, while ~200 symbols rehydrate through a rate-limited broker API
+    -- produces yesterday's break and it gets reported as today's. Callers in
+    the live engine pass today's IST date; tests run on a fixed day and leave
+    it unset.
 
     This matters because the scan runs several times a minute over ~200 books
     and each pass walks every 1-minute candle since 09:15 (a few hundred by the
@@ -123,6 +132,8 @@ def build_breakout_filter(
     for symbol, sector, is_bearish in instruments_with_sector_dir:
         book = books.get(symbol)
         if book is None:
+            continue
+        if trading_date is not None and book.trading_date != trading_date:
             continue
 
         key = (book.revision, sector, is_bearish)

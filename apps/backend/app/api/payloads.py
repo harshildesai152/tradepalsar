@@ -38,6 +38,21 @@ _SECTOR_ID: dict[str, str] = {
 }
 
 
+def event_belongs_to_day(event_time_ist: datetime | None, day) -> bool:
+    """Does this BreakoutEvent row really describe `day`?
+
+    A row carries both a trade_date label and the breakout_time of the candle
+    that produced it. Only the candle is evidence: a scan that ran against a
+    book still holding yesterday's minutes -- which happens while ~200 symbols
+    rehydrate through a rate-limited broker API after a restart -- used to be
+    filed under today, and the board then showed an 11:15 AM break at 10:54.
+    Rows whose candle is from another day are not today's data.
+    """
+    if event_time_ist is None:
+        return False
+    return event_time_ist.astimezone(_IST).date() == day
+
+
 def breakout_panel_fields(
     high: float | None, low: float | None, event_time_ist: datetime | None
 ) -> dict:
@@ -104,6 +119,8 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
             )
         for ev in rows:
             t_ist = ev.breakout_time.astimezone(_IST)
+            if not event_belongs_to_day(ev.breakout_time, today):
+                continue
             t_str = t_ist.strftime("%I:%M %p").lstrip("0")  # "9:15 AM" (cross-platform)
             if ev.direction == "BREAKOUT":
                 breakout_by_sym[ev.symbol] = t_str
