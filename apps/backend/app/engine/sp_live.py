@@ -164,6 +164,23 @@ class SpTracker:
         return n
 
 
+def slots_complete(resolved: dict, trade_date: date) -> bool:
+    """True when every ALREADY-CLOSED slot of `resolved` carries a candle.
+
+    This is exactly the SP Structure board's own notion of a complete row --
+    every finished column shows a number -- so the first-hour repair job can
+    ask "is this stock's row still broken?" with the same answer the trader
+    sees. A row for another session, or one with no closed slot yet, is not
+    complete.
+    """
+    if resolved.get("date") != trade_date:
+        return False
+    done = resolved.get("done") or 0
+    if done <= 0:
+        return False
+    return all(s is not None for s in resolved["slots"][:done])
+
+
 def _fold(minutes: list) -> tuple | None:
     if not minutes:
         return None
