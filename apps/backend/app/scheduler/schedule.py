@@ -232,6 +232,8 @@ def build_scheduler(
     # off the list), so a short budget costs nothing but keeps the hl-detector
     # and the reconciles responsive.
     SP_FH_BUDGET_S = 4 * 60
+    # How long a pass waits for sweep_lock before giving up until the next tick.
+    SP_FH_LOCK_WAIT_S = 90
     SP_FH_CLOSE = (10, 15)
     sp_fh: dict = {"date": None, "settled": set(), "attempts": {},
                    "closed_reset": False, "reported": None}
@@ -295,12 +297,6 @@ def build_scheduler(
         to = min(now, full)
         if (to - frm).total_seconds() < 300:
             return  # not even the 09:20 slot has closed; nothing to repair yet
-        if sweep_lock.locked():
-            # A reconcile or the pre-sweep owns the REST budget right now, and
-            # it may well fill these books itself. Skip rather than queue: the
-            # next tick is 3 minutes away and this work is not urgent to the
-            # second.
-            return
         if to >= full and not sp_fh["closed_reset"]:
             # The first hour has now CLOSED, so this is the decisive window.
             # Give every symbol a fresh retry budget: attempts spent while the
@@ -308,15 +304,29 @@ def build_scheduler(
             # unrepairable just because the rate limiter was busy at 09:40.
             sp_fh["attempts"] = {}
             sp_fh["closed_reset"] = True
-        # The scan walks every book, so keep it off the event loop.
+        # Scanning the books is a pure in-memory read, so it runs BEFORE the
+        # sweep lock: coverage gets reported on every pass even when the lock
+        # is busy, which is what makes the board's state visible in the logs.
+        # Off the event loop, though -- it walks ~200 books.
         total = len(orch.instruments)
         missing, incomplete = await asyncio.to_thread(_sp_fh_scan, now, to)
         _sp_fh_report(incomplete, total, to)
         if not missing:
             return
 
+        # Only the FETCH needs the lock. Wait for it rather than skipping: the
+        # hl-detector runs every 2 minutes and under REST throttling a single
+        # run can hold the lock for most of that, so a pass that gave up the
+        # moment it found the lock busy would almost never get a turn.
+        try:
+            await asyncio.wait_for(sweep_lock.acquire(), timeout=SP_FH_LOCK_WAIT_S)
+        except asyncio.TimeoutError:
+            logger.info("sp first-hour repair: sweep busy, retrying in 3 min "
+                        "(%d rows still incomplete)", incomplete)
+            return
+
         collected: list = []
-        async with sweep_lock:
+        try:
             for sym in missing:
                 sp_fh["attempts"][sym] = sp_fh["attempts"].get(sym, 0) + 1
             try:
@@ -337,6 +347,8 @@ def build_scheduler(
                     await _save_chunked(collected)
                 except Exception:
                     logger.exception("sp first-hour repair: saving candles failed")
+        finally:
+            sweep_lock.release()
         if not collected:
             return
 
