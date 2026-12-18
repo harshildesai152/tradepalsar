@@ -46,8 +46,20 @@ class RateLimiter:
 
 
 def client_ip(request) -> str:
-    """Best-effort client IP, honouring X-Forwarded-For (Render/CF proxy)."""
-    fwd = request.headers.get("x-forwarded-for")
+    """Best-effort client IP for rate limiting.
+
+    Render sits behind Cloudflare, which always overwrites CF-Connecting-IP with
+    the real client address, so that header can't be faked through the proxy.
+    X-Forwarded-For's first entry CAN be set by the client, so it is only a
+    fallback. Account protection (lockout, per-email limits) never depends on
+    this value.
+    """
+    headers = request.headers
+    for name in ("cf-connecting-ip", "true-client-ip"):
+        val = (headers.get(name) or "").strip()
+        if val:
+            return val
+    fwd = headers.get("x-forwarded-for")
     if fwd:
         return fwd.split(",")[0].strip()
     return request.client.host if request.client else "unknown"

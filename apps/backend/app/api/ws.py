@@ -21,8 +21,11 @@ class ConnectionManager:
         self._connections: set[WebSocket] = set()
         self._lock = asyncio.Lock()
 
-    async def connect(self, ws: WebSocket) -> None:
-        await ws.accept()
+    async def connect(self, ws: WebSocket, *, accept: bool = True) -> None:
+        # accept=False: the socket was already accepted (and authenticated)
+        # by the endpoint before it is registered for pushes.
+        if accept:
+            await ws.accept()
         async with self._lock:
             self._connections.add(ws)
 

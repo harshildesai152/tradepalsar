@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 
-import { buildWebSocketUrl } from "./useWebSocket";
+import { buildWebSocketUrl, sendWsAuth } from "./useWebSocket";
 
 /**
  * Live full-state WebSocket hook.
@@ -127,6 +127,7 @@ function ensureConnected() {
 
   socket = new WebSocket(url);
   socket.onopen = () => {
+    sendWsAuth(socket);
     backoff = 1000;
     snapshot.connected = true;
     emit();

@@ -15,9 +15,10 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 
+from app.api.routes.auth import require_admin
 from app.api.payloads import (
     build_cz_payload,
     build_oi_payload,
@@ -966,7 +967,7 @@ async def _fetch_nse_market_status() -> str | None:
 # --- admin / replay control --------------------------------------------------
 
 
-@router.post("/admin/run/{step}", tags=["Admin"])
+@router.post("/admin/run/{step}", tags=["Admin"], dependencies=[Depends(require_admin)])
 async def admin_run(step: str, request: Request):
     """Manually run a pipeline step (handy in replay/testing)."""
     orch = _orch(request)
@@ -986,7 +987,7 @@ async def admin_run(step: str, request: Request):
     return {"ran": step, "updated_at": orch.state.updated_at}
 
 
-@router.post("/admin/backfill", tags=["Admin"])
+@router.post("/admin/backfill", tags=["Admin"], dependencies=[Depends(require_admin)])
 async def admin_backfill(request: Request, from_time: str = "09:15", to_time: str | None = None):
     """Backfill real 1-minute OHLC via getCandleData and replay into the engine.
 

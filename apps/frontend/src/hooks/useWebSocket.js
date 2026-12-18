@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useAuthStore } from "@/store/useAuthStore";
 
 /**
  * Build the WebSocket URL for an endpoint, resolving NEXT_PUBLIC_API_BASE_URL
@@ -8,6 +9,21 @@ import { useState, useEffect, useRef, useCallback, useMemo } from "react";
  * Extracted so useFullStateWebSocket (a shared module-level connection) and
  * useWebSocket resolve the exact same URL.
  */
+/**
+ * The backend only streams to a socket after its first frame carries a valid
+ * access token: {"action":"auth","token":...}. The token goes in the message
+ * body (never the URL) so it does not land in proxy or access logs.
+ * Call this first thing in every onopen handler.
+ */
+export function sendWsAuth(ws) {
+  try {
+    const token = useAuthStore.getState().accessToken || "";
+    ws.send(JSON.stringify({ action: "auth", token }));
+  } catch (err) {
+    /* socket already closing; the reconnect will retry */
+  }
+}
+
 export function buildWebSocketUrl(endpoint = "/ws") {
   if (typeof window === "undefined") return "";
 
@@ -113,6 +129,7 @@ export function useWebSocket(endpoint = "/ws", options = {}) {
 
       ws.onopen = (event) => {
         console.log(`[useWebSocket] Connected successfully`);
+        sendWsAuth(ws);
         setConnected(true);
         backoffDelayRef.current = 1000; // Reset reconnect timer on success
         if (onOpenRef.current) onOpenRef.current(event);
