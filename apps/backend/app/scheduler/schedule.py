@@ -227,13 +227,17 @@ def build_scheduler(
     #     spin forever,
     #   * no calls at all on a healthy day, because every row is already full.
     SP_FH_MAX_ATTEMPTS = 6
-    # Bounded so one pass cannot sit on sweep_lock for long: the job runs again
-    # every 3 minutes and each pass is incremental (symbols already filled drop
-    # off the list), so a short budget costs nothing but keeps the hl-detector
-    # and the reconciles responsive.
-    SP_FH_BUDGET_S = 4 * 60
-    # How long a pass waits for sweep_lock before giving up until the next tick.
-    SP_FH_LOCK_WAIT_S = 90
+    # Turns at sweep_lock are scarce while the REST budget is throttled, so a
+    # pass that wins one should make real progress: ~200 symbols at this pace
+    # plus rate-limit backoff does not fit in a couple of minutes. Still
+    # bounded, and still incremental -- symbols already filled drop off the
+    # next pass's list.
+    SP_FH_BUDGET_S = 6 * 60
+    # asyncio.Lock is FIFO, so waiting here simply means "take the next turn".
+    # Just under the 3-minute cadence: long enough to outlast one hl-detector
+    # repair (every 2 minutes, slow under throttling), short enough that a pass
+    # never queues behind a second one.
+    SP_FH_LOCK_WAIT_S = 165
     SP_FH_CLOSE = (10, 15)
     sp_fh: dict = {"date": None, "settled": set(), "attempts": {},
                    "closed_reset": False, "reported": None}
@@ -333,7 +337,7 @@ def build_scheduler(
                 await asyncio.wait_for(
                     source.fetch_historical_candles(
                         frm, to, symbols=missing,
-                        on_candles=_repair_sink(collected), pace=0.3),
+                        on_candles=_repair_sink(collected), pace=0.15),
                     timeout=SP_FH_BUDGET_S,
                 )
             except asyncio.TimeoutError:
