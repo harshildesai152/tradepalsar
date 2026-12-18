@@ -345,10 +345,17 @@ def build_sp_structure_payload(orch) -> dict:
             }
         )
 
+    # How much of the universe the board can actually show. A stock with no
+    # 09:15-10:15 candles has no SP at all, so without this the page cannot
+    # tell "this stock has no SP" from "this stock's first hour is still being
+    # recovered" -- the scheduler's sp_first_hour_repair job fills the rest in.
+    covered = sum(1 for r in rows if r["sp"])
+
     return {
         "trade_date": trade_date.isoformat() if trade_date else None,
         "is_today": trade_date == now.date() if trade_date else False,
         "slots": SP_STRUCTURE_SLOTS,
+        "covered": covered,
         "sp_finalized": orch.state.sp_finalized,
         "active_timeframe": orch.state.sp_view.get("active_timeframe"),
         "updated_at": orch.state.updated_at,

@@ -336,12 +336,23 @@ async def _consume_feed(app: FastAPI) -> None:
                 # A symbol needs its 09:15-10:15 zone (hour_candle(0)) for the
                 # breakout filter + 1H SP. After 10:15 any symbol lacking it was
                 # dropped by a rate-limited backfill and must be re-pulled.
-                if _dt2.now(_IST2).time() < time(10, 15):
+                #
+                # The date guard is load-bearing: startup rehydration can fill a
+                # book with the PREVIOUS session, and hour_candle(0) then returns
+                # yesterday's 09:15-10:15 candle. Without the check every symbol
+                # looked complete, the retry rounds below broke out immediately,
+                # and the SP Structure board stayed blank for the whole day.
+                _now_fh = _dt2.now(_IST2)
+                if _now_fh.time() < time(10, 15):
                     return []
                 out = []
                 for inst in orch.instruments:
                     book = orch.books.get(inst.symbol)
-                    if book is None or book.hour_candle(0) is None:
+                    if (
+                        book is None
+                        or book.trading_date != _now_fh.date()
+                        or book.hour_candle(0) is None
+                    ):
                         out.append(inst.symbol)
                 return out
 
@@ -355,23 +366,35 @@ async def _consume_feed(app: FastAPI) -> None:
                     frm = _now.replace(hour=9, minute=15, second=0, microsecond=0)
                     if round_no == 0:
                         # Only the gap: candles already rehydrated from Postgres
-                        # are not fetched again. Symbols with nothing stored get
-                        # the whole session; the rest resume from the earliest
-                        # last-stored minute among them.
+                        # are not fetched again. Symbols with nothing stored for
+                        # TODAY get the whole session; the rest resume from the
+                        # earliest last-stored minute among them.
+                        #
+                        # Only a book that actually holds TODAY has a usable
+                        # "resume from" minute. A book left on the previous
+                        # session reports its 15:30 end, which pinned onto today
+                        # became a gap_from in the FUTURE -- the comparison below
+                        # then skipped the fetch entirely and the whole universe
+                        # was never recovered ("ingested 0 candles (gap from
+                        # 15:31)"). Such a book needs the full session instead.
                         ends = {}
                         for inst in orch.instruments:
                             book = orch.books.get(inst.symbol)
-                            ends[inst.symbol] = book.latest_minute_end() if book else None
+                            stale = book is None or book.trading_date != _now.date()
+                            ends[inst.symbol] = None if stale else book.latest_minute_end()
                         empty = [sym for sym, e in ends.items() if e is None]
                         have = [e for e in ends.values() if e is not None]
                         total = 0
-                        if empty and have:
+                        if empty:
                             total += await source.fetch_historical_candles(
                                 frm, _now, symbols=empty, on_candles=_ingest
                             )
                         if have:
                             gap_from = _now.replace(hour=min(have).hour, minute=min(have).minute,
                                                     second=0, microsecond=0)
+                            # Clamp into [09:15, now]: a stored minute can never
+                            # justify fetching before the open or into the future.
+                            gap_from = min(max(gap_from, frm), _now)
                             if (_now - gap_from).total_seconds() > 120:
                                 total += await source.fetch_historical_candles(
                                     gap_from, _now,
@@ -380,11 +403,8 @@ async def _consume_feed(app: FastAPI) -> None:
                                 )
                             syms = f"gap from {gap_from.strftime('%H:%M')} + {len(empty)} empty"
                         else:
-                            total += await source.fetch_historical_candles(
-                                frm, _now, symbols=None, on_candles=_ingest
-                            )
-                            syms = None
-                        logger.info("Auto-backfill round 0: ingested %d candles (%s)", total, syms or "all")
+                            syms = f"full session for all {len(empty)}"
+                        logger.info("Auto-backfill round 0: ingested %d candles (%s)", total, syms)
                         await asyncio.sleep(5)
                         continue
                     syms = _missing_first_hour()
