@@ -233,32 +233,56 @@ def build_scheduler(
     # and the reconciles responsive.
     SP_FH_BUDGET_S = 4 * 60
     SP_FH_CLOSE = (10, 15)
-    sp_fh: dict = {"date": None, "settled": set(), "attempts": {}, "closed_reset": False}
+    sp_fh: dict = {"date": None, "settled": set(), "attempts": {},
+                   "closed_reset": False, "reported": None}
 
-    def _sp_fh_incomplete(now, upto) -> list[str]:
-        """Symbols whose SP Structure row has a gap in a slot closed by `upto`.
+    def _sp_fh_scan(now, upto) -> tuple[list[str], int]:
+        """(symbols worth re-fetching, how many rows are incomplete in total).
 
-        Uses the same resolver the board does, so "complete" here means exactly
-        "every finished column shows a number" -- including the carry-forward
-        that fills a 5M slot in which an illiquid stock simply did not trade.
+        A row is complete when every slot closed by `upto` carries a candle --
+        the board's own definition, via `slots_complete`, including the
+        carry-forward that fills a 5M slot an illiquid stock did not trade in.
+        The two numbers differ once a symbol has used up its retry budget: the
+        count still reports it as incomplete so the log stays honest, while the
+        fetch list stops chasing it.
+
         Pure read: settling a symbol is the caller's decision, because a row
         that is complete through 09:40 is not yet complete through 10:15.
         """
         from app.engine.sp_live import slots_complete
 
         if sp_fh["date"] != now.date():
-            sp_fh.update(date=now.date(), settled=set(), attempts={}, closed_reset=False)
+            sp_fh.update(date=now.date(), settled=set(), attempts={},
+                         closed_reset=False, reported=None)
         today = now.date()
-        out = []
+        out, incomplete = [], 0
         for inst in orch.instruments:
             sym = inst.symbol
             if sym in sp_fh["settled"]:
                 continue
             if slots_complete(orch.resolved_slots(sym, upto), today):
                 continue
+            incomplete += 1
             if sp_fh["attempts"].get(sym, 0) < SP_FH_MAX_ATTEMPTS:
                 out.append(sym)
-        return out
+        return out, incomplete
+
+    def _sp_fh_report(incomplete: int, total: int, upto) -> None:
+        """Log the board's coverage, but only when it has actually moved.
+
+        Without this the job is silent exactly when the operator most wants to
+        know where it got to -- a pass that finds nothing to do looks identical
+        to a pass that never ran.
+        """
+        if sp_fh["reported"] == incomplete:
+            return
+        sp_fh["reported"] = incomplete
+        if incomplete:
+            logger.info("sp first-hour: %d/%d rows complete through %s",
+                        total - incomplete, total, upto.strftime("%H:%M"))
+        else:
+            logger.info("sp first-hour: all %d rows complete through %s",
+                        total, upto.strftime("%H:%M"))
 
     async def _sp_first_hour_repair():
         if source is None or not hasattr(source, "fetch_historical_candles"):
@@ -285,7 +309,9 @@ def build_scheduler(
             sp_fh["attempts"] = {}
             sp_fh["closed_reset"] = True
         # The scan walks every book, so keep it off the event loop.
-        missing = await asyncio.to_thread(_sp_fh_incomplete, now, to)
+        total = len(orch.instruments)
+        missing, incomplete = await asyncio.to_thread(_sp_fh_scan, now, to)
+        _sp_fh_report(incomplete, total, to)
         if not missing:
             return
 
@@ -319,7 +345,7 @@ def build_scheduler(
         # -- that is the exchange's own answer, and no re-fetch changes it, so
         # retire it instead of burning the retry budget on it every pass.
         answered = {c.symbol for c in collected}
-        still = await asyncio.to_thread(_sp_fh_incomplete, now, to)
+        still, incomplete = await asyncio.to_thread(_sp_fh_scan, now, to)
         if to >= full:
             sp_fh["settled"].update(answered)
         logger.info(
@@ -327,6 +353,8 @@ def build_scheduler(
             "%d answered by the broker, %d left to retry",
             len(collected), len(missing), to.strftime("%H:%M"),
             len(answered), len(set(still) - answered))
+        sp_fh["reported"] = None          # the counts moved; let the next pass say so
+        _sp_fh_report(incomplete, total, to)
         # Recompute SP off the repaired books so the ranks and the board agree.
         # Phase follows the clock exactly as the reconciles do: before 10:15 the
         # rank is still INITIAL, after it the 1H rank is FINAL -- and a FINAL
