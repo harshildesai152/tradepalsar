@@ -2270,9 +2270,9 @@ const Icon = ({ k }) => (
 
 const Kpi = ({ label, value, note, tone }) => (
   <div className={`t-kpi ${tone ? `k-${tone}` : ""}`}>
-    <span className="t-kpi-l">{label}</span>
+    <span className="t-kpi-l" title={label}>{label}</span>
     <b className={`t-kpi-v ${tone ? `is-${tone}` : ""}`}>{value}</b>
-    {note && <span className="t-kpi-n">{note}</span>}
+    <span className="t-kpi-n" title={note || undefined}>{note || "\u00a0"}</span>
   </div>
 );
 
@@ -2385,7 +2385,7 @@ function RelStrength() {
 
       <div className="t-table t-rs" role="table" aria-label="Sectors ranked against the index">
         <div className="t-tr t-th" role="row">
-          <span role="columnheader">Rank</span><span role="columnheader">Sector</span><span role="columnheader" className="t-r">Change</span><span role="columnheader">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
+          <span role="columnheader">Rank</span><span role="columnheader">Sector</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-c">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
         </div>
         {list.map((r, i) => (
           <div key={r.name} role="row" tabIndex={0} className={`t-tr is-click ${focus === r.name ? "is-focus" : ""}`}
@@ -2412,7 +2412,7 @@ function RelStrength() {
 function Waterfall({ items }) {
   const ref = useRef(null);
   const w = useWidth(ref);
-  const H = 270, ml = 46, mr = 10, mt = 26, mb = 56;
+  const ml = 46, mr = 10, mt = 26;
   let run = 0;
   const bars = items.map((it) => { const s = run; run += it.c; return { label: it.symbol, s, e: run, c: it.c }; });
   bars.push({ label: "Sector", s: 0, e: run, c: run, total: true });
@@ -2420,11 +2420,18 @@ function Waterfall({ items }) {
   const lo0 = Math.min(0, ...vals), hi0 = Math.max(0, ...vals);
   const pad = (hi0 - lo0) * 0.14 || 0.1;
   const lo = lo0 < 0 ? lo0 - pad : 0, hi = hi0 + pad;
-  const plotW = Math.max(w - ml - mr, 100), plotH = H - mt - mb;
-  const y = (v) => mt + ((hi - v) / (hi - lo)) * plotH;
+  const plotW = Math.max(w - ml - mr, 100);
   const band = plotW / bars.length, bw = Math.min(band * 0.58, 46);
-  const x = (i) => ml + band * (i + 0.5);
   const rotate = band < 62;
+  // A -35 degree label drops below its anchor by about 0.57 of its own length. Measured against
+  // the longest real ticker (TORNTPHARMA, 11 characters) that works out at ~4.8px a character,
+  // plus the 18px the text sits below the axis and a little slack for descenders.
+  const longest = Math.max(...bars.map((b) => b.label.length));
+  const mb = rotate ? Math.min(Math.round(longest * 4.8) + 26, 112) : 42;
+  const H = mt + 190 + mb;
+  const plotH = H - mt - mb;
+  const y = (v) => mt + ((hi - v) / (hi - lo)) * plotH;
+  const x = (i) => ml + band * (i + 0.5);
   return (
     <div ref={ref} className="t-chart">
       {w > 0 && (
@@ -2507,6 +2514,8 @@ function Breadth() {
   const eq = list.reduce((a, s) => a + s.change, 0) / list.length;
   const abs = list.reduce((a, s) => a + Math.abs(s.c), 0) || 1;
   const top = list[0];
+  // list is sorted by the size of the contribution, so the first negative one is the biggest drag
+  const drag = list.find((x) => x.c < 0) || null;
   const share = (Math.abs(top.c) / abs) * 100;
   const up = list.filter((s) => s.change > 0).length;
   const narrow = share > 50;
@@ -2518,10 +2527,11 @@ function Breadth() {
       {!hasW && <div className="t-note is-warn" role="note">Stock weights were not provided, so every stock counts equally here.</div>}
 
       <div className="t-kpis">
-        <Kpi label={hasW ? "Weighted by size" : "Equal weights used"} value={pct(cap)} tone={dir(cap)} note={hasW ? "What the sector index shows" : "Weights not provided"} />
+        {hasW && <Kpi label="Weighted by size" value={pct(cap)} tone={dir(cap)} note="What the sector index shows" />}
         <Kpi label="Every stock equal" value={pct(eq)} tone={dir(eq)} note={`Average of the ${list.length} stocks`} />
         <Kpi label="Stocks rising" value={`${up} of ${list.length}`} note={up >= list.length - 1 ? "Broad participation" : up <= 1 ? "Few stocks rising" : "Mixed"} />
         <Kpi label="Biggest driver" value={top.symbol} note={`${sign(top.c)}${Math.abs(top.c).toFixed(2)} points`} />
+        {!hasW && <Kpi label="Biggest drag" value={drag ? drag.symbol : "None"} note={drag ? `${sign(drag.c)}${Math.abs(drag.c).toFixed(2)} points` : "No stock pulled the sector down"} />}
       </div>
 
       <div className="t-split">
@@ -2532,6 +2542,7 @@ function Breadth() {
         </section>
         <section className="t-block t-center">
           <h2>How concentrated</h2>
+          <p className="t-sub">How much of the move comes from the single biggest contributor.</p>
           <Gauge value={share} />
           <div className={`t-note ${narrow ? "is-warn" : "is-ok"}`} role="status">
             {narrow
@@ -2597,11 +2608,17 @@ function Scatter({ pts, act, setAct, onPick }) {
               <text x={sx(v)} y={H - mb + 16} textAnchor="middle" className="t-svg-n">{v}×</text>
             </g>
           ))}
+          {pts.some((p) => p.vol >= X) && (
+            <g>
+              <line x1={sx(X - 0.22)} x2={sx(X - 0.22)} y1={mt} y2={H - mb} stroke="var(--axis)" strokeDasharray="2 4" />
+              <text x={sx(X - 0.025)} y={H - mb + 16} textAnchor="end" className="t-svg-n">{X}×+</text>
+            </g>
+          )}
           <text x={sx(0.4)} y={mt + 14} textAnchor="middle" className="t-svg-z" fill="var(--warn)">Weak volume</text>
           <text x={sx((1.5 + X) / 2)} y={mt + 14} textAnchor="middle" className="t-svg-z" fill="var(--up)">Confirmed</text>
           <text x={ml + plotW / 2} y={H - 4} textAnchor="middle" className="t-svg-l">Volume compared with a normal day</text>
           {pts.map((p) => (
-            <circle key={p.symbol} cx={sx(Math.min(p.vol, X - 0.05))} cy={sy(p.change)} r={hov === p.symbol ? 7 : 5}
+            <circle key={p.symbol} cx={sx(Math.min(p.vol, X - 0.11))} cy={sy(p.change)} r={hov === p.symbol ? 7 : 5}
               fill={p.change >= 0 ? "var(--up)" : "var(--dn)"} opacity={hov && hov !== p.symbol ? 0.35 : 0.85} stroke="var(--panel)" strokeWidth="1.5"
               aria-hidden="true" style={{ cursor: "pointer" }}
               onMouseEnter={() => setAct(p.symbol)} onMouseLeave={() => setAct(null)}
@@ -3396,12 +3413,15 @@ const CSS = `
 .t-btn:disabled{opacity:.5;cursor:default}
 
 /* key figures */
-.t-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.t-kpi{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.t-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:stretch}
+/* three fixed rows, so label, value and note line up across the four tiles whatever they hold */
+.t-kpi{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;min-width:0;
+  display:grid;grid-template-rows:16px auto 16px;align-content:start;row-gap:6px;
+  box-shadow:inset 0 2px 0 var(--line)}
 .t-kpi.k-up{box-shadow:inset 0 2px 0 var(--up)}.t-kpi.k-dn{box-shadow:inset 0 2px 0 var(--dn)}.t-kpi.k-warn{box-shadow:inset 0 2px 0 var(--warn)}.t-kpi.k-acc{box-shadow:inset 0 2px 0 var(--accent)}
-.t-kpi-l{font-size:12px;color:var(--muted);font-weight:600}
-.t-kpi-v{font-size:20px;font-weight:700;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.t-kpi-n{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-kpi-l,.t-kpi-n{font-size:12px;color:var(--muted);line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-kpi-l{font-weight:600}
+.t-kpi-v{font-size:20px;line-height:26px;font-weight:700;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .t-kpi-v.is-up{color:var(--up)}.t-kpi-v.is-dn{color:var(--dn)}.t-kpi-v.is-warn{color:var(--warn)}.t-kpi-v.is-acc{color:var(--accent)}
 
 /* blocks + tables */
@@ -3410,6 +3430,7 @@ const CSS = `
 .t-block-h{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .t-sub{margin:-6px 0 0;color:var(--muted);font-size:12.5px}
 .t-center{align-items:center;text-align:center}
+.t-c{text-align:center}
 .t-split{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px}
 .t-split-wide{grid-template-columns:minmax(0,1.9fr) minmax(0,1fr)}
 .t-chart{width:100%;min-height:40px}
