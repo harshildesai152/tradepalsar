@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Header } from "@/components/sectorscope/Header";
 import { Sidebar } from "@/components/ui/Sidebar";
-import { Dropdown } from "@/components/ui/Dropdown";
 import { apiGet, apiPost, apiRequest } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useWatchlistStore } from "@/store/useWatchlistStore";
@@ -13,38 +12,90 @@ import { StockLogo } from "@/components/ui/StockLogo";
 
 // ---------- Subcomponents (unchanged) ----------
 
-function SectorBadge({ sector }) {
-  const sec = (sector || "").toUpperCase();
-  switch (sec) {
-    case "IT":
-      return (
-        <div className="flex flex-col items-center justify-center py-1.5 px-3 bg-[#EEF2FF] border border-[#E0E7FF] dark:bg-blue-500/10 dark:border-blue-500/25 rounded-xl min-w-[64px] shrink-0 text-center shadow-2xs">
-          <svg className="w-4 h-4 text-[#4F46E5] dark:text-blue-400 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" /></svg>
-          <span className="text-[8px] font-black uppercase tracking-wider text-[#4F46E5] dark:text-blue-400">IT</span>
-        </div>
-      );
-    case "BANK": case "BANKING":
-      return (
-        <div className="flex flex-col items-center justify-center py-1.5 px-3 bg-[#ECFDF5] border border-[#D1FAE5] dark:bg-emerald-500/10 dark:border-emerald-500/25 rounded-xl min-w-[64px] shrink-0 text-center shadow-2xs">
-          <svg className="w-4 h-4 text-[#059669] dark:text-emerald-400 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4" /></svg>
-          <span className="text-[8px] font-black uppercase tracking-wider text-[#059669] dark:text-emerald-400">BANK</span>
-        </div>
-      );
-    case "ENERGY": case "OIL & GAS":
-      return (
-        <div className="flex flex-col items-center justify-center py-1.5 px-3 bg-[#FFFBEB] border border-[#FEF3C7] dark:bg-amber-500/10 dark:border-amber-500/25 rounded-xl min-w-[64px] shrink-0 text-center shadow-2xs">
-          <svg className="w-4 h-4 text-[#D97706] dark:text-amber-400 mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
-          <span className="text-[8px] font-black uppercase tracking-wider text-[#D97706] dark:text-amber-400">{sec.length > 6 ? "ENERGY" : sec}</span>
-        </div>
-      );
+// ---------- Sector ----------
+
+// Buckets and colours follow the groupings the Sector Scope page already uses,
+// so a stock reads the same colour on both screens. "IT" is matched as a whole
+// word: a substring test also hits CAPITAL, FINANCIAL and REALITY.
+function sectorMeta(sector) {
+  const n = (sector || "").toUpperCase().trim();
+  const has = (...keys) => keys.some(k => n.includes(k));
+  if (!n) return { kind: "none", tone: "bg-secondary text-muted-foreground border-border/70" };
+  if (has("BANK"))
+    return { kind: "bank", tone: "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:border-indigo-500/25" };
+  if (has("FINANC", "NBFC", "INSUR"))
+    return { kind: "finance", tone: "bg-purple-500/10 text-purple-600 border-purple-500/20 dark:bg-purple-500/15 dark:text-purple-400 dark:border-purple-500/25" };
+  if (n === "IT" || n.startsWith("IT ") || has("TECH", "SOFTW", "INFOTECH"))
+    return { kind: "tech", tone: "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:bg-blue-500/15 dark:text-blue-400 dark:border-blue-500/25" };
+  if (has("AUTO", "TYRE"))
+    return { kind: "auto", tone: "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/25" };
+  if (has("METAL", "MINING", "STEEL"))
+    return { kind: "metal", tone: "bg-teal-500/10 text-teal-600 border-teal-500/20 dark:bg-teal-500/15 dark:text-teal-400 dark:border-teal-500/25" };
+  if (has("PHARMA", "HEALTH", "HOSPITAL"))
+    return { kind: "pharma", tone: "bg-sky-500/10 text-sky-600 border-sky-500/20 dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/25" };
+  if (has("FMCG", "CONSUM", "FOOD", "RETAIL"))
+    return { kind: "consumer", tone: "bg-yellow-500/10 text-yellow-700 border-yellow-500/20 dark:bg-yellow-500/15 dark:text-yellow-400 dark:border-yellow-500/25" };
+  if (has("POWER", "ENERGY", "OIL", "GAS"))
+    return { kind: "energy", tone: "bg-orange-500/10 text-orange-600 border-orange-500/20 dark:bg-orange-500/15 dark:text-orange-400 dark:border-orange-500/25" };
+  if (has("TELECOM", "MEDIA", "ENTERTAIN"))
+    return { kind: "telecom", tone: "bg-fuchsia-500/10 text-fuchsia-600 border-fuchsia-500/20 dark:bg-fuchsia-500/15 dark:text-fuchsia-400 dark:border-fuchsia-500/25" };
+  if (has("CHEM", "FERT"))
+    return { kind: "chem", tone: "bg-lime-500/10 text-lime-700 border-lime-500/20 dark:bg-lime-500/15 dark:text-lime-400 dark:border-lime-500/25" };
+  if (has("CAPGOODS", "CAPITAL GOODS", "INFRA", "REALTY", "CEMENT", "CONSTRUCT", "ENGINEER"))
+    return { kind: "industry", tone: "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/25" };
+  return { kind: "other", tone: "bg-slate-500/10 text-slate-600 border-slate-500/20 dark:bg-slate-500/15 dark:text-slate-400 dark:border-slate-500/25" };
+}
+
+function SectorIcon({ kind, className = "w-3 h-3" }) {
+  const p = { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: 2.2,
+              strokeLinecap: "round", strokeLinejoin: "round", className };
+  switch (kind) {
+    case "bank":
+      return <svg {...p}><path d="M3 10l9-6 9 6" /><path d="M5 10v9m5-9v9m4-9v9m5-9v9" /><path d="M3 20h18" /></svg>;
+    case "finance":
+      return <svg {...p}><path d="M4 19V9m5 10V5m5 14v-7m5 7V8" /><path d="M3 21h18" /></svg>;
+    case "tech":
+      return <svg {...p}><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8m-4-4v4" /></svg>;
+    case "auto":
+      return <svg {...p}><path d="M5 17h14M4 17v-4l2-5h12l2 5v4" /><circle cx="7.5" cy="17.5" r="1.5" /><circle cx="16.5" cy="17.5" r="1.5" /></svg>;
+    case "metal":
+      return <svg {...p}><path d="M3 8l9-4 9 4-9 4-9-4z" /><path d="M3 12l9 4 9-4M3 16l9 4 9-4" /></svg>;
+    case "pharma":
+      return <svg {...p}><rect x="3" y="7" width="18" height="12" rx="3" /><path d="M12 10v6m-3-3h6" /></svg>;
+    case "consumer":
+      return <svg {...p}><path d="M3 4h2l2.4 11.2A2 2 0 009.3 17h7.6a2 2 0 002-1.6L20 8H6" /><circle cx="10" cy="20" r="1" /><circle cx="18" cy="20" r="1" /></svg>;
+    case "energy":
+      return <svg {...p}><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>;
+    case "telecom":
+      return <svg {...p}><path d="M12 18v3" /><path d="M8.5 14.5a5 5 0 017 0" /><path d="M5.5 11.5a9 9 0 0113 0" /><circle cx="12" cy="18" r="0.6" /></svg>;
+    case "chem":
+      return <svg {...p}><path d="M9 3v6L4.5 17A2 2 0 006.3 20h11.4a2 2 0 001.8-3L15 9V3" /><path d="M8 3h8M7.5 14h9" /></svg>;
+    case "industry":
+      return <svg {...p}><path d="M3 20h18" /><path d="M4 20V9l5 3V9l5 3V9l5 3v8" /><path d="M9 20v-3m6 3v-3" /></svg>;
     default:
-      return (
-        <div className="flex flex-col items-center justify-center py-1.5 px-3 bg-secondary border border-border dark:bg-secondary/40 dark:border-border/60 rounded-xl min-w-[64px] shrink-0 text-center shadow-2xs">
-          <svg className="w-4 h-4 text-muted-foreground mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
-          <span className="text-[8px] font-black uppercase tracking-wider text-muted-foreground max-w-[84px] truncate" title={sec || undefined}>{sec || "—"}</span>
-        </div>
-      );
+      return <svg {...p}><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M9 7h2m3 0h1M9 11h2m3 0h1M9 15h6" /></svg>;
   }
+}
+
+// A compact, fixed-height pill. The previous badge was a stacked `flex` block,
+// which as a direct child of a <td> stretched to the full column width -- the
+// sector cells rendered as one huge lozenge per row instead of a tidy column.
+function SectorBadge({ sector, className }) {
+  const label = (sector || "").toUpperCase().trim();
+  const { kind, tone } = sectorMeta(label);
+  return (
+    <span
+      title={label || "Sector not set"}
+      className={cn(
+        "inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[9px] font-black uppercase tracking-wider leading-none",
+        tone,
+        className
+      )}
+    >
+      <SectorIcon kind={kind} className="w-3 h-3 shrink-0" />
+      <span className="truncate">{label || "—"}</span>
+    </span>
+  );
 }
 
 // ---------- SP helpers ----------
@@ -118,6 +169,128 @@ const chgTone = (hasChg, up) =>
       : "text-rose-600 dark:text-rose-400";
 
 const inr = (v) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+// ---------- Add-stock picker ----------
+
+// A local picker rather than the shared <Dropdown>: that one renders a plain
+// text label, so every row read "ADANIENSOL · ADANIENSOL" (the instrument
+// master stores name === symbol for most F&O names) and there was nowhere to
+// put a logo. Kept in this file so no other page's dropdown changes.
+function StockPicker({ stocks, value, onChange, loading }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    const onKey = (e) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const q = query.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    const base = q
+      ? stocks.filter(s =>
+        (s.symbol || "").toLowerCase().includes(q) ||
+        (s.name || "").toLowerCase().includes(q) ||
+        (s.sector || "").toLowerCase().includes(q))
+      : stocks;
+    // The F&O universe is ~200 names; cap anyway so an unfiltered open stays light.
+    return base.slice(0, 250);
+  }, [stocks, q]);
+
+  const selected = stocks.find(s => s.symbol === value);
+
+  return (
+    <div ref={boxRef} className="relative w-56 shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen(o => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className={cn(
+          "flex w-full items-center gap-2 rounded-xl border bg-card px-3 py-2 text-left shadow-3xs transition-colors cursor-pointer",
+          open ? "border-primary/50 ring-2 ring-primary/10" : "border-border hover:border-primary/40"
+        )}
+      >
+        {selected ? (
+          <>
+            <StockLogo symbol={selected.symbol} size="sm" />
+            <span className="min-w-0 flex-1 truncate text-xs font-extrabold text-foreground">{selected.symbol}</span>
+          </>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-xs font-semibold text-muted-foreground/80">
+            {loading ? "Loading stocks..." : "Select stock..."}
+          </span>
+        )}
+        <svg
+          className={cn("w-3.5 h-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")}
+          fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.6"
+        >
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+        </svg>
+      </button>
+
+      {open && (
+        <div className="absolute right-0 z-50 mt-2 w-[22rem] overflow-hidden rounded-2xl border border-border bg-card shadow-xl animate-in fade-in zoom-in-95 duration-150">
+          <div className="border-b border-border/70 p-2">
+            <div className="relative">
+              <svg className="absolute left-2.5 top-1/2 w-3.5 h-3.5 -translate-y-1/2 text-muted-foreground/70" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+              <input
+                autoFocus
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="Search symbol, name or sector..."
+                className="w-full rounded-xl border border-border/80 bg-secondary/35 py-2 pl-8 pr-3 text-xs font-semibold text-foreground placeholder-muted-foreground/60 transition-all focus:border-primary/50 focus:outline-none focus:ring-2 focus:ring-primary/10"
+              />
+            </div>
+          </div>
+
+          <ul role="listbox" className="max-h-72 overflow-y-auto py-1">
+            {filtered.length === 0 ? (
+              <li className="px-3 py-6 text-center text-xs font-bold text-muted-foreground">
+                {loading ? "Loading stocks..." : "No matches"}
+              </li>
+            ) : filtered.map(s => {
+              // Only show the company name when it adds something: the master
+              // stores it equal to the symbol for most names.
+              const sub = s.name && s.name.toUpperCase() !== (s.symbol || "").toUpperCase() ? s.name : null;
+              return (
+                <li key={s.symbol}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={s.symbol === value}
+                    onClick={() => { onChange(s.symbol); setOpen(false); setQuery(""); }}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 px-2.5 py-2 text-left transition-colors cursor-pointer",
+                      s.symbol === value ? "bg-primary/10" : "hover:bg-secondary/50"
+                    )}
+                  >
+                    <StockLogo symbol={s.symbol} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-extrabold text-foreground">{s.symbol}</span>
+                      {sub && <span className="block truncate text-[10px] font-semibold text-muted-foreground">{sub}</span>}
+                    </span>
+                    {s.sector && <SectorBadge sector={s.sector} className="shrink-0" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // ---------- Main Dashboard ----------
 
@@ -667,16 +840,11 @@ export function WatchlistDashboard() {
 
               {/* Add stock static dropdown + Add button */}
               <div className="flex items-center gap-2">
-                <Dropdown
-                  options={addableStocks.map(s => ({
-                    value: s.symbol,
-                    label: s.name ? `${s.symbol} · ${s.name}` : s.symbol,
-                  }))}
+                <StockPicker
+                  stocks={addableStocks}
                   value={addStockSymbol}
                   onChange={setAddStockSymbol}
-                  placeholder={isStocksLoading ? "Loading stocks..." : "Select stock..."}
-                  searchable
-                  className="w-52 shrink-0"
+                  loading={isStocksLoading}
                 />
                 <button
                   type="button"
@@ -825,18 +993,18 @@ export function WatchlistDashboard() {
                    ran outside its rounded border and the sticky <thead> had no
                    scroll container of its own to stick to. */
                 <div className="overflow-auto max-h-[calc(100vh-16rem)] rounded-b-2xl">
-                <table className="w-full min-w-[860px] text-left border-collapse">
+                <table className={cn("w-full text-left border-collapse", showTimeline ? "min-w-[880px]" : "min-w-[560px]")}>
                   <thead className="bg-secondary/20 border-b border-border sticky top-0 z-10">
                     <tr className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">
-                      <th className="px-4 py-3 w-8" />
+                      <th className="px-4 py-3 w-9" />
                       {/* The ▲▼ glyphs that used to sit here were decorative:
                           the headers carried cursor-pointer but no handler, so
                           clicking them did nothing. */}
-                      <th className="px-4 py-3">Symbol</th>
-                      <th className="px-4 py-3">Sector</th>
-                      <th className="px-4 py-3 text-right">LTP</th>
-                      {showTimeline && SP_TFS.map(tf => <th key={tf} className="px-3 py-3 text-center">{tf}</th>)}
-                      <th className="px-4 py-3 w-10" />
+                      <th className="px-4 py-3 whitespace-nowrap">Symbol</th>
+                      <th className="px-4 py-3 w-[190px] whitespace-nowrap">Sector</th>
+                      <th className="px-4 py-3 w-[150px] text-right whitespace-nowrap">LTP</th>
+                      {showTimeline && SP_TFS.map(tf => <th key={tf} className="px-3 py-3 w-[74px] text-center">{tf}</th>)}
+                      <th className="px-4 py-3 w-12" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/40">
