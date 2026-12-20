@@ -1,5 +1,6 @@
 """Verify the 1H Breakout Filter (Part 3) -- ranking by breakout TIME."""
 from app.engine.breakout_filter import build_breakout_filter, detect_breakout
+from app.engine.aggregator import SymbolCandleBook
 from tests.conftest import book_from_minutes, fill_hour, minute_candle
 
 
@@ -221,3 +222,49 @@ def test_book_revision_moves_only_on_real_mutations():
     steady = book.revision
     assert build_breakout_filter([("REV", "X", False)], {"REV": book}, cache={}) == []
     assert book.revision == steady  # scanning never mutates the book
+
+
+# --- day boundary ------------------------------------------------------------
+#
+# A board read at 10:54 was showing breaks timed 11:15 AM. The engine had
+# scanned books that still held only YESTERDAY's minutes (normal for the first
+# minutes after a restart, while ~200 symbols rehydrate through a rate-limited
+# broker API), and those events were filed under today. These pin the guard.
+
+def test_scan_skips_a_book_still_on_another_day():
+    from datetime import timedelta as _td
+
+    book = _stock_with_breakout("STALE", 100, 90, 95, 10, 30, 105)
+    day = book.trading_date
+    triples = [("STALE", "X", False)]
+
+    # unpinned: the old behaviour, the break is reported whatever day it is on
+    assert len(build_breakout_filter(triples, {"STALE": book})) == 1
+    # pinned to the book's own day: still reported
+    assert len(build_breakout_filter(triples, {"STALE": book}, trading_date=day)) == 1
+    # pinned to the NEXT day: the book is stale, so it contributes nothing
+    assert build_breakout_filter(triples, {"STALE": book}, trading_date=day + _td(days=1)) == []
+
+
+def test_trading_date_is_the_newest_candles_day():
+    book = _stock_with_breakout("D", 100, 90, 95, 10, 30, 105)
+    assert book.trading_date == minute_candle("D", 10, 30, 1, 1, 1, 1).start.date()
+    assert SymbolCandleBook("EMPTY").trading_date is None
+
+
+def test_pinning_does_not_disturb_the_cache():
+    from datetime import timedelta as _td
+
+    book = _stock_with_breakout("C", 100, 90, 95, 10, 30, 105)
+    day = book.trading_date
+    cache = {}
+    a = build_breakout_filter([("C", "X", False)], {"C": book}, cache=cache, trading_date=day)
+    b = build_breakout_filter([("C", "X", False)], {"C": book}, cache=cache, trading_date=day)
+    assert _shape(a) == _shape(b) and len(a) == 1
+    # a skipped symbol must not leave a bogus entry behind for the day it IS on
+    skipped = build_breakout_filter(
+        [("C", "X", False)], {"C": book}, cache=cache, trading_date=day + _td(days=1)
+    )
+    assert skipped == []
+    again = build_breakout_filter([("C", "X", False)], {"C": book}, cache=cache, trading_date=day)
+    assert _shape(again) == _shape(a)

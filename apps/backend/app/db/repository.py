@@ -1289,8 +1289,20 @@ async def save_breakouts(entries: list) -> int:
         direction = getattr(e, "direction", None) or (
             "BREAKDOWN" if e.one_hour_low and e.breakout_price < e.one_hour_low else "BREAKOUT"
         )
+        # Stamp the row with the date of the CANDLE that produced the event,
+        # not the wall clock. After a restart a book can still be holding only
+        # yesterday's minutes, and a scan over those used to be filed under
+        # today -- yesterday's breaks then showed up as today's and, because
+        # this writer only upserts, stayed there for the rest of the session.
+        # Filing them under their own date makes such a write a harmless
+        # rewrite of yesterday's identical row.
+        event_date = (
+            e.breakout_time.astimezone(IST).date()
+            if getattr(e, "breakout_time", None) is not None
+            else today
+        )
         values = dict(
-            trade_date=today,
+            trade_date=event_date,
             symbol=e.symbol,
             sector=e.sector,
             direction=direction,
@@ -1301,7 +1313,7 @@ async def save_breakouts(entries: list) -> int:
             breakout_time=e.breakout_time,
             rank=e.rank,
         )
-        key = (today, e.symbol)
+        key = (event_date, e.symbol)
         fingerprint = tuple(sorted((k, v) for k, v in values.items()))
         if _breakout_written.get(key) == fingerprint:
             continue
@@ -1310,9 +1322,11 @@ async def save_breakouts(entries: list) -> int:
     if not pending:
         return 0
 
-    # Drop other days' fingerprints: this process outlives a session, and a
-    # stale day's keys are dead weight once the date rolls over.
-    for stale in [k for k in _breakout_written if k[0] != today]:
+    # Drop fingerprints for days we are no longer writing: this process
+    # outlives a session, and old keys are dead weight once the date rolls over.
+    live_dates = {k for k, _v, _f in pending}
+    live_dates = {d for d, _sym in live_dates} | {today}
+    for stale in [k for k in _breakout_written if k[0] not in live_dates]:
         del _breakout_written[stale]
 
     sm = get_sessionmaker()

@@ -206,6 +206,195 @@ def build_scheduler(
     # the remaining 10:08-10:15 gap that the pre-sweep can't reach in time.
     scheduler.add_job(_sp_1h_reconcile,  cron(hour=10, minute=16), id="sp_1h_reconcile",  misfire_grace_time=120)
 
+    # --- SP Structure: every stock's first hour, guaranteed -------------------
+    # Every value on the SP Structure board is the SP of ONE candle running
+    # 09:15 -> a 5M close, so a stock with no 09:15-10:15 candles has literally
+    # nothing to show and the board renders a dot.
+    #
+    # Those candles normally come from live ticks, but the process is not always
+    # up for the whole first hour -- Render spin-down, a redeploy, a crash. The
+    # reconciles above are fixed-time cron jobs, so a process that was DOWN at
+    # 09:21/09:26/09:31/09:46/10:16 never runs them and never catches up: on
+    # 2026-12-18 the backend booted at 10:25 and the board stayed blank for most
+    # of the universe for the rest of the session.
+    #
+    # getCandleData still serves that window hours later, so this job re-pulls
+    # exactly 09:15 -> min(now, 10:15) for the stocks still missing it and keeps
+    # going until the universe is complete. Deliberately narrow:
+    #   * only the symbols whose board row is actually incomplete,
+    #   * only the first-hour window (a small payload per call, not hwm->now),
+    #   * capped attempts per symbol, so a stock Angel has no data for cannot
+    #     spin forever,
+    #   * no calls at all on a healthy day, because every row is already full.
+    SP_FH_MAX_ATTEMPTS = 6
+    # Turns at sweep_lock are scarce while the REST budget is throttled, so a
+    # pass that wins one should make real progress: ~200 symbols at this pace
+    # plus rate-limit backoff does not fit in a couple of minutes. Still
+    # bounded, and still incremental -- symbols already filled drop off the
+    # next pass's list.
+    SP_FH_BUDGET_S = 6 * 60
+    # asyncio.Lock is FIFO, so waiting here simply means "take the next turn".
+    # Just under the 3-minute cadence: long enough to outlast one hl-detector
+    # repair (every 2 minutes, slow under throttling), short enough that a pass
+    # never queues behind a second one.
+    SP_FH_LOCK_WAIT_S = 165
+    SP_FH_CLOSE = (10, 15)
+    sp_fh: dict = {"date": None, "settled": set(), "attempts": {},
+                   "closed_reset": False, "reported": None}
+
+    def _sp_fh_scan(now, upto) -> tuple[list[str], int]:
+        """(symbols worth re-fetching, how many rows are incomplete in total).
+
+        A row is complete when every slot closed by `upto` carries a candle --
+        the board's own definition, via `slots_complete`, including the
+        carry-forward that fills a 5M slot an illiquid stock did not trade in.
+        The two numbers differ once a symbol has used up its retry budget: the
+        count still reports it as incomplete so the log stays honest, while the
+        fetch list stops chasing it.
+
+        Pure read: settling a symbol is the caller's decision, because a row
+        that is complete through 09:40 is not yet complete through 10:15.
+        """
+        from app.engine.sp_live import slots_complete
+
+        if sp_fh["date"] != now.date():
+            sp_fh.update(date=now.date(), settled=set(), attempts={},
+                         closed_reset=False, reported=None)
+        today = now.date()
+        out, incomplete = [], 0
+        for inst in orch.instruments:
+            sym = inst.symbol
+            if sym in sp_fh["settled"]:
+                continue
+            if slots_complete(orch.resolved_slots(sym, upto), today):
+                continue
+            incomplete += 1
+            if sp_fh["attempts"].get(sym, 0) < SP_FH_MAX_ATTEMPTS:
+                out.append(sym)
+        return out, incomplete
+
+    def _sp_fh_report(incomplete: int, total: int, upto) -> None:
+        """Log the board's coverage, but only when it has actually moved.
+
+        Without this the job is silent exactly when the operator most wants to
+        know where it got to -- a pass that finds nothing to do looks identical
+        to a pass that never ran.
+        """
+        if sp_fh["reported"] == incomplete:
+            return
+        sp_fh["reported"] = incomplete
+        if incomplete:
+            logger.info("sp first-hour: %d/%d rows complete through %s",
+                        total - incomplete, total, upto.strftime("%H:%M"))
+        else:
+            logger.info("sp first-hour: all %d rows complete through %s",
+                        total, upto.strftime("%H:%M"))
+
+    async def _sp_first_hour_repair():
+        if source is None or not hasattr(source, "fetch_historical_candles"):
+            return
+        now = _now_in_session()
+        if now is None:
+            return
+        frm = now.replace(hour=9, minute=15, second=0, microsecond=0)
+        full = now.replace(hour=SP_FH_CLOSE[0], minute=SP_FH_CLOSE[1], second=0, microsecond=0)
+        to = min(now, full)
+        if (to - frm).total_seconds() < 300:
+            return  # not even the 09:20 slot has closed; nothing to repair yet
+        if to >= full and not sp_fh["closed_reset"]:
+            # The first hour has now CLOSED, so this is the decisive window.
+            # Give every symbol a fresh retry budget: attempts spent while the
+            # hour was still forming must not leave a stock permanently
+            # unrepairable just because the rate limiter was busy at 09:40.
+            sp_fh["attempts"] = {}
+            sp_fh["closed_reset"] = True
+        # Scanning the books is a pure in-memory read, so it runs BEFORE the
+        # sweep lock: coverage gets reported on every pass even when the lock
+        # is busy, which is what makes the board's state visible in the logs.
+        # Off the event loop, though -- it walks ~200 books.
+        total = len(orch.instruments)
+        missing, incomplete = await asyncio.to_thread(_sp_fh_scan, now, to)
+        _sp_fh_report(incomplete, total, to)
+        if not missing:
+            return
+
+        # Only the FETCH needs the lock. Wait for it rather than skipping: the
+        # hl-detector runs every 2 minutes and under REST throttling a single
+        # run can hold the lock for most of that, so a pass that gave up the
+        # moment it found the lock busy would almost never get a turn.
+        try:
+            await asyncio.wait_for(sweep_lock.acquire(), timeout=SP_FH_LOCK_WAIT_S)
+        except asyncio.TimeoutError:
+            logger.info("sp first-hour repair: sweep busy, retrying in 3 min "
+                        "(%d rows still incomplete)", incomplete)
+            return
+
+        collected: list = []
+        try:
+            for sym in missing:
+                sp_fh["attempts"][sym] = sp_fh["attempts"].get(sym, 0) + 1
+            try:
+                await asyncio.wait_for(
+                    source.fetch_historical_candles(
+                        frm, to, symbols=missing,
+                        on_candles=_repair_sink(collected), pace=0.15),
+                    timeout=SP_FH_BUDGET_S,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "sp first-hour repair: %ds budget used up; keeping the %d "
+                    "candles fetched so far", SP_FH_BUDGET_S, len(collected))
+            except Exception:
+                logger.exception("sp first-hour repair failed")
+            if collected:
+                try:
+                    await _save_chunked(collected)
+                except Exception:
+                    logger.exception("sp first-hour repair: saving candles failed")
+        finally:
+            sweep_lock.release()
+        if not collected:
+            return
+
+        # Settle only against the CLOSED first hour. A symbol the broker has
+        # answered for whose row still has a hole had no trade in that 5M slot
+        # -- that is the exchange's own answer, and no re-fetch changes it, so
+        # retire it instead of burning the retry budget on it every pass.
+        answered = {c.symbol for c in collected}
+        still, incomplete = await asyncio.to_thread(_sp_fh_scan, now, to)
+        if to >= full:
+            sp_fh["settled"].update(answered)
+        logger.info(
+            "sp first-hour repair: %d candles for %d symbols (09:15-%s); "
+            "%d answered by the broker, %d left to retry",
+            len(collected), len(missing), to.strftime("%H:%M"),
+            len(answered), len(set(still) - answered))
+        sp_fh["reported"] = None          # the counts moved; let the next pass say so
+        _sp_fh_report(incomplete, total, to)
+        # Recompute SP off the repaired books so the ranks and the board agree.
+        # Phase follows the clock exactly as the reconciles do: before 10:15 the
+        # rank is still INITIAL, after it the 1H rank is FINAL -- and a FINAL
+        # rank computed from a complete first hour is the correct one.
+        from app.core.timeframes import SP_SNAPSHOTS, Timeframe
+        await asyncio.to_thread(
+            orch.run_sp, now.time() >= SP_SNAPSHOTS[Timeframe.H1])
+        from app.db.persistence import repersist_sp
+        await repersist_sp(orch)
+        if on_update:
+            on_update("sp_first_hour_repair")
+
+    # Every 3 minutes through the session: the first pass lands ~3 min after a
+    # mid-session boot and later passes mop up whatever the rate limiter
+    # skipped. It no-ops (zero API calls) as soon as every row is complete.
+    scheduler.add_job(
+        _sp_first_hour_repair,
+        CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*/3", timezone=IST),
+        id="sp_first_hour_repair",
+        misfire_grace_time=60,
+        max_instances=1,
+        coalesce=True,
+    )
+
     # Breakout Filter: scan every 15s from 10:15 to session close. A break can
     # print any time after the 1H zone forms, so the scan must keep running all
     # day, not stop at 11:00.

@@ -16,6 +16,18 @@ from app.main import app
 
 
 @pytest.fixture(autouse=True)
+def _clear_auth_override():
+    """tests/test_sectorial_oi_api.py installs a module-level get_current_user
+    override that never gets torn down. Account routes need the real User
+    object, so drop any leaked override for these tests."""
+    from app.api.routes.auth import get_current_user
+    saved = app.dependency_overrides.pop(get_current_user, None)
+    yield
+    if saved is not None:
+        app.dependency_overrides[get_current_user] = saved
+
+
+@pytest.fixture(autouse=True)
 async def cleanup_db_engine():
     yield
     await dispose_engine()
@@ -150,7 +162,7 @@ async def test_account_settings_api_endpoints():
             # Create test user in DB if user does not exist
             sm = repository.get_sessionmaker()
             async with sm() as s:
-                u = User(id=1, email="testuser@example.com", name="Test", password_hash="hash", is_active=True, created_at=datetime.now())
+                u = User(id=1, email="testuser@example.com", name="Test", password_hash="hash", is_active=True, is_admin=True, created_at=datetime.now())
                 s.add(u)
                 await s.commit()
             resp = await client.get("/api/account/settings", headers=headers)
@@ -158,6 +170,13 @@ async def test_account_settings_api_endpoints():
         assert resp.status_code == 200
         data = resp.json()
         assert "update_all_expiries" in data
+
+        # Writing the system switch is admin-only -> make sure the row is admin.
+        sm = repository.get_sessionmaker()
+        async with sm() as s:
+            from sqlalchemy import update as sa_update
+            await s.execute(sa_update(User).where(User.id == 1).values(is_admin=True))
+            await s.commit()
 
         # POST update setting to ON
         post_resp = await client.post(

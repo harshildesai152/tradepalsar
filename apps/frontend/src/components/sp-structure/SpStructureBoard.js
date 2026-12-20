@@ -665,7 +665,16 @@ export function SpStructureBoard({ data, error, loading, theme = "light" }) {
   const tick = Math.round(progress * SLOTS.length * TPC);
   const MAX = SLOTS.length * TPC;
   const shownClock = live ? hms(sec) : n ? SLOTS[n - 1] + ":00" : "--:--:--";
-  const subLine = !shownData ? "" : !isToday ? `Last session · ${fmtDate(shownData.trade_date)}` : live ? `${n} of ${SLOTS.length} candles done` : n === SLOTS.length ? "Today · final" : `${n} of ${SLOTS.length} candles`;
+  // A stock whose 09:15-10:15 candles never reached the backend (a restart
+  // inside the first hour) has no SP to show at all. The backend reports how
+  // many rows it could fill so the trader is told the board is still being
+  // recovered, instead of reading the empty rows as "no setup here".
+  const covered = shownData?.covered;
+  const total = shownData?.count ?? stocks.length;
+  const gapNote = isToday && typeof covered === "number" && total > 0 && covered < total
+    ? ` · SP ready for ${covered}/${total} stocks, recovering the rest`
+    : "";
+  const subLine = !shownData ? "" : !isToday ? `Last session · ${fmtDate(shownData.trade_date)}` : (live ? `${n} of ${SLOTS.length} candles done` : n === SLOTS.length ? "Today · final" : `${n} of ${SLOTS.length} candles`) + gapNote;
 
   const inSession = !weekend && sec >= 9 * 3600 && sec < 15.5 * 3600;
   const status = !inSession ? ["MARKET CLOSED", C.mute, false, "NSE is open Mon–Fri, 09:15–15:30 IST · showing the last session"]

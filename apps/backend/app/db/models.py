@@ -390,6 +390,15 @@ class User(Base):
     # Wrong-password lockout (survives restarts and IP changes).
     failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Subscription. "free" | "premium" (app.core.plans). `plan_expires_at`
+    # NULL on a paid plan means no end date (lifetime); on free it is unused.
+    plan: Mapped[str] = mapped_column(String(20), default="free", server_default="free")
+    plan_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    plan_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class RevokedToken(Base):

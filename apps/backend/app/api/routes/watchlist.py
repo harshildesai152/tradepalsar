@@ -225,6 +225,20 @@ async def list_watchlists(
             if e.watchlist_id in by_list:
                 by_list[e.watchlist_id].append(e)
 
+        # WatchlistEntry.sector is a snapshot taken when the symbol was added and
+        # defaults to "". Rows added before it was populated -- and any symbol
+        # re-classified since -- would render the sector column as a dash, so
+        # fall back to the instrument master. One extra query, scoped to the
+        # symbols actually on screen.
+        wl_symbols = {e.symbol for e in entries}
+        sector_map: dict[str, str] = {}
+        if wl_symbols:
+            rows = (await s.execute(
+                select(models.Instrument.symbol, models.Instrument.sector)
+                .where(models.Instrument.symbol.in_(wl_symbols))
+            )).all()
+            sector_map = {sym: sec for sym, sec in rows if sec}
+
     # Build SP + price lookup from orchestrator (best-effort; empty if not ready)
     sp_map: dict[str, Any] = {}
     dmpe_map: dict[str, Any] = {}
@@ -249,6 +263,7 @@ async def list_watchlists(
             dmpe = dmpe_map.get(e.symbol)
             out.append({
                 **_fmt_entry(e),
+                "sector":         e.sector or sector_map.get(e.symbol, ""),
                 "sp":             stock_sp.sp if stock_sp else {},
                 "bias":           stock_sp.bias if stock_sp else None,
                 "rank":           stock_sp.rank if stock_sp else None,
@@ -307,7 +322,14 @@ async def update_watchlist(
     async with sm() as s:
         wl = await _require_watchlist(s, watchlist_id, user.email)
         if body.name is not None:
-            wl.name = body.name.strip()
+            new_name = body.name.strip()
+            # POST /watchlists rejects an empty name but PATCH did not, so a
+            # rename to "" (or to spaces) left the tab with a blank label and
+            # no way to tell the lists apart.
+            if not new_name:
+                raise HTTPException(400, detail={"error": True, "code": "INVALID_NAME",
+                                                 "message": "Name cannot be empty"})
+            wl.name = new_name
         if body.is_default is True and not wl.is_default:
             prev = (await s.execute(
                 select(models.Watchlist).where(

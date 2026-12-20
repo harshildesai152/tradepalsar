@@ -336,12 +336,23 @@ async def _consume_feed(app: FastAPI) -> None:
                 # A symbol needs its 09:15-10:15 zone (hour_candle(0)) for the
                 # breakout filter + 1H SP. After 10:15 any symbol lacking it was
                 # dropped by a rate-limited backfill and must be re-pulled.
-                if _dt2.now(_IST2).time() < time(10, 15):
+                #
+                # The date guard is load-bearing: startup rehydration can fill a
+                # book with the PREVIOUS session, and hour_candle(0) then returns
+                # yesterday's 09:15-10:15 candle. Without the check every symbol
+                # looked complete, the retry rounds below broke out immediately,
+                # and the SP Structure board stayed blank for the whole day.
+                _now_fh = _dt2.now(_IST2)
+                if _now_fh.time() < time(10, 15):
                     return []
                 out = []
                 for inst in orch.instruments:
                     book = orch.books.get(inst.symbol)
-                    if book is None or book.hour_candle(0) is None:
+                    if (
+                        book is None
+                        or book.trading_date != _now_fh.date()
+                        or book.hour_candle(0) is None
+                    ):
                         out.append(inst.symbol)
                 return out
 
@@ -355,23 +366,35 @@ async def _consume_feed(app: FastAPI) -> None:
                     frm = _now.replace(hour=9, minute=15, second=0, microsecond=0)
                     if round_no == 0:
                         # Only the gap: candles already rehydrated from Postgres
-                        # are not fetched again. Symbols with nothing stored get
-                        # the whole session; the rest resume from the earliest
-                        # last-stored minute among them.
+                        # are not fetched again. Symbols with nothing stored for
+                        # TODAY get the whole session; the rest resume from the
+                        # earliest last-stored minute among them.
+                        #
+                        # Only a book that actually holds TODAY has a usable
+                        # "resume from" minute. A book left on the previous
+                        # session reports its 15:30 end, which pinned onto today
+                        # became a gap_from in the FUTURE -- the comparison below
+                        # then skipped the fetch entirely and the whole universe
+                        # was never recovered ("ingested 0 candles (gap from
+                        # 15:31)"). Such a book needs the full session instead.
                         ends = {}
                         for inst in orch.instruments:
                             book = orch.books.get(inst.symbol)
-                            ends[inst.symbol] = book.latest_minute_end() if book else None
+                            stale = book is None or book.trading_date != _now.date()
+                            ends[inst.symbol] = None if stale else book.latest_minute_end()
                         empty = [sym for sym, e in ends.items() if e is None]
                         have = [e for e in ends.values() if e is not None]
                         total = 0
-                        if empty and have:
+                        if empty:
                             total += await source.fetch_historical_candles(
                                 frm, _now, symbols=empty, on_candles=_ingest
                             )
                         if have:
                             gap_from = _now.replace(hour=min(have).hour, minute=min(have).minute,
                                                     second=0, microsecond=0)
+                            # Clamp into [09:15, now]: a stored minute can never
+                            # justify fetching before the open or into the future.
+                            gap_from = min(max(gap_from, frm), _now)
                             if (_now - gap_from).total_seconds() > 120:
                                 total += await source.fetch_historical_candles(
                                     gap_from, _now,
@@ -380,11 +403,8 @@ async def _consume_feed(app: FastAPI) -> None:
                                 )
                             syms = f"gap from {gap_from.strftime('%H:%M')} + {len(empty)} empty"
                         else:
-                            total += await source.fetch_historical_candles(
-                                frm, _now, symbols=None, on_candles=_ingest
-                            )
-                            syms = None
-                        logger.info("Auto-backfill round 0: ingested %d candles (%s)", total, syms or "all")
+                            syms = f"full session for all {len(empty)}"
+                        logger.info("Auto-backfill round 0: ingested %d candles (%s)", total, syms)
                         await asyncio.sleep(5)
                         continue
                     syms = _missing_first_hour()
@@ -2213,79 +2233,47 @@ async def _fetch_market_status_from_nse():
     holiday_name = None
     live_status = None
 
-    # NSE requires session cookies - first hit homepage to establish session
-    base_headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Accept-Encoding": "gzip, deflate, br",
-        "Connection": "keep-alive",
-        "Referer": "https://www.nseindia.com/",
-        "Sec-Fetch-Dest": "empty",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Site": "same-origin",
-    }
+    # NSE session priming + content-encoding handling live in nse_client, so
+    # market status and the News-page calendars share one hardened client.
+    from app.services import nse_client
 
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-        # Step 1: Initialize session by hitting homepage (gets cookies like nseappid, nsit, etc.)
-        try:
-            home_resp = await client.get("https://www.nseindia.com", headers=base_headers)
-            logger.info(f"NSE homepage: status={home_resp.status_code}, cookies={list(client.cookies.keys())}")
-        except Exception as e:
-            logger.warning(f"NSE homepage failed: {e}")
+    # 1. Holiday name (if today is a holiday)
+    try:
+        data = await nse_client.fetch_json(
+            "/api/holiday-master?type=trading",
+            referer="https://www.nseindia.com/resources/exchange-communication-holidays",
+        )
+        if isinstance(data, dict):
+            for holiday in (data.get("FO") or []) + (data.get("CM") or []):
+                trading_date = holiday.get("tradingDate")
+                if not trading_date:
+                    continue
+                try:
+                    dt = datetime.strptime(trading_date, "%d-%b-%Y").date()
+                except ValueError:
+                    continue
+                if dt.isoformat() == today_str:
+                    holiday_name = holiday.get("description") or holiday.get("name")
+                    break
+        else:
+            logger.warning("NSE holiday-master unavailable")
+    except Exception as e:
+        logger.warning(f"NSE holiday-master error: {e}")
 
-        # Step 2: Now call APIs with established session cookies
-        api_headers = {
-            **base_headers,
-            "Accept": "application/json",
-        }
-
-        # 1. Holiday name (if today is holiday)
-        try:
-            holiday_resp = await client.get(
-                "https://www.nseindia.com/api/holiday-master?type=trading",
-                headers=api_headers
-            )
-            logger.info(f"NSE holiday-master: status={holiday_resp.status_code}")
-            if holiday_resp.status_code == 200:
-                data = holiday_resp.json()
-                logger.debug(f"NSE holiday data keys: {list(data.keys())}")
-                for holiday in data.get("FO", []) + data.get("CM", []):
-                    trading_date = holiday.get("tradingDate")
-                    if trading_date:
-                        try:
-                            dt = datetime.strptime(trading_date, "%d-%b-%Y").date()
-                            if dt.isoformat() == today_str:
-                                holiday_name = holiday.get("description") or holiday.get("name")
-                                break
-                        except ValueError:
-                            pass
-            else:
-                logger.warning(f"NSE holiday-master non-200: {holiday_resp.status_code}, text={holiday_resp.text[:200]}")
-        except Exception as e:
-            logger.warning(f"NSE holiday-master error: {e}")
-
-        # 2. Live market status
-        try:
-            status_resp = await client.get(
-                "https://www.nseindia.com/api/marketStatus",
-                headers=api_headers
-            )
-            logger.info(f"NSE marketStatus: status={status_resp.status_code}")
-            if status_resp.status_code == 200:
-                data = status_resp.json()
-                logger.debug(f"NSE marketStatus keys: {list(data.keys())}")
-                market_state = data.get("marketState", [])
-                for market in market_state:
-                    if market.get("market") in ["Capital Market", "Equity", "F&O", "Equity Derivatives"]:
-                        status = market.get("marketStatus", "").strip().lower()
-                        if status in ["open", "close", "pre-open", "pre_open", "preopen"]:
-                            live_status = "PRE_OPEN" if "pre" in status else status.upper()
-                            break
-            else:
-                logger.warning(f"NSE marketStatus non-200: {status_resp.status_code}, text={status_resp.text[:200]}")
-        except Exception as e:
-            logger.warning(f"NSE marketStatus error: {e}")
+    # 2. Live market status
+    try:
+        data = await nse_client.fetch_json("/api/marketStatus")
+        if isinstance(data, dict):
+            for market in data.get("marketState", []):
+                if market.get("market") in ["Capital Market", "Equity", "F&O", "Equity Derivatives"]:
+                    status = (market.get("marketStatus") or "").strip().lower()
+                    if status in ["open", "close", "pre-open", "pre_open", "preopen"]:
+                        live_status = "PRE_OPEN" if "pre" in status else status.upper()
+                        break
+        else:
+            logger.warning("NSE marketStatus unavailable")
+    except Exception as e:
+        logger.warning(f"NSE marketStatus error: {e}")
 
     if live_status is None and holiday_name is None:
         # NSE completely blocked - fall back to local schedule calculation

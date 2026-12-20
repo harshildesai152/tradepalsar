@@ -47,8 +47,12 @@ def client(monkeypatch):
 
     from app.main import _ws_authenticate
 
+    from app.api.routes import account
+    account._change_pw_limiter._hits.clear()
+
     app = FastAPI()
     app.include_router(auth.router, prefix="/api")
+    app.include_router(account.router, prefix="/api")
 
     @app.on_event("startup")
     async def _startup():
@@ -233,3 +237,28 @@ def test_refresh_token_cannot_be_used_as_access_token(client):
     _register(client)
     refresh = client.cookies.get("refresh_token")
     assert client.get("/api/protected", headers={"Authorization": f"Bearer {refresh}"}).status_code == 401
+
+
+def test_change_password_ends_other_sessions_but_keeps_this_one(client):
+    data = _register(client)
+    old_access = data["access_token"]
+    hdr = {"Authorization": f"Bearer {old_access}"}
+    r = client.post("/api/account/change-password", headers=hdr,
+                    json={"current_password": PASSWORD, "new_password": EMAIL})
+    assert r.status_code == 400   # password == email refused
+    r = client.post("/api/account/change-password", headers=hdr,
+                    json={"current_password": PASSWORD, "new_password": "fresh-new-pass-9"})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/protected", headers=hdr).status_code == 401
+    new_hdr = {"Authorization": f"Bearer {r.json()['access_token']}"}
+    assert client.get("/api/protected", headers=new_hdr).status_code == 200
+    assert client.post("/api/auth/refresh").status_code == 200
+
+
+def test_change_password_guessing_is_limited(client):
+    data = _register(client)
+    hdr = {"Authorization": f"Bearer {data['access_token']}"}
+    codes = [client.post("/api/account/change-password", headers=hdr,
+                         json={"current_password": "guess-wrong", "new_password": "whatever-123"}).status_code
+             for _ in range(6)]
+    assert codes[:5] == [400] * 5 and codes[5] == 429

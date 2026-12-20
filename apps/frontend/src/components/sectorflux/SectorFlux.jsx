@@ -12,7 +12,7 @@ import React, { createContext, Fragment, memo, useCallback, useContext, useEffec
      Sector Performance  ranked cards of every sector (the shared Sector Performance HTML)
      Sector Flux         the original Sector Flux board, unchanged
      Sector Scope        the original Sector Scope page, unchanged, all five tabs:
-                         Overview (chart, replay, stock cards), Relative strength, Breadth, Volume check, Rotation
+                         Overview (chart, replay, stock cards), Breadth, Volume check, Relative strength
 
    One data source for everything, and one shared time:
      * moving the Sector Flux timeline (range, Replay day) moves Sector Scope's timeline, and the other way round
@@ -29,8 +29,8 @@ import React, { createContext, Fragment, memo, useCallback, useContext, useEffec
                   optional per sector, same length as series: advancing: [..], declining: [..]  (stock counts)
    stocks       { [sectorName]: Stock[] } | (sectorName, slotIndex) => Stock[]
                   Stock = { symbol, change, ltp, name?, logo?, weight?, volume?, avgVolume?, volumeRatio?, spark? }
-   performance  { [sectorName]: { w1, m1, trend?, trail? } }   1-week / 1-month % (Relative strength, Rotation)
-   benchmark    { name, d1?, w1, m1 }                           the index for Relative strength and Rotation
+   performance  { [sectorName]: { w1, m1, trend? } }   1-week / 1-month % (Relative strength)
+   benchmark    { name, d1?, w1, m1 }                           the index for Relative strength
                   without data the page uses its built-in sample, including sample weekly / monthly figures
    other props (all optional)
      loading / error / onRetry      loading skeleton, error card with Retry
@@ -228,8 +228,10 @@ function Clock() {
 }
 
 /* ------------------------------ Sector Flux board (the original Sector Flux component, kept as it is) ------------------------------
-   Wrapped in its own scope so its names do not clash with the rest of the page. It reports its selected time
-   through onTimeChange and follows syncCursor, so it and Sector Scope share one timeline. */
+   Wrapped in its own scope so its names do not clash with the rest of the page. It owns its own range and
+   reports it through onTimeChange, which is what the Sector performance tiles at the top of the page follow.
+   It no longer shares a timeline with Sector Scope: that board keeps its own. (syncCursor is still accepted
+   for any caller that does want to drive it from outside.) */
 const SectorFluxBoard = (() => {
 /* ──────────────────────────────────────────────────────────────
    SECTOR FLUX · NSE India intraday sector performance
@@ -841,6 +843,9 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
       <header className="top">
         <div className="brand">
           <h2>SF <i>//</i> Sector Flux</h2>
+          <small className="measure" title="Each percentage here is the move inside the range you picked below, not the change since the previous close.">
+            Change % = move from <b className="mono">{TIMES[from]}</b> to <b className="mono">{TIMES[cursor]}</b>
+          </small>
         </div>
         <div className="ctrls">
           <div className="sortc">
@@ -1339,6 +1344,8 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 
 .ss>header.top{position:static;padding:0;margin:0 0 14px;background:none}
 .ss .brand{align-items:baseline;gap:10px;flex-wrap:wrap}
+.ss .brand small.measure{color:var(--ink-2)}
+.ss .brand small.measure b{font-weight:700;color:var(--ink)}
 .ss .brand h2{font:700 23px 'Archivo Narrow',sans-serif;letter-spacing:.01em}
 .ss .brand h2 i{font-style:normal;color:var(--acc)}
 .ss .brand small{font:500 12.5px 'IBM Plex Mono',monospace;color:var(--ink-3)}
@@ -1407,7 +1414,6 @@ const SectorScopeApp = (() => {
      Relative strength sectors against the index over 1D / 1W / 1M
      Breadth           who really drives a sector's move (waterfall + gauge)
      Volume check      is a big move backed by volume?
-     Rotation          Leading / Weakening / Lagging / Improving, with trails
 
    Everything shares one data source, one replay time and one "focus sector":
      * tap a bar in the Overview, or a row / chip / dot anywhere, to focus a sector
@@ -1431,9 +1437,8 @@ const SectorScopeApp = (() => {
      timeline        Frame[]            one snapshot per time step (drives the replay)
      data            SectorPoint[]      single snapshot (used when there is no timeline)
      stocks          { [sector]: Stock[] } | (sector, time) => Stock[]
-     performance     { [sector]: { w1, m1, trend?, trail? } }   1-week and 1-month % per sector
-                     trail = [{x, y}] oldest to newest, for the Rotation trails (optional)
-     benchmark       { name, d1?, w1, m1 }    the index used by Relative strength and Rotation
+     performance     { [sector]: { w1, m1, trend? } }   1-week and 1-month % per sector
+     benchmark       { name, d1?, w1, m1 }    the index used by Relative strength
                      (without d1 the average of all sectors is used for 1D)
      status          "live" | "closed" | "loading" | "error"
      error / onRetry message + retry button for the error state
@@ -1445,9 +1450,10 @@ const SectorScopeApp = (() => {
      onBulkAction    (type: "watchlist" | "compare", stocks, sector) => void
      sessionEnd      "15:30"       time label used when only a single `data` snapshot is given
      currency        "₹"           shown in the LTP column header
-     theme           "light" (default) | "dark" | "system"  (initial; the choice is remembered)
+     theme           "light" (default) | "dark" | "system"  (the board follows this; it keeps no theme of its own)
      persistKey      "sectorscope:prefs"   localStorage key (false = don't remember)
      deepLink        true     #sector-<name> links and browser Back support
+     bootHash        null     a #sector-... hash read at page load, after it was taken out of the URL
      loadFonts       true     injects the Google Fonts <link> once (false = the host loads them)
      stickyTop       8        extra px offset for sticky bars when the host has a fixed header
 
@@ -2249,7 +2255,7 @@ const Ctx = createContext(null);
 const useX = () => useContext(Ctx);
 
 const NAV = [
-  ["overview", "Overview"], ["rs", "Relative strength"], ["breadth", "Breadth"], ["vol", "Volume check"], ["rot", "Rotation"],
+  ["overview", "Overview"], ["breadth", "Breadth"], ["vol", "Volume check"], ["rs", "Relative strength"],
 ];
 const TF = { d1: "1D", w1: "1W", m1: "1M" };
 
@@ -2258,7 +2264,6 @@ const ICONS = {
   rs: <path d="M5 20V11M12 20V5M19 20v-6" />,
   breadth: <path d="M4 5h5v5H4zM11 10h5v5h-5zM18 15h3v5h-3z" />,
   vol: <path d="M4 20v-7M9 20V8M14 20v-9M19 20V4" />,
-  rot: <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" />,
 };
 const Icon = ({ k }) => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS[k]}</svg>
@@ -2266,9 +2271,9 @@ const Icon = ({ k }) => (
 
 const Kpi = ({ label, value, note, tone }) => (
   <div className={`t-kpi ${tone ? `k-${tone}` : ""}`}>
-    <span className="t-kpi-l">{label}</span>
+    <span className="t-kpi-l" title={label}>{label}</span>
     <b className={`t-kpi-v ${tone ? `is-${tone}` : ""}`}>{value}</b>
-    {note && <span className="t-kpi-n">{note}</span>}
+    <span className="t-kpi-n" title={note || undefined}>{note || "\u00a0"}</span>
   </div>
 );
 
@@ -2342,15 +2347,9 @@ function NoData({ k, title }) {
 
 function RelStrength() {
   const { rows, perf, bench, hist, focus, setFocus, frameTime } = useX();
-  const [tf, setTf] = useState("d1");
-  const has = {
-    d1: true,
-    w1: bench.w1 != null && rows.some((r) => perf[r.sector] && perf[r.sector].w1 != null),
-    m1: bench.m1 != null && rows.some((r) => perf[r.sector] && perf[r.sector].m1 != null),
-  };
-  const tfx = has[tf] ? tf : "d1";
+  const tfx = "d1";
   const idx = bench[tfx];
-  const early = tfx === "d1" && !!frameTime && frameTime < "09:45";
+  const early = !!frameTime && frameTime < "09:45";
   const list = useMemo(() => rows.map((r) => {
     const p = perf[r.sector];
     const v = tfx === "d1" ? r.change : p && p[tfx];
@@ -2366,7 +2365,6 @@ function RelStrength() {
     <>
       <Head k="rs" title="Relative strength" desc="Each sector measured against the index. The centre line is the index, so bars to the right are beating it.">
         <ModuleTools />
-        <Seg value={tfx} onChange={setTf} label="Timeframe" options={Object.entries(TF).map(([k, l]) => [k, l, !has[k]])} />
       </Head>
       {early && <div className="t-note is-warn" role="note">This is the first 30 minutes of the session. Early moves are noisy, so give ranks time to settle before reading much into them.</div>}
 
@@ -2381,7 +2379,7 @@ function RelStrength() {
 
       <div className="t-table t-rs" role="table" aria-label="Sectors ranked against the index">
         <div className="t-tr t-th" role="row">
-          <span role="columnheader">Rank</span><span role="columnheader">Sector</span><span role="columnheader" className="t-r">Change</span><span role="columnheader">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
+          <span role="columnheader">Rank</span><span role="columnheader">Sector</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-c">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
         </div>
         {list.map((r, i) => (
           <div key={r.name} role="row" tabIndex={0} className={`t-tr is-click ${focus === r.name ? "is-focus" : ""}`}
@@ -2408,7 +2406,7 @@ function RelStrength() {
 function Waterfall({ items }) {
   const ref = useRef(null);
   const w = useWidth(ref);
-  const H = 270, ml = 46, mr = 10, mt = 26, mb = 56;
+  const ml = 46, mr = 10, mt = 26;
   let run = 0;
   const bars = items.map((it) => { const s = run; run += it.c; return { label: it.symbol, s, e: run, c: it.c }; });
   bars.push({ label: "Sector", s: 0, e: run, c: run, total: true });
@@ -2416,11 +2414,18 @@ function Waterfall({ items }) {
   const lo0 = Math.min(0, ...vals), hi0 = Math.max(0, ...vals);
   const pad = (hi0 - lo0) * 0.14 || 0.1;
   const lo = lo0 < 0 ? lo0 - pad : 0, hi = hi0 + pad;
-  const plotW = Math.max(w - ml - mr, 100), plotH = H - mt - mb;
-  const y = (v) => mt + ((hi - v) / (hi - lo)) * plotH;
+  const plotW = Math.max(w - ml - mr, 100);
   const band = plotW / bars.length, bw = Math.min(band * 0.58, 46);
-  const x = (i) => ml + band * (i + 0.5);
   const rotate = band < 62;
+  // A -35 degree label drops below its anchor by about 0.57 of its own length. Measured against
+  // the longest real ticker (TORNTPHARMA, 11 characters) that works out at ~4.8px a character,
+  // plus the 18px the text sits below the axis and a little slack for descenders.
+  const longest = Math.max(...bars.map((b) => b.label.length));
+  const mb = rotate ? Math.min(Math.round(longest * 4.8) + 26, 112) : 42;
+  const H = mt + 190 + mb;
+  const plotH = H - mt - mb;
+  const y = (v) => mt + ((hi - v) / (hi - lo)) * plotH;
+  const x = (i) => ml + band * (i + 0.5);
   return (
     <div ref={ref} className="t-chart">
       {w > 0 && (
@@ -2503,6 +2508,8 @@ function Breadth() {
   const eq = list.reduce((a, s) => a + s.change, 0) / list.length;
   const abs = list.reduce((a, s) => a + Math.abs(s.c), 0) || 1;
   const top = list[0];
+  // list is sorted by the size of the contribution, so the first negative one is the biggest drag
+  const drag = list.find((x) => x.c < 0) || null;
   const share = (Math.abs(top.c) / abs) * 100;
   const up = list.filter((s) => s.change > 0).length;
   const narrow = share > 50;
@@ -2514,10 +2521,11 @@ function Breadth() {
       {!hasW && <div className="t-note is-warn" role="note">Stock weights were not provided, so every stock counts equally here.</div>}
 
       <div className="t-kpis">
-        <Kpi label={hasW ? "Weighted by size" : "Equal weights used"} value={pct(cap)} tone={dir(cap)} note={hasW ? "What the sector index shows" : "Weights not provided"} />
+        {hasW && <Kpi label="Weighted by size" value={pct(cap)} tone={dir(cap)} note="What the sector index shows" />}
         <Kpi label="Every stock equal" value={pct(eq)} tone={dir(eq)} note={`Average of the ${list.length} stocks`} />
         <Kpi label="Stocks rising" value={`${up} of ${list.length}`} note={up >= list.length - 1 ? "Broad participation" : up <= 1 ? "Few stocks rising" : "Mixed"} />
         <Kpi label="Biggest driver" value={top.symbol} note={`${sign(top.c)}${Math.abs(top.c).toFixed(2)} points`} />
+        {!hasW && <Kpi label="Biggest drag" value={drag ? drag.symbol : "None"} note={drag ? `${sign(drag.c)}${Math.abs(drag.c).toFixed(2)} points` : "No stock pulled the sector down"} />}
       </div>
 
       <div className="t-split">
@@ -2528,6 +2536,7 @@ function Breadth() {
         </section>
         <section className="t-block t-center">
           <h2>How concentrated</h2>
+          <p className="t-sub">How much of the move comes from the single biggest contributor.</p>
           <Gauge value={share} />
           <div className={`t-note ${narrow ? "is-warn" : "is-ok"}`} role="status">
             {narrow
@@ -2593,11 +2602,17 @@ function Scatter({ pts, act, setAct, onPick }) {
               <text x={sx(v)} y={H - mb + 16} textAnchor="middle" className="t-svg-n">{v}×</text>
             </g>
           ))}
+          {pts.some((p) => p.vol >= X) && (
+            <g>
+              <line x1={sx(X - 0.22)} x2={sx(X - 0.22)} y1={mt} y2={H - mb} stroke="var(--axis)" strokeDasharray="2 4" />
+              <text x={sx(X - 0.025)} y={H - mb + 16} textAnchor="end" className="t-svg-n">{X}×+</text>
+            </g>
+          )}
           <text x={sx(0.4)} y={mt + 14} textAnchor="middle" className="t-svg-z" fill="var(--warn)">Weak volume</text>
           <text x={sx((1.5 + X) / 2)} y={mt + 14} textAnchor="middle" className="t-svg-z" fill="var(--up)">Confirmed</text>
           <text x={ml + plotW / 2} y={H - 4} textAnchor="middle" className="t-svg-l">Volume compared with a normal day</text>
           {pts.map((p) => (
-            <circle key={p.symbol} cx={sx(Math.min(p.vol, X - 0.05))} cy={sy(p.change)} r={hov === p.symbol ? 7 : 5}
+            <circle key={p.symbol} cx={sx(Math.min(p.vol, X - 0.11))} cy={sy(p.change)} r={hov === p.symbol ? 7 : 5}
               fill={p.change >= 0 ? "var(--up)" : "var(--dn)"} opacity={hov && hov !== p.symbol ? 0.35 : 0.85} stroke="var(--panel)" strokeWidth="1.5"
               aria-hidden="true" style={{ cursor: "pointer" }}
               onMouseEnter={() => setAct(p.symbol)} onMouseLeave={() => setAct(null)}
@@ -2681,164 +2696,6 @@ function Volume() {
   );
 }
 
-/* ------------------------------ rotation ------------------------------ */
-
-const quadOf = (x, y) => (x >= 0 && y >= 0 ? ["Leading", "up"] : x >= 0 ? ["Weakening", "warn"] : y < 0 ? ["Lagging", "dn"] : ["Improving", "acc"]);
-
-function Rotation() {
-  const { rows, perf, bench, demo, tab, activeSector: fname, setFocus } = useX();
-  const ref = useRef(null);
-  const w = useWidth(ref);
-  const [back, setBack] = useState(0);
-  const [play, setPlay] = useState(false);
-
-  const pts = useMemo(() => {
-    if (bench.w1 == null || bench.m1 == null) return [];
-    return rows.filter((r) => perf[r.sector] && perf[r.sector].w1 != null && perf[r.sector].m1 != null).map((r) => {
-      const p = perf[r.sector];
-      const x = r2(p.m1 - bench.m1);
-      const y = r2(p.w1 - p.m1 / 4 - (bench.w1 - bench.m1 / 4));
-      let trail = p.trail && p.trail.length ? p.trail.map((t) => ({ x: t.x, y: t.y })) : [];
-      if (!trail.length && demo) {
-        const h = hashStr(r.sector) % 97;
-        trail = [3, 2, 1].map((k) => ({ x: r2(x * (1 - 0.2 * k) + Math.sin(h + k) * 0.5), y: r2(y * (1 - 0.45 * k) + Math.cos(h + k * 2) * 0.32) }));
-      }
-      // the newest point of a trail is always the sector's current position
-      const last = trail[trail.length - 1];
-      if (!last || Math.abs(last.x - x) > 1e-6 || Math.abs(last.y - y) > 1e-6) trail = [...trail, { x, y }];
-      return { name: r.sector, label: labelOf(r), x, y, trail };
-    });
-  }, [rows, perf, bench, demo]);
-  const maxBack = pts.reduce((m, p) => Math.max(m, p.trail.length - 1), 0);
-  const backX = Math.min(back, maxBack);
-
-  useEffect(() => {
-    if (!play) return;
-    const id = setInterval(() => setBack((b) => Math.max(b - 1, 0)), 1000);
-    return () => clearInterval(id);
-  }, [play]);
-  useEffect(() => { if (play && back <= 0) setPlay(false); }, [play, back]);
-  useEffect(() => { if (tab !== "rot") setPlay(false); }, [tab]);
-
-  if (pts.length === 0) {
-    return (
-      <>
-        <Head k="rot" title="Sector rotation" desc="Strength against the index runs across, and whether that strength is speeding up or slowing down runs up."><ModuleTools /></Head>
-        <div className="ss-state"><b>Rotation needs weekly and monthly data</b>
-          <span>Pass <code>performance</code> (1-week and 1-month % for each sector) and a <code>benchmark</code> with the same periods.</span></div>
-      </>
-    );
-  }
-
-  const H = 420, m = { l: 48, r: 16, t: 16, b: 40 };
-  // the axes cover every trail point, so no trail is drawn outside the chart
-  const allP = pts.flatMap((p) => p.trail);
-  const XR = Math.max(8, Math.ceil(Math.max(...allP.map((p) => Math.abs(p.x))) + 1));
-  const YR = Math.max(1.5, Math.ceil(Math.max(...allP.map((p) => Math.abs(p.y))) * 2 + 1) / 2);
-  const sx = (v) => m.l + ((v + XR) / (2 * XR)) * (w - m.l - m.r);
-  const sy = (v) => m.t + ((YR - v) / (2 * YR)) * (H - m.t - m.b);
-  const at = (r) => r.trail[Math.max(r.trail.length - 1 - backX, 0)];
-  const cols = { up: "var(--up)", warn: "var(--warn)", dn: "var(--dn)", acc: "var(--accent)" };
-  const groups = { Leading: [], Weakening: [], Lagging: [], Improving: [] };
-  pts.forEach((r) => groups[quadOf(at(r).x, at(r).y)[0]].push(r.label));
-  const fo = pts.find((r) => r.name === fname);
-
-  // label placement: focus first, then the outliers. Each label tries right, left, above and below its dot
-  // and is left out only when all four would cover a dot, another label or the chart edge (hover names every dot)
-  const DR = 9;
-  const dotB = pts.map((r) => { const p = at(r); return { k: r.name, x0: sx(p.x) - DR, x1: sx(p.x) + DR, y0: sy(p.y) - DR, y1: sy(p.y) + DR }; });
-  const over = (a, o) => a.x0 < o.x1 && a.x1 > o.x0 && a.y0 < o.y1 && a.y1 > o.y0;
-  const boxes = [], show = {};
-  [...pts].sort((a, b) => (b.name === fname) - (a.name === fname) || Math.hypot(sx(at(b).x) - sx(0), sy(at(b).y) - sy(0)) - Math.hypot(sx(at(a).x) - sx(0), sy(at(a).y) - sy(0)))
-    .forEach((r) => {
-      const p = at(r), px = sx(p.x), py = sy(p.y), wd = r.label.length * 6.7 + 4;
-      const opts = [
-        { x: px + 11, y: py + 4, a: "start", b: { x0: px + 9, x1: px + 13 + wd, y0: py - 8, y1: py + 8 } },
-        { x: px - 11, y: py + 4, a: "end", b: { x0: px - 13 - wd, x1: px - 9, y0: py - 8, y1: py + 8 } },
-        { x: px, y: py - 13, a: "middle", b: { x0: px - wd / 2 - 2, x1: px + wd / 2 + 2, y0: py - 25, y1: py - 9 } },
-        { x: px, y: py + 22, a: "middle", b: { x0: px - wd / 2 - 2, x1: px + wd / 2 + 2, y0: py + 10, y1: py + 26 } },
-      ];
-      const free = (o) => o.b.x0 >= m.l && o.b.x1 <= w - m.r && o.b.y0 >= m.t && o.b.y1 <= H - m.b
-        && !boxes.some((bx) => over(o.b, bx)) && !dotB.some((d) => d.k !== r.name && over(o.b, d));
-      const pick = opts.find(free) || (r.name === fname ? opts.find((o) => o.b.x0 >= m.l && o.b.x1 <= w - m.r) || opts[0] : null);
-      if (pick) { boxes.push(pick.b); show[r.name] = pick; }
-    });
-
-  return (
-    <>
-      <Head k="rot" title="Sector rotation" desc="Strength against the index runs across, and whether that strength is speeding up or slowing down runs up. Sectors tend to circle the chart.">
-        <ModuleTools />
-        {maxBack > 0 && (
-          <>
-            <label className="t-range">Weeks back
-              <input type="range" min="0" max={maxBack} value={backX} onChange={(e) => { setPlay(false); setBack(Number(e.target.value)); }} aria-valuetext={backX ? `${backX} weeks back` : "now"} />
-              <b className="t-n">{backX ? `−${backX}w` : "Now"}</b>
-            </label>
-            <button className="t-btn" onClick={play ? () => setPlay(false) : () => { setBack(maxBack); setPlay(true); }}>{play ? "Pause" : `Replay ${maxBack} weeks`}</button>
-          </>
-        )}
-      </Head>
-      <div className="t-kpis">
-        {Object.entries(groups).map(([q, names]) => (
-          <Kpi key={q} label={q} value={names.length} tone={quadOf(q === "Leading" || q === "Weakening" ? 1 : -1, q === "Leading" || q === "Improving" ? 1 : -1)[1]}
-            note={names.length ? names.slice(0, 3).join(", ") + (names.length > 3 ? " and more" : "") : "None"} />
-        ))}
-      </div>
-      <div className="t-split t-split-wide">
-        <section className="t-block">
-          <div ref={ref} className="t-chart">
-            {w > 0 && (
-              <svg width={w} height={H} role="img" aria-label="Sector rotation quadrant chart">
-                <rect x={sx(0)} y={m.t} width={w - m.r - sx(0)} height={sy(0) - m.t} fill="var(--up)" opacity=".07" />
-                <rect x={sx(0)} y={sy(0)} width={w - m.r - sx(0)} height={H - m.b - sy(0)} fill="var(--warn)" opacity=".08" />
-                <rect x={m.l} y={sy(0)} width={sx(0) - m.l} height={H - m.b - sy(0)} fill="var(--dn)" opacity=".07" />
-                <rect x={m.l} y={m.t} width={sx(0) - m.l} height={sy(0) - m.t} fill="var(--accent)" opacity=".07" />
-                <line x1={sx(0)} x2={sx(0)} y1={m.t} y2={H - m.b} stroke="var(--axis)" />
-                <line x1={m.l} x2={w - m.r} y1={sy(0)} y2={sy(0)} stroke="var(--axis)" />
-                <text x={w - m.r - 8} y={m.t + 16} textAnchor="end" className="t-svg-z" fill="var(--up)">Leading</text>
-                <text x={w - m.r - 8} y={H - m.b - 10} textAnchor="end" className="t-svg-z" fill="var(--warn)">Weakening</text>
-                <text x={m.l + 8} y={H - m.b - 10} className="t-svg-z" fill="var(--dn)">Lagging</text>
-                <text x={m.l + 8} y={m.t + 16} className="t-svg-z" fill="var(--accent)">Improving</text>
-                <text x={m.l + (w - m.l - m.r) / 2} y={H - 8} textAnchor="middle" className="t-svg-l">Strength against the index, 1 month</text>
-                <text transform={`translate(13 ${H / 2}) rotate(-90)`} textAnchor="middle" className="t-svg-l">Momentum</text>
-                {pts.map((r) => {
-                  const p = at(r), [q, k] = quadOf(p.x, p.y), on = fname === r.name;
-                  const trail = r.trail.slice(0, Math.max(r.trail.length - backX, 1));
-                  return (
-                    <g key={r.name} tabIndex={0} role="button" aria-label={`${r.label}, ${q}`} style={{ cursor: "pointer", outline: "none" }}
-                      onClick={() => setFocus(r.name)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(r.name); } }}>
-                      {trail.length > 1 && <polyline points={trail.map((t) => `${sx(t.x)},${sy(t.y)}`).join(" ")} fill="none" stroke={cols[k]} strokeWidth="1.6" strokeDasharray="3 3" opacity={on ? 0.9 : 0.35} />}
-                      {trail.slice(0, -1).map((t, i) => <circle key={i} cx={sx(t.x)} cy={sy(t.y)} r="2.2" fill={cols[k]} opacity={on ? 0.8 : 0.3} />)}
-                      <circle cx={sx(p.x)} cy={sy(p.y)} r={on ? 8 : 6} fill={cols[k]} stroke={on ? "var(--ink)" : "var(--panel)"} strokeWidth="2"><title>{`${r.label}: ${q}`}</title></circle>
-                      {show[r.name] && <text x={show[r.name].x} y={show[r.name].y} textAnchor={show[r.name].a} className="t-svg-d" style={{ fontWeight: on ? 700 : 500 }}>{r.label}</text>}
-                    </g>
-                  );
-                })}
-              </svg>
-            )}
-          </div>
-        </section>
-        <section className="t-block">
-          <h2>{fo ? fo.label : "Focus sector"}</h2>
-          {fo ? (() => {
-            const p = at(fo), [q, k] = quadOf(p.x, p.y), o = fo.trail[0], [oq, ok] = quadOf(o.x, o.y);
-            return (
-              <dl className="t-dl">
-                <div><dt>Stage</dt><dd><i className={`t-tag is-${k}`}>{q}</i></dd></div>
-                <div><dt>Strength</dt><dd className={`t-n is-${dir(p.x)}`}>{pct(p.x)}</dd></div>
-                <div><dt>Momentum</dt><dd className={`t-n is-${dir(p.y)}`}>{sign(p.y)}{Math.abs(p.y).toFixed(2)}</dd></div>
-                {fo.trail.length > 1 && <div><dt>{fo.trail.length - 1} weeks ago</dt><dd><i className={`t-tag is-${ok}`}>{oq}</i></dd></div>}
-              </dl>
-            );
-          })() : <p className="t-sub">Select a dot to follow a sector and see its stage.</p>}
-          {fo && <p className="t-sub">Its dotted trail shows where it has been.</p>}
-        </section>
-      </div>
-      <Learn>Sectors usually move round the chart: Improving, then Leading, then Weakening, then Lagging. It helps tell a lasting leader from a one-day bounce. A sector that has been Leading for several weeks is a different story from one that only just arrived.</Learn>
-    </>
-  );
-}
-
 /* ------------------------------ page ------------------------------ */
 
 function SectorScope({
@@ -2849,28 +2706,26 @@ function SectorScope({
   sessionEnd = "15:30",
   currency = "₹",
   theme = "light", persistKey = "sectorscope:prefs",
-  deepLink = true, loadFonts = true, stickyTop = 8,
+  deepLink = true, loadFonts = true, stickyTop = 8, bootHash = null,
 }) {
   const demo = !!sample || (timeline === undefined && data === undefined && !status);
 
   /* ---- remembered preferences ---- */
   const prefs = useRef(null);
   if (prefs.current === null) prefs.current = readPrefs(persistKey);
-  const manualTheme = useRef(!!prefs.current.skin);   // true once the user picked a theme themselves
   const sysDark = () => typeof window === "undefined" || !window.matchMedia ? false : window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const resolve = (t) => (t === "system" ? (sysDark() ? "dark" : "light") : t === "dark" ? "dark" : "light");
   const [mode, setMode] = useState(prefs.current.mode === "area" ? "area" : "bar");
   const [view, setView] = useState(prefs.current.view === "list" ? "list" : "grid");
   const [autoScale, setAutoScale] = useState(!!prefs.current.autoScale);
-  const [skin, setSkin] = useState(prefs.current.skin === "dark" || prefs.current.skin === "light" ? prefs.current.skin : resolve(theme));
   const [dense, setDense] = useState(!!prefs.current.dense);
   const [tab, setTab] = useState(NAV.some((n) => n[0] === prefs.current.tab) ? prefs.current.tab : "overview");
-  const themeFirst = useRef(true);
-  useEffect(() => { if (themeFirst.current) { themeFirst.current = false; return; } setSkin(resolve(theme)); }, [theme]); // eslint-disable-line
+  // the theme is the page's to decide, so it is derived here rather than held and remembered
+  const [osDark, setOsDark] = useState(sysDark);
+  const skin = theme === "system" ? (osDark ? "dark" : "light") : theme === "dark" ? "dark" : "light";
   useEffect(() => {
     if (persistKey === false) return;
-    try { window.localStorage.setItem(persistKey, JSON.stringify({ mode, view, autoScale, skin: manualTheme.current ? skin : undefined, dense, tab })); } catch (e) { /* ignore */ }
-  }, [mode, view, autoScale, skin, dense, tab, persistKey]);
+    try { window.localStorage.setItem(persistKey, JSON.stringify({ mode, view, autoScale, dense, tab })); } catch (e) { /* ignore */ }
+  }, [mode, view, autoScale, dense, tab, persistKey]);
 
   /* fonts: injected once instead of an @import inside the component's CSS */
   useEffect(() => {
@@ -3012,7 +2867,7 @@ function SectorScope({
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
-  const pick = useCallback((name, fromHash) => {
+  const pick = useCallback((name, fromHash, noJump) => {
     setSelected(name);
     setFilter("all");
     setQuery("");
@@ -3022,7 +2877,9 @@ function SectorScope({
       try { window.history.pushState(null, "", `#sector-${slugOf(name)}`); } catch (e) { /* sandboxed */ }
     }
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      jumpTo(cardRefs.current[name]);
+      /* noJump: a hash left in the address bar from an earlier visit should not decide
+         where a fresh load starts. The sector still opens; the page just stays at the top. */
+      if (!noJump) jumpTo(cardRefs.current[name]);
       setFlash(name);
       flashT.current = setTimeout(() => setFlash(null), 1600);
     }));
@@ -3030,9 +2887,9 @@ function SectorScope({
   const backToChart = useCallback(() => jumpTo(chartRef.current), []);
   useEffect(() => () => clearTimeout(flashT.current), []);
 
-  const hashSector = () => {
+  const hashSector = (raw) => {
     if (typeof window === "undefined") return null;
-    const m = /^#sector-(.+)$/.exec(window.location.hash || "");
+    const m = /^#sector-(.+)$/.exec(raw != null ? raw : (window.location.hash || ""));
     if (!m) return null;
     const hit = rowsRef.current.find((r) => slugOf(r.sector) === m[1]);
     return hit ? hit.sector : null;
@@ -3041,9 +2898,9 @@ function SectorScope({
   useEffect(() => {
     if (!deepLink || mountedHash.current || !rows.length) return;
     mountedHash.current = true;
-    const s = hashSector();
-    if (s) { setTab("overview"); pick(s, true); }
-  }, [rows.length, deepLink]); // eslint-disable-line
+    const s = hashSector(bootHash);   // the shell kept it; the URL no longer carries it
+    if (s) { setTab("overview"); pick(s, true, true); }   // open it, but open the page at the top
+  }, [rows.length, deepLink, bootHash]); // eslint-disable-line
   useEffect(() => {
     if (!deepLink || typeof window === "undefined") return;
     const onNav = () => { const s = hashSector(); if (s) { setTab("overview"); pick(s, true); } else if (!/^#sector-/.test(window.location.hash)) setSelected(null); };
@@ -3207,26 +3064,24 @@ function SectorScope({
   }, [tab, pick]);
   const goLive = useCallback(() => { setPlaying(false); setIdx(Math.max(N - 1, 0)); }, [N]);
 
-  const flipTheme = useCallback(() => { manualTheme.current = true; setSkin((s) => (s === "dark" ? "light" : "dark")); }, []);
   useEffect(() => {
-    if (theme !== "system" || typeof window === "undefined" || !window.matchMedia) return;
+    if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const on = (e) => { if (!manualTheme.current) setSkin(e.matches ? "dark" : "light"); };
+    const on = (e) => setOsDark(e.matches);
     if (mq.addEventListener) mq.addEventListener("change", on); else if (mq.addListener) mq.addListener(on);
     return () => { if (mq.removeEventListener) mq.removeEventListener("change", on); else if (mq.removeListener) mq.removeListener(on); };
-  }, [theme]);
+  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
       const t = e.target && e.target.tagName;
       if (t === "INPUT" || t === "SELECT" || t === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key.length === 1 && e.key >= "1" && e.key <= String(NAV.length)) setTab(NAV[Number(e.key) - 1][0]);
-      else if (e.key === "t" || e.key === "T") flipTheme();
       else if (e.key === "d" || e.key === "D") setDense((d) => !d);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [flipTheme]);
+  }, []);
 
   const barRef = useRef(null);
   const [barH, setBarH] = useState(56);
@@ -3279,7 +3134,7 @@ function SectorScope({
           <button className={`ss-top ${showTop ? "is-on" : ""}`} onClick={backToChart} tabIndex={showTop ? 0 : -1}
             aria-label="Back to sector chart" title="Back to chart"><IconUp s={16} w={2.6} /></button>
         </div>
-        <Head k="overview" title="Sector performance overview" desc="">
+        <Head k="overview" title="Sector performance overview" desc={`Each bar is the sector\u2019s change against the previous close, as it stood at ${frame.time}.`}>
           <button className={`ss-chipbtn ${autoScale ? "is-on" : ""}`} onClick={() => setAutoScale(!autoScale)}
             aria-pressed={autoScale} title="Fit the axis to this time step instead of the whole day">
             Scale: {autoScale ? "Now" : "Day"}
@@ -3432,7 +3287,6 @@ function SectorScope({
     rs: noData ? <NoData k="rs" title="Relative strength" /> : <RelStrength />,
     breadth: noData ? <NoData k="breadth" title="Breadth and concentration" /> : <Breadth />,
     vol: noData ? <NoData k="vol" title="Volume check" /> : <Volume />,
-    rot: noData ? <NoData k="rot" title="Sector rotation" /> : <Rotation />,
   };
 
   return (
@@ -3455,17 +3309,6 @@ function SectorScope({
             <span className="t-upd t-n">{!live ? `Replay ${frame.time}` : demo ? "Sample data" : `Updated ${updated}`}</span>
             <span className={`ss-live ${chip.cls}`} title={stale ? "No fresh data for a while" : demo ? "Built-in sample data, not live prices" : undefined}><i className="ss-pulse" />{chip.t}</span>
             <Seg value={dense ? "c" : "n"} onChange={(k) => setDense(k === "c")} label="Row density" options={[["n", "Comfortable"], ["c", "Compact"]]} />
-            <button className="t-icon" onClick={flipTheme} aria-label={`Switch to ${skin === "dark" ? "light" : "dark"} theme`} title={`Switch to ${skin === "dark" ? "light" : "dark"} theme (T)`}>
-              {skin === "dark" ? (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-                </svg>
-              ) : (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-                </svg>
-              )}
-            </button>
           </div>
         </header>
 
@@ -3551,12 +3394,15 @@ const CSS = `
 .t-btn:disabled{opacity:.5;cursor:default}
 
 /* key figures */
-.t-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.t-kpi{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.t-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:stretch}
+/* three fixed rows, so label, value and note line up across the four tiles whatever they hold */
+.t-kpi{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;min-width:0;
+  display:grid;grid-template-rows:16px auto 16px;align-content:start;row-gap:6px;
+  box-shadow:inset 0 2px 0 var(--line)}
 .t-kpi.k-up{box-shadow:inset 0 2px 0 var(--up)}.t-kpi.k-dn{box-shadow:inset 0 2px 0 var(--dn)}.t-kpi.k-warn{box-shadow:inset 0 2px 0 var(--warn)}.t-kpi.k-acc{box-shadow:inset 0 2px 0 var(--accent)}
-.t-kpi-l{font-size:12px;color:var(--muted);font-weight:600}
-.t-kpi-v{font-size:20px;font-weight:700;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.t-kpi-n{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-kpi-l,.t-kpi-n{font-size:12px;color:var(--muted);line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-kpi-l{font-weight:600}
+.t-kpi-v{font-size:20px;line-height:26px;font-weight:700;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .t-kpi-v.is-up{color:var(--up)}.t-kpi-v.is-dn{color:var(--dn)}.t-kpi-v.is-warn{color:var(--warn)}.t-kpi-v.is-acc{color:var(--accent)}
 
 /* blocks + tables */
@@ -3565,6 +3411,7 @@ const CSS = `
 .t-block-h{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
 .t-sub{margin:-6px 0 0;color:var(--muted);font-size:12.5px}
 .t-center{align-items:center;text-align:center}
+.t-c{text-align:center}
 .t-split{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px}
 .t-split-wide{grid-template-columns:minmax(0,1.9fr) minmax(0,1fr)}
 .t-chart{width:100%;min-height:40px}
@@ -3960,14 +3807,18 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 /* ---- merged page: shell + overview glue ---- */
 .t-bar{min-height:56px;padding-top:0;padding-bottom:0;gap:18px;justify-content:flex-start}
 .t-bar-r{margin-left:auto}
-.t-navrow{display:flex;align-items:stretch;gap:2px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;align-self:stretch}
+.t-navrow{display:inline-flex;align-items:center;gap:3px;flex:0 1 auto;min-width:0;align-self:center;
+  padding:4px;border-radius:999px;background:var(--inset);border:1px solid var(--line);
+  overflow-x:auto;scrollbar-width:none}
 .t-navrow::-webkit-scrollbar{display:none}
-.t-nav{position:relative;display:inline-flex;align-items:center;gap:9px;flex:none;border:0;background:transparent;color:var(--muted);
-  padding:0 14px;border-radius:0;cursor:pointer;font-weight:600;white-space:nowrap}
-.t-nav:hover{background:var(--inset);color:var(--ink)}
-.t-nav.is-on{color:var(--accent);background:transparent}
-.t-nav.is-on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:var(--accent)}
-.t-nav .t-ni{display:inline-flex}
+.t-nav{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;flex:none;
+  height:34px;padding:0 15px;border:0;border-radius:999px;background:transparent;color:var(--muted);
+  cursor:pointer;font-weight:600;font-size:13.5px;line-height:1;letter-spacing:.01em;white-space:nowrap}
+.t-nav:hover{background:var(--hover);color:var(--ink)}
+.t-nav.is-on,.t-nav.is-on:hover{background:var(--accent);color:var(--on-accent)}
+.t-nav:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.t-nav .t-ni{display:inline-flex;align-items:center;flex:none}
+.t-nav .t-ni svg{display:block}
 .t-main{max-width:1320px}
 .t-main.is-wide{max-width:1760px}
 .t-upd{font-size:12px;color:var(--muted);font-weight:600}
@@ -4015,12 +3866,13 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 @container app (max-width:1360px){
   .t-bar{flex-wrap:wrap;min-height:0;padding:8px 20px 0;gap:6px 16px}
   .t-bar-r{order:2}
-  .t-navrow{order:3;flex:1 1 100%;margin:0 -8px}
-  .t-nav{min-height:44px}
+  .t-navrow{order:3;flex:1 1 100%;margin:0 0 8px}
+  .t-nav{flex:1 1 auto;height:38px}
 }
 @container app (max-width:640px){
   .t-bar{padding:8px 12px 0}
-  .t-nav{padding:0 12px}
+  .t-navrow{max-width:100%;padding:4px 0;background:transparent;border-color:transparent;border-radius:0}
+  .t-nav{flex:none;padding:0 13px;gap:7px}
   .t-upd{display:none}
   .ss-top{width:22px;height:22px;margin-right:-16px}
 }
@@ -4126,13 +3978,26 @@ const PREF_KEY = "sector-flux:prefs";
 const loadPrefs = () => { try { return JSON.parse(window.localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; } };
 const savePrefs = (p) => { try { window.localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch (e) { /* storage unavailable */ } };
 
-function ThemeSeg({ skin, setSkin }) {
+// One button instead of an Auto / Light / Dark group: it shows where a tap takes you -- a moon
+// while the page is light, a sun while it is dark -- and costs a 38px square instead of a row of
+// three labels. Same glyphs and colours as the theme button elsewhere in the app.
+function ThemeToggle({ skin, setSkin }) {
+  const dark = skin === "dark";
+  const to = dark ? "light" : "dark";
   return (
-    <div className="sx-seg" role="group" aria-label="Theme">
-      {[["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => (
-        <button key={k} type="button" aria-pressed={skin === k} onClick={() => setSkin(k)}>{l}</button>
-      ))}
-    </div>
+    <button type="button" className="sx-theme" onClick={() => setSkin(to)}
+      aria-label={`Switch to ${to} theme`} title={`Switch to ${to} theme`}>
+      {dark ? (
+        <svg className="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+        </svg>
+      ) : (
+        <svg className="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+      )}
+    </button>
   );
 }
 
@@ -4158,11 +4023,12 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     return list;
   }, [stocks, demo, stockCache]);
 
-  /* ---- the shared time (a 5-minute slot). Sector Scope uses 15-minute frames: these slots ----
-     One source of truth: { slot, live }. "live" follows the newest slot as data arrives (every refresh adds
-     slots during market hours); otherwise the chosen slot stays put. Both boards report changes, but a report
-     that only echoes what this page already shows is ignored, so they can never push each other back and
-     forth (that ping-pong pulled the time backwards, stopped replays on every refresh and could loop React). */
+  /* ---- the time the Sector performance tiles show ----
+     Each board now keeps its own time: the Sector Flux board has its own range, and Sector Scope its own
+     frame, so moving one no longer drags the other. The tiles at the top of this page have no time control
+     of their own, so they follow the Flux board's range end, which is what they sat on before.
+     "live" follows the newest slot as data arrives (every refresh adds slots during market hours);
+     otherwise the chosen slot stays put. */
   const [shared, setShared] = useState(() => ({ slot: latest, live: true }));
   const frameSlots = useMemo(() => {
     const a = [];
@@ -4170,25 +4036,16 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     if (a[a.length - 1] !== latest) a.push(latest);
     return a;
   }, [latest]);
-  const frameOfIn = (fs, slot) => { let k = 0; for (let j = 0; j < fs.length; j++) if (fs[j] <= slot) k = j; return k; };
-  const frameOf = useCallback((slot) => frameOfIn(frameSlots, slot), [frameSlots]);
   const cursor = shared.live ? latest : Math.min(shared.slot, latest);
-  // the callbacks below stay the same function for the page's lifetime; they read the newest values from here
-  const live = useRef({ latest, frameSlots });
-  live.current = { latest, frameSlots };
+  // the callback below stays the same function for the page's lifetime; it reads the newest value from here
+  const live = useRef({ latest });
+  live.current = { latest };
   const onFluxTime = useCallback((t) => setShared((s) => {
     const L = live.current.latest;
     const nowLive = t.cursor >= L && !t.playing;
     const cur = s.live ? L : Math.min(s.slot, L);
     if (cur === t.cursor && s.live === nowLive) return s;
     return { slot: Math.min(t.cursor, L), live: nowLive };
-  }), []);
-  // Scope reports its frame; it only moves the shared time when that frame differs from the one shown now
-  const onScopeIdx = useCallback((k) => setShared((s) => {
-    const { latest: L, frameSlots: fs } = live.current;
-    const cur = s.live ? L : Math.min(s.slot, L);
-    if (frameOfIn(fs, cur) === k) return s;
-    return { slot: fs[k] ?? cur, live: k >= fs.length - 1 };
   }), []);
 
   /* Sector Flux board input: the same sectors, with how many of their stocks were up / down at every slot */
@@ -4218,7 +4075,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     const i = TIMES.indexOf(time);
     return s && i >= 0 ? stocksAt(s, i) : [];
   }, [bySector, stocksAt]);
-  const scopeTheme = skin === "auto" ? "system" : skin;
+  const scopeTheme = skin === "dark" ? "dark" : "light";
   const pageTopRef = useRef(null), cardsRef = useRef(null), backOrigin = useRef("chart");
   const fitNames = useRef(() => {});
   /* card names: fonts differ between computers, so a long name (CONGLOMERATE) is eased down a size or two
@@ -4310,7 +4167,18 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
   /* Sector Scope (the heaviest part, at the bottom) is built right after the top of the page is on screen:
      when the browser is idle, when it scrolls near, or at once when a card asks for its stocks */
   const scopeRef = useRef(null);
-  const [showScope, setShowScope] = useState(() => typeof window !== "undefined" && /^#sector-/.test(window.location.hash || ""));
+  /* A #sector-... hash stays in the address bar after a card is opened, and on the next load the
+     browser scrolls to that section on its own -- so the page came up halfway down instead of at
+     the top. Read the hash once, here, at the first render, and take it out of the URL before any
+     section carrying that id exists. The sector still opens; the page just starts at the top. */
+  const [bootHash] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const h = window.location.hash || "";
+    if (!/^#sector-/.test(h)) return null;
+    try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch (e) { /* sandboxed */ }
+    return h;
+  });
+  const [showScope, setShowScope] = useState(() => !!bootHash);
   useEffect(() => {
     if (showScope) return undefined;
     let done = false;
@@ -4354,7 +4222,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
           <div className="sx-bar-r">
             <span className="sx-chip" style={{ "--c": status[1] }} title={status[2]}><i className={status[0] === "Live" ? "is-live" : ""} />{status[0]}</span>
             <Clock />
-            <ThemeSeg skin={skin} setSkin={setSkin} />
+            <ThemeToggle skin={skin} setSkin={setSkin} />
           </div>
         </div>
       </header>
@@ -4412,7 +4280,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
 
         {/* ---------- the original Sector Flux board ---------- */}
         <div className="sx-flux">
-          <SectorFluxBoard data={fluxData} marketClosed={closed} replayMs={replayMs} onTimeChange={onFluxTime} syncCursor={cursor} />
+          <SectorFluxBoard data={fluxData} marketClosed={closed} replayMs={replayMs} onTimeChange={onFluxTime} />
         </div>
       </div>
 
@@ -4420,8 +4288,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
       <div className="sx-scope" ref={scopeRef}>
         {!showScope ? <div className="sx-scope-wait" role="status" aria-label="Loading Sector Scope"><span>Loading Sector Scope…</span></div> : <SectorScopeApp timeline={scopeTimeline} stocks={scopeStocks} performance={performance} benchmark={benchmark}
           status={!demo && closed ? "closed" : undefined} sample={demo} sessionEnd={TIMES[latest]} currency={currency} theme={scopeTheme}
-          onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts}
-          syncIndex={frameOf(cursor)} onIndexChange={onScopeIdx} />}
+          onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} bootHash={bootHash} />}
       </div>
       <BackTop pageRef={pageTopRef} cardsRef={cardsRef} scopeRef={scopeRef} originRef={backOrigin} />
       {demo && <p className="sx-disc">Sample data: generated sector moves, stocks and weekly / monthly figures, not real quotes. Not investment advice.</p>}
@@ -4531,7 +4398,13 @@ function BackTop({ pageRef, cardsRef, scopeRef, originRef }) {
 export default function SectorFlux({ data, stocks, performance, benchmark, loading = false, error = null, onRetry, marketClosed = false, replayMs = 1000, currency = "₹",
   onStockAction, onViewAll, onBulkAction, loadFonts = true, defaultSkin = "auto", leading = null }) {
   /* the viewer's own choice wins; without one, the host app's theme (defaultSkin) */
-  const [skin, setSkinState] = useState(() => { const p = loadPrefs(); return p.skin === "light" || p.skin === "dark" || p.skin === "auto" ? p.skin : defaultSkin; });
+  const [skin, setSkinState] = useState(() => {
+    const p = loadPrefs();
+    if (p.skin === "light" || p.skin === "dark") return p.skin;
+    // an earlier build also stored "auto"; settle it from the OS once, then it is an explicit choice
+    if (p.skin === "auto" && typeof window !== "undefined" && window.matchMedia) return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return defaultSkin;
+  });
   const setSkin = (k) => { setSkinState(k); savePrefs({ ...loadPrefs(), skin: k }); };
   useEffect(() => {
     if (!loadFonts || typeof document === "undefined" || document.getElementById("sx-fonts")) return;
@@ -4592,6 +4465,7 @@ const CSS = `
   --hover:light-dark(#F5F7FA,#152030);--hov:var(--hover);--plot:light-dark(#FAFBFD,#0D131C);--line:light-dark(#E2E6EC,#212C3A);--ln2:light-dark(#C9D1DC,#2E3B4D);
   --track:light-dark(#E6EBF1,#1D2836);--ink:light-dark(#0B1018,#E9EEF4);--ink-2:light-dark(#36404E,#B9C4D2);--ink-3:light-dark(#5A6676,#8D9AAD);
   --faint:light-dark(#7A8697,#63728A);--acc:light-dark(#B06C00,#FFAB00);--on:light-dark(#FFFFFF,#0A0E14);
+  --moon:light-dark(#6366F1,#A5B4FC);--sun:light-dark(#D97706,#FBBF24);
   --up:light-dark(#08945F,#00D97E);--dn:light-dark(#D3313F,#FF4D5E);--warn:light-dark(#A87A00,#FFC233);
   --org:light-dark(#C95F0E,#FF8C2E);--blu:light-dark(#1F6FD1,#4DA3FF);
   --upt:color-mix(in srgb,var(--up) 12%,var(--card));--dnt:color-mix(in srgb,var(--dn) 12%,var(--card));
@@ -4639,10 +4513,17 @@ const CSS = `
 .sx-chip i{width:7px;height:7px;border-radius:50%;background:currentColor}
 .sx-chip i.is-live{animation:sx-pulse 1.6s infinite}
 .sx-clock{font:600 13px 'IBM Plex Mono',monospace;color:var(--ink-2);white-space:nowrap}
-.sx-seg{display:inline-flex;align-items:stretch;gap:2px;height:38px;padding:3px;background:var(--pn2);border:1px solid var(--line);border-radius:10px;flex:none}
-.sx-seg button{display:inline-flex;align-items:center;border:0;background:none;color:var(--ink-3);font:600 13px 'Archivo Narrow',sans-serif;letter-spacing:.02em;padding:0 12px;border-radius:7px;white-space:nowrap}
-.sx-seg button:hover{color:var(--ink)}
-.sx-seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--ln2)}
+.sx-theme{width:38px;height:38px;flex:none;display:inline-flex;align-items:center;justify-content:center;padding:0;
+  background:var(--card);border:1px solid var(--line);border-radius:11px;cursor:pointer;transition:background .18s,border-color .18s}
+.sx-theme:hover{background:var(--hover);border-color:var(--ln2)}
+.sx-theme:active{transform:scale(.96)}
+.sx-theme:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.sx-theme svg{width:18px;height:18px;display:block;transition:transform .4s ease}
+.sx-theme .moon{color:var(--moon)}
+.sx-theme .sun{color:var(--sun)}
+.sx-theme:hover .moon{transform:rotate(-12deg)}
+.sx-theme:hover .sun{transform:rotate(45deg)}
+@media (prefers-reduced-motion:reduce){.sx-theme,.sx-theme svg{transition:none}.sx-theme:active{transform:none}.sx-theme:hover .moon,.sx-theme:hover .sun{transform:none}}
 
 /* Sector Performance cards: a heatmap of calm cards. Colour carries the size of the move:
    the same 6-tier rule (0.25% / 0.70% bands) sets how strong the green or red tint is */

@@ -320,7 +320,10 @@ class Orchestrator:
             for inst in self.instruments
         ]
         self.state.breakout_filter = build_breakout_filter(
-            triples, self.books, cache=self._breakout_scan_cache
+            triples,
+            self.books,
+            cache=self._breakout_scan_cache,
+            trading_date=datetime.now(IST).date(),
         )
         self._touch()
 

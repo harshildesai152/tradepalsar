@@ -58,3 +58,46 @@ def test_no_event_defaults():
         "one_hour_range_pct": None,
         "sp_panel_eligible": False,
     }
+
+
+# --- stale-row guard ---------------------------------------------------------
+#
+# A board read at 10:54 showed breaks timed 11:15 AM: rows stamped with today's
+# trade_date but carrying YESTERDAY's candle. The payload now believes the
+# candle, not the label.
+
+from datetime import date, timedelta  # noqa: E402
+
+from app.api.payloads import event_belongs_to_day  # noqa: E402
+
+TODAY = date(2026, 12, 10)
+
+
+def test_row_from_todays_candle_is_kept():
+    assert event_belongs_to_day(_t(10, 16), TODAY) is True
+    assert event_belongs_to_day(_t(11, 15), TODAY) is True
+
+
+def test_row_carrying_yesterdays_candle_is_dropped():
+    yesterday = datetime(2026, 12, 9, 11, 15, tzinfo=IST)
+    assert event_belongs_to_day(yesterday, TODAY) is False
+
+
+def test_row_carrying_a_future_candle_is_dropped():
+    tomorrow = datetime(2026, 12, 11, 10, 30, tzinfo=IST)
+    assert event_belongs_to_day(tomorrow, TODAY) is False
+
+
+def test_missing_time_is_dropped():
+    assert event_belongs_to_day(None, TODAY) is False
+
+
+def test_day_is_decided_in_ist_not_utc():
+    # 2026-12-10 00:30 IST is 2026-12-09 19:00 UTC: the IST day is what counts,
+    # so a stored UTC-tz datetime must still land on the Indian trading day.
+    from datetime import timezone
+
+    as_utc = datetime(2026, 12, 9, 19, 0, tzinfo=timezone.utc)
+    assert as_utc.astimezone(IST).date() == TODAY
+    assert event_belongs_to_day(as_utc, TODAY) is True
+    assert event_belongs_to_day(as_utc, TODAY - timedelta(days=1)) is False

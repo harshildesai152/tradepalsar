@@ -1,8 +1,7 @@
 """News and calendar services — RSS-based, no external API key required.
 
 News fetches from multiple free Indian financial RSS feeds (ET, Mint, BS,
-MoneyControl, CNBCTV18, Zeebiz). Calendar endpoints return empty lists;
-replace with a paid data provider if needed.
+MoneyControl, CNBCTV18, Zeebiz). Calendars live in market_calendar.py.
 
 Cache TTLs:
   news:     30 min  (matches the frontend's poll interval)
@@ -197,18 +196,5 @@ def invalidate_news_cache() -> None:
     _cache.pop("news", None)
 
 
-# ── Calendar stubs (no free API available without a key) ──────────────────
-# ponytail: returning [] rather than adding a paid/scraped dependency
-
-async def get_economic_calendar(from_date: str, to_date: str) -> list[dict]:
-    return []
-
-
-async def get_stock_calendar(
-    from_date: str,
-    to_date: str,
-    event_type: str | None,
-    last_prices: dict | None = None,
-    pct_changes: dict | None = None,
-) -> list[dict]:
-    return []
+# Calendar endpoints now live in app/services/market_calendar.py, which
+# fetches real NSE / BLS / Fed / RBI data instead of returning stubs.
