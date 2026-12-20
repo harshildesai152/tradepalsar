@@ -1450,7 +1450,7 @@ const SectorScopeApp = (() => {
      onBulkAction    (type: "watchlist" | "compare", stocks, sector) => void
      sessionEnd      "15:30"       time label used when only a single `data` snapshot is given
      currency        "₹"           shown in the LTP column header
-     theme           "light" (default) | "dark" | "system"  (initial; the choice is remembered)
+     theme           "light" (default) | "dark" | "system"  (the board follows this; it keeps no theme of its own)
      persistKey      "sectorscope:prefs"   localStorage key (false = don't remember)
      deepLink        true     #sector-<name> links and browser Back support
      loadFonts       true     injects the Google Fonts <link> once (false = the host loads them)
@@ -3975,13 +3975,26 @@ const PREF_KEY = "sector-flux:prefs";
 const loadPrefs = () => { try { return JSON.parse(window.localStorage.getItem(PREF_KEY)) || {}; } catch (e) { return {}; } };
 const savePrefs = (p) => { try { window.localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch (e) { /* storage unavailable */ } };
 
-function ThemeSeg({ skin, setSkin }) {
+// One button instead of an Auto / Light / Dark group: it shows where a tap takes you -- a moon
+// while the page is light, a sun while it is dark -- and costs a 38px square instead of a row of
+// three labels. Same glyphs and colours as the theme button elsewhere in the app.
+function ThemeToggle({ skin, setSkin }) {
+  const dark = skin === "dark";
+  const to = dark ? "light" : "dark";
   return (
-    <div className="sx-seg" role="group" aria-label="Theme">
-      {[["auto", "Auto"], ["light", "Light"], ["dark", "Dark"]].map(([k, l]) => (
-        <button key={k} type="button" aria-pressed={skin === k} onClick={() => setSkin(k)}>{l}</button>
-      ))}
-    </div>
+    <button type="button" className="sx-theme" onClick={() => setSkin(to)}
+      aria-label={`Switch to ${to} theme`} title={`Switch to ${to} theme`}>
+      {dark ? (
+        <svg className="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+        </svg>
+      ) : (
+        <svg className="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+      )}
+    </button>
   );
 }
 
@@ -4059,7 +4072,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
     const i = TIMES.indexOf(time);
     return s && i >= 0 ? stocksAt(s, i) : [];
   }, [bySector, stocksAt]);
-  const scopeTheme = skin === "auto" ? "system" : skin;
+  const scopeTheme = skin === "dark" ? "dark" : "light";
   const pageTopRef = useRef(null), cardsRef = useRef(null), backOrigin = useRef("chart");
   const fitNames = useRef(() => {});
   /* card names: fonts differ between computers, so a long name (CONGLOMERATE) is eased down a size or two
@@ -4195,7 +4208,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
           <div className="sx-bar-r">
             <span className="sx-chip" style={{ "--c": status[1] }} title={status[2]}><i className={status[0] === "Live" ? "is-live" : ""} />{status[0]}</span>
             <Clock />
-            <ThemeSeg skin={skin} setSkin={setSkin} />
+            <ThemeToggle skin={skin} setSkin={setSkin} />
           </div>
         </div>
       </header>
@@ -4371,7 +4384,13 @@ function BackTop({ pageRef, cardsRef, scopeRef, originRef }) {
 export default function SectorFlux({ data, stocks, performance, benchmark, loading = false, error = null, onRetry, marketClosed = false, replayMs = 1000, currency = "₹",
   onStockAction, onViewAll, onBulkAction, loadFonts = true, defaultSkin = "auto", leading = null }) {
   /* the viewer's own choice wins; without one, the host app's theme (defaultSkin) */
-  const [skin, setSkinState] = useState(() => { const p = loadPrefs(); return p.skin === "light" || p.skin === "dark" || p.skin === "auto" ? p.skin : defaultSkin; });
+  const [skin, setSkinState] = useState(() => {
+    const p = loadPrefs();
+    if (p.skin === "light" || p.skin === "dark") return p.skin;
+    // an earlier build also stored "auto"; settle it from the OS once, then it is an explicit choice
+    if (p.skin === "auto" && typeof window !== "undefined" && window.matchMedia) return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    return defaultSkin;
+  });
   const setSkin = (k) => { setSkinState(k); savePrefs({ ...loadPrefs(), skin: k }); };
   useEffect(() => {
     if (!loadFonts || typeof document === "undefined" || document.getElementById("sx-fonts")) return;
@@ -4432,6 +4451,7 @@ const CSS = `
   --hover:light-dark(#F5F7FA,#152030);--hov:var(--hover);--plot:light-dark(#FAFBFD,#0D131C);--line:light-dark(#E2E6EC,#212C3A);--ln2:light-dark(#C9D1DC,#2E3B4D);
   --track:light-dark(#E6EBF1,#1D2836);--ink:light-dark(#0B1018,#E9EEF4);--ink-2:light-dark(#36404E,#B9C4D2);--ink-3:light-dark(#5A6676,#8D9AAD);
   --faint:light-dark(#7A8697,#63728A);--acc:light-dark(#B06C00,#FFAB00);--on:light-dark(#FFFFFF,#0A0E14);
+  --moon:light-dark(#6366F1,#A5B4FC);--sun:light-dark(#D97706,#FBBF24);
   --up:light-dark(#08945F,#00D97E);--dn:light-dark(#D3313F,#FF4D5E);--warn:light-dark(#A87A00,#FFC233);
   --org:light-dark(#C95F0E,#FF8C2E);--blu:light-dark(#1F6FD1,#4DA3FF);
   --upt:color-mix(in srgb,var(--up) 12%,var(--card));--dnt:color-mix(in srgb,var(--dn) 12%,var(--card));
@@ -4479,10 +4499,17 @@ const CSS = `
 .sx-chip i{width:7px;height:7px;border-radius:50%;background:currentColor}
 .sx-chip i.is-live{animation:sx-pulse 1.6s infinite}
 .sx-clock{font:600 13px 'IBM Plex Mono',monospace;color:var(--ink-2);white-space:nowrap}
-.sx-seg{display:inline-flex;align-items:stretch;gap:2px;height:38px;padding:3px;background:var(--pn2);border:1px solid var(--line);border-radius:99px;flex:none}
-.sx-seg button{display:inline-flex;align-items:center;border:0;background:none;color:var(--ink-3);font:600 13px 'Archivo Narrow',sans-serif;letter-spacing:.02em;padding:0 14px;border-radius:99px;white-space:nowrap;cursor:pointer}
-.sx-seg button:hover{color:var(--ink)}
-.sx-seg button[aria-pressed=true],.sx-seg button[aria-pressed=true]:hover{background:var(--acc);color:var(--on)}
+.sx-theme{width:38px;height:38px;flex:none;display:inline-flex;align-items:center;justify-content:center;padding:0;
+  background:var(--card);border:1px solid var(--line);border-radius:11px;cursor:pointer;transition:background .18s,border-color .18s}
+.sx-theme:hover{background:var(--hover);border-color:var(--ln2)}
+.sx-theme:active{transform:scale(.96)}
+.sx-theme:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.sx-theme svg{width:18px;height:18px;display:block;transition:transform .4s ease}
+.sx-theme .moon{color:var(--moon)}
+.sx-theme .sun{color:var(--sun)}
+.sx-theme:hover .moon{transform:rotate(-12deg)}
+.sx-theme:hover .sun{transform:rotate(45deg)}
+@media (prefers-reduced-motion:reduce){.sx-theme,.sx-theme svg{transition:none}.sx-theme:active{transform:none}.sx-theme:hover .moon,.sx-theme:hover .sun{transform:none}}
 
 /* Sector Performance cards: a heatmap of calm cards. Colour carries the size of the move:
    the same 6-tier rule (0.25% / 0.70% bands) sets how strong the green or red tint is */
