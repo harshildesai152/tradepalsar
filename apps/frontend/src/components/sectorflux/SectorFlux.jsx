@@ -2346,15 +2346,9 @@ function NoData({ k, title }) {
 
 function RelStrength() {
   const { rows, perf, bench, hist, focus, setFocus, frameTime } = useX();
-  const [tf, setTf] = useState("d1");
-  const has = {
-    d1: true,
-    w1: bench.w1 != null && rows.some((r) => perf[r.sector] && perf[r.sector].w1 != null),
-    m1: bench.m1 != null && rows.some((r) => perf[r.sector] && perf[r.sector].m1 != null),
-  };
-  const tfx = has[tf] ? tf : "d1";
+  const tfx = "d1";
   const idx = bench[tfx];
-  const early = tfx === "d1" && !!frameTime && frameTime < "09:45";
+  const early = !!frameTime && frameTime < "09:45";
   const list = useMemo(() => rows.map((r) => {
     const p = perf[r.sector];
     const v = tfx === "d1" ? r.change : p && p[tfx];
@@ -2370,7 +2364,6 @@ function RelStrength() {
     <>
       <Head k="rs" title="Relative strength" desc="Each sector measured against the index. The centre line is the index, so bars to the right are beating it.">
         <ModuleTools />
-        <Seg value={tfx} onChange={setTf} label="Timeframe" options={Object.entries(TF).map(([k, l]) => [k, l, !has[k]])} />
       </Head>
       {early && <div className="t-note is-warn" role="note">This is the first 30 minutes of the session. Early moves are noisy, so give ranks time to settle before reading much into them.</div>}
 
@@ -2719,21 +2712,19 @@ function SectorScope({
   /* ---- remembered preferences ---- */
   const prefs = useRef(null);
   if (prefs.current === null) prefs.current = readPrefs(persistKey);
-  const manualTheme = useRef(!!prefs.current.skin);   // true once the user picked a theme themselves
   const sysDark = () => typeof window === "undefined" || !window.matchMedia ? false : window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const resolve = (t) => (t === "system" ? (sysDark() ? "dark" : "light") : t === "dark" ? "dark" : "light");
   const [mode, setMode] = useState(prefs.current.mode === "area" ? "area" : "bar");
   const [view, setView] = useState(prefs.current.view === "list" ? "list" : "grid");
   const [autoScale, setAutoScale] = useState(!!prefs.current.autoScale);
-  const [skin, setSkin] = useState(prefs.current.skin === "dark" || prefs.current.skin === "light" ? prefs.current.skin : resolve(theme));
   const [dense, setDense] = useState(!!prefs.current.dense);
   const [tab, setTab] = useState(NAV.some((n) => n[0] === prefs.current.tab) ? prefs.current.tab : "overview");
-  const themeFirst = useRef(true);
-  useEffect(() => { if (themeFirst.current) { themeFirst.current = false; return; } setSkin(resolve(theme)); }, [theme]); // eslint-disable-line
+  // the theme is the page's to decide, so it is derived here rather than held and remembered
+  const [osDark, setOsDark] = useState(sysDark);
+  const skin = theme === "system" ? (osDark ? "dark" : "light") : theme === "dark" ? "dark" : "light";
   useEffect(() => {
     if (persistKey === false) return;
-    try { window.localStorage.setItem(persistKey, JSON.stringify({ mode, view, autoScale, skin: manualTheme.current ? skin : undefined, dense, tab })); } catch (e) { /* ignore */ }
-  }, [mode, view, autoScale, skin, dense, tab, persistKey]);
+    try { window.localStorage.setItem(persistKey, JSON.stringify({ mode, view, autoScale, dense, tab })); } catch (e) { /* ignore */ }
+  }, [mode, view, autoScale, dense, tab, persistKey]);
 
   /* fonts: injected once instead of an @import inside the component's CSS */
   useEffect(() => {
@@ -3070,26 +3061,24 @@ function SectorScope({
   }, [tab, pick]);
   const goLive = useCallback(() => { setPlaying(false); setIdx(Math.max(N - 1, 0)); }, [N]);
 
-  const flipTheme = useCallback(() => { manualTheme.current = true; setSkin((s) => (s === "dark" ? "light" : "dark")); }, []);
   useEffect(() => {
-    if (theme !== "system" || typeof window === "undefined" || !window.matchMedia) return;
+    if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const on = (e) => { if (!manualTheme.current) setSkin(e.matches ? "dark" : "light"); };
+    const on = (e) => setOsDark(e.matches);
     if (mq.addEventListener) mq.addEventListener("change", on); else if (mq.addListener) mq.addListener(on);
     return () => { if (mq.removeEventListener) mq.removeEventListener("change", on); else if (mq.removeListener) mq.removeListener(on); };
-  }, [theme]);
+  }, []);
 
   useEffect(() => {
     const onKey = (e) => {
       const t = e.target && e.target.tagName;
       if (t === "INPUT" || t === "SELECT" || t === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key.length === 1 && e.key >= "1" && e.key <= String(NAV.length)) setTab(NAV[Number(e.key) - 1][0]);
-      else if (e.key === "t" || e.key === "T") flipTheme();
       else if (e.key === "d" || e.key === "D") setDense((d) => !d);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [flipTheme]);
+  }, []);
 
   const barRef = useRef(null);
   const [barH, setBarH] = useState(56);
@@ -3317,17 +3306,6 @@ function SectorScope({
             <span className="t-upd t-n">{!live ? `Replay ${frame.time}` : demo ? "Sample data" : `Updated ${updated}`}</span>
             <span className={`ss-live ${chip.cls}`} title={stale ? "No fresh data for a while" : demo ? "Built-in sample data, not live prices" : undefined}><i className="ss-pulse" />{chip.t}</span>
             <Seg value={dense ? "c" : "n"} onChange={(k) => setDense(k === "c")} label="Row density" options={[["n", "Comfortable"], ["c", "Compact"]]} />
-            <button className="t-icon" onClick={flipTheme} aria-label={`Switch to ${skin === "dark" ? "light" : "dark"} theme`} title={`Switch to ${skin === "dark" ? "light" : "dark"} theme (T)`}>
-              {skin === "dark" ? (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
-                </svg>
-              ) : (
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-                </svg>
-              )}
-            </button>
           </div>
         </header>
 
@@ -4501,10 +4479,10 @@ const CSS = `
 .sx-chip i{width:7px;height:7px;border-radius:50%;background:currentColor}
 .sx-chip i.is-live{animation:sx-pulse 1.6s infinite}
 .sx-clock{font:600 13px 'IBM Plex Mono',monospace;color:var(--ink-2);white-space:nowrap}
-.sx-seg{display:inline-flex;align-items:stretch;gap:2px;height:38px;padding:3px;background:var(--pn2);border:1px solid var(--line);border-radius:10px;flex:none}
-.sx-seg button{display:inline-flex;align-items:center;border:0;background:none;color:var(--ink-3);font:600 13px 'Archivo Narrow',sans-serif;letter-spacing:.02em;padding:0 12px;border-radius:7px;white-space:nowrap}
+.sx-seg{display:inline-flex;align-items:stretch;gap:2px;height:38px;padding:3px;background:var(--pn2);border:1px solid var(--line);border-radius:99px;flex:none}
+.sx-seg button{display:inline-flex;align-items:center;border:0;background:none;color:var(--ink-3);font:600 13px 'Archivo Narrow',sans-serif;letter-spacing:.02em;padding:0 14px;border-radius:99px;white-space:nowrap;cursor:pointer}
 .sx-seg button:hover{color:var(--ink)}
-.sx-seg button[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--ln2)}
+.sx-seg button[aria-pressed=true],.sx-seg button[aria-pressed=true]:hover{background:var(--acc);color:var(--on)}
 
 /* Sector Performance cards: a heatmap of calm cards. Colour carries the size of the move:
    the same 6-tier rule (0.25% / 0.70% bands) sets how strong the green or red tint is */
