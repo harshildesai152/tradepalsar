@@ -12,7 +12,7 @@ import React, { createContext, Fragment, memo, useCallback, useContext, useEffec
      Sector Performance  ranked cards of every sector (the shared Sector Performance HTML)
      Sector Flux         the original Sector Flux board, unchanged
      Sector Scope        the original Sector Scope page, unchanged, all five tabs:
-                         Overview (chart, replay, stock cards), Relative strength, Breadth, Volume check, Rotation
+                         Overview (chart, replay, stock cards), Breadth, Volume check, Relative strength
 
    One data source for everything, and one shared time:
      * moving the Sector Flux timeline (range, Replay day) moves Sector Scope's timeline, and the other way round
@@ -29,8 +29,8 @@ import React, { createContext, Fragment, memo, useCallback, useContext, useEffec
                   optional per sector, same length as series: advancing: [..], declining: [..]  (stock counts)
    stocks       { [sectorName]: Stock[] } | (sectorName, slotIndex) => Stock[]
                   Stock = { symbol, change, ltp, name?, logo?, weight?, volume?, avgVolume?, volumeRatio?, spark? }
-   performance  { [sectorName]: { w1, m1, trend?, trail? } }   1-week / 1-month % (Relative strength, Rotation)
-   benchmark    { name, d1?, w1, m1 }                           the index for Relative strength and Rotation
+   performance  { [sectorName]: { w1, m1, trend? } }   1-week / 1-month % (Relative strength)
+   benchmark    { name, d1?, w1, m1 }                           the index for Relative strength
                   without data the page uses its built-in sample, including sample weekly / monthly figures
    other props (all optional)
      loading / error / onRetry      loading skeleton, error card with Retry
@@ -1414,7 +1414,6 @@ const SectorScopeApp = (() => {
      Relative strength sectors against the index over 1D / 1W / 1M
      Breadth           who really drives a sector's move (waterfall + gauge)
      Volume check      is a big move backed by volume?
-     Rotation          Leading / Weakening / Lagging / Improving, with trails
 
    Everything shares one data source, one replay time and one "focus sector":
      * tap a bar in the Overview, or a row / chip / dot anywhere, to focus a sector
@@ -1438,9 +1437,8 @@ const SectorScopeApp = (() => {
      timeline        Frame[]            one snapshot per time step (drives the replay)
      data            SectorPoint[]      single snapshot (used when there is no timeline)
      stocks          { [sector]: Stock[] } | (sector, time) => Stock[]
-     performance     { [sector]: { w1, m1, trend?, trail? } }   1-week and 1-month % per sector
-                     trail = [{x, y}] oldest to newest, for the Rotation trails (optional)
-     benchmark       { name, d1?, w1, m1 }    the index used by Relative strength and Rotation
+     performance     { [sector]: { w1, m1, trend? } }   1-week and 1-month % per sector
+     benchmark       { name, d1?, w1, m1 }    the index used by Relative strength
                      (without d1 the average of all sectors is used for 1D)
      status          "live" | "closed" | "loading" | "error"
      error / onRetry message + retry button for the error state
@@ -2256,7 +2254,7 @@ const Ctx = createContext(null);
 const useX = () => useContext(Ctx);
 
 const NAV = [
-  ["overview", "Overview"], ["rs", "Relative strength"], ["breadth", "Breadth"], ["vol", "Volume check"], ["rot", "Rotation"],
+  ["overview", "Overview"], ["breadth", "Breadth"], ["vol", "Volume check"], ["rs", "Relative strength"],
 ];
 const TF = { d1: "1D", w1: "1W", m1: "1M" };
 
@@ -2265,7 +2263,6 @@ const ICONS = {
   rs: <path d="M5 20V11M12 20V5M19 20v-6" />,
   breadth: <path d="M4 5h5v5H4zM11 10h5v5h-5zM18 15h3v5h-3z" />,
   vol: <path d="M4 20v-7M9 20V8M14 20v-9M19 20V4" />,
-  rot: <path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5" />,
 };
 const Icon = ({ k }) => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS[k]}</svg>
@@ -2684,164 +2681,6 @@ function Volume() {
         })}
       </div>
       <Learn>Volume is how much traded compared with a normal day. A move of 1% or more on 1.5 times normal volume or higher shows real participation. The same move on under 0.8 times can fade quickly, so treat it with care. Select a dot or a row to make that stock's sector your focus. Hover a row to find its dot.</Learn>
-    </>
-  );
-}
-
-/* ------------------------------ rotation ------------------------------ */
-
-const quadOf = (x, y) => (x >= 0 && y >= 0 ? ["Leading", "up"] : x >= 0 ? ["Weakening", "warn"] : y < 0 ? ["Lagging", "dn"] : ["Improving", "acc"]);
-
-function Rotation() {
-  const { rows, perf, bench, demo, tab, activeSector: fname, setFocus } = useX();
-  const ref = useRef(null);
-  const w = useWidth(ref);
-  const [back, setBack] = useState(0);
-  const [play, setPlay] = useState(false);
-
-  const pts = useMemo(() => {
-    if (bench.w1 == null || bench.m1 == null) return [];
-    return rows.filter((r) => perf[r.sector] && perf[r.sector].w1 != null && perf[r.sector].m1 != null).map((r) => {
-      const p = perf[r.sector];
-      const x = r2(p.m1 - bench.m1);
-      const y = r2(p.w1 - p.m1 / 4 - (bench.w1 - bench.m1 / 4));
-      let trail = p.trail && p.trail.length ? p.trail.map((t) => ({ x: t.x, y: t.y })) : [];
-      if (!trail.length && demo) {
-        const h = hashStr(r.sector) % 97;
-        trail = [3, 2, 1].map((k) => ({ x: r2(x * (1 - 0.2 * k) + Math.sin(h + k) * 0.5), y: r2(y * (1 - 0.45 * k) + Math.cos(h + k * 2) * 0.32) }));
-      }
-      // the newest point of a trail is always the sector's current position
-      const last = trail[trail.length - 1];
-      if (!last || Math.abs(last.x - x) > 1e-6 || Math.abs(last.y - y) > 1e-6) trail = [...trail, { x, y }];
-      return { name: r.sector, label: labelOf(r), x, y, trail };
-    });
-  }, [rows, perf, bench, demo]);
-  const maxBack = pts.reduce((m, p) => Math.max(m, p.trail.length - 1), 0);
-  const backX = Math.min(back, maxBack);
-
-  useEffect(() => {
-    if (!play) return;
-    const id = setInterval(() => setBack((b) => Math.max(b - 1, 0)), 1000);
-    return () => clearInterval(id);
-  }, [play]);
-  useEffect(() => { if (play && back <= 0) setPlay(false); }, [play, back]);
-  useEffect(() => { if (tab !== "rot") setPlay(false); }, [tab]);
-
-  if (pts.length === 0) {
-    return (
-      <>
-        <Head k="rot" title="Sector rotation" desc="Strength against the index runs across, and whether that strength is speeding up or slowing down runs up."><ModuleTools /></Head>
-        <div className="ss-state"><b>Rotation needs weekly and monthly data</b>
-          <span>Pass <code>performance</code> (1-week and 1-month % for each sector) and a <code>benchmark</code> with the same periods.</span></div>
-      </>
-    );
-  }
-
-  const H = 420, m = { l: 48, r: 16, t: 16, b: 40 };
-  // the axes cover every trail point, so no trail is drawn outside the chart
-  const allP = pts.flatMap((p) => p.trail);
-  const XR = Math.max(8, Math.ceil(Math.max(...allP.map((p) => Math.abs(p.x))) + 1));
-  const YR = Math.max(1.5, Math.ceil(Math.max(...allP.map((p) => Math.abs(p.y))) * 2 + 1) / 2);
-  const sx = (v) => m.l + ((v + XR) / (2 * XR)) * (w - m.l - m.r);
-  const sy = (v) => m.t + ((YR - v) / (2 * YR)) * (H - m.t - m.b);
-  const at = (r) => r.trail[Math.max(r.trail.length - 1 - backX, 0)];
-  const cols = { up: "var(--up)", warn: "var(--warn)", dn: "var(--dn)", acc: "var(--accent)" };
-  const groups = { Leading: [], Weakening: [], Lagging: [], Improving: [] };
-  pts.forEach((r) => groups[quadOf(at(r).x, at(r).y)[0]].push(r.label));
-  const fo = pts.find((r) => r.name === fname);
-
-  // label placement: focus first, then the outliers. Each label tries right, left, above and below its dot
-  // and is left out only when all four would cover a dot, another label or the chart edge (hover names every dot)
-  const DR = 9;
-  const dotB = pts.map((r) => { const p = at(r); return { k: r.name, x0: sx(p.x) - DR, x1: sx(p.x) + DR, y0: sy(p.y) - DR, y1: sy(p.y) + DR }; });
-  const over = (a, o) => a.x0 < o.x1 && a.x1 > o.x0 && a.y0 < o.y1 && a.y1 > o.y0;
-  const boxes = [], show = {};
-  [...pts].sort((a, b) => (b.name === fname) - (a.name === fname) || Math.hypot(sx(at(b).x) - sx(0), sy(at(b).y) - sy(0)) - Math.hypot(sx(at(a).x) - sx(0), sy(at(a).y) - sy(0)))
-    .forEach((r) => {
-      const p = at(r), px = sx(p.x), py = sy(p.y), wd = r.label.length * 6.7 + 4;
-      const opts = [
-        { x: px + 11, y: py + 4, a: "start", b: { x0: px + 9, x1: px + 13 + wd, y0: py - 8, y1: py + 8 } },
-        { x: px - 11, y: py + 4, a: "end", b: { x0: px - 13 - wd, x1: px - 9, y0: py - 8, y1: py + 8 } },
-        { x: px, y: py - 13, a: "middle", b: { x0: px - wd / 2 - 2, x1: px + wd / 2 + 2, y0: py - 25, y1: py - 9 } },
-        { x: px, y: py + 22, a: "middle", b: { x0: px - wd / 2 - 2, x1: px + wd / 2 + 2, y0: py + 10, y1: py + 26 } },
-      ];
-      const free = (o) => o.b.x0 >= m.l && o.b.x1 <= w - m.r && o.b.y0 >= m.t && o.b.y1 <= H - m.b
-        && !boxes.some((bx) => over(o.b, bx)) && !dotB.some((d) => d.k !== r.name && over(o.b, d));
-      const pick = opts.find(free) || (r.name === fname ? opts.find((o) => o.b.x0 >= m.l && o.b.x1 <= w - m.r) || opts[0] : null);
-      if (pick) { boxes.push(pick.b); show[r.name] = pick; }
-    });
-
-  return (
-    <>
-      <Head k="rot" title="Sector rotation" desc="Strength against the index runs across, and whether that strength is speeding up or slowing down runs up. Sectors tend to circle the chart.">
-        <ModuleTools />
-        {maxBack > 0 && (
-          <>
-            <label className="t-range">Weeks back
-              <input type="range" min="0" max={maxBack} value={backX} onChange={(e) => { setPlay(false); setBack(Number(e.target.value)); }} aria-valuetext={backX ? `${backX} weeks back` : "now"} />
-              <b className="t-n">{backX ? `−${backX}w` : "Now"}</b>
-            </label>
-            <button className="t-btn" onClick={play ? () => setPlay(false) : () => { setBack(maxBack); setPlay(true); }}>{play ? "Pause" : `Replay ${maxBack} weeks`}</button>
-          </>
-        )}
-      </Head>
-      <div className="t-kpis">
-        {Object.entries(groups).map(([q, names]) => (
-          <Kpi key={q} label={q} value={names.length} tone={quadOf(q === "Leading" || q === "Weakening" ? 1 : -1, q === "Leading" || q === "Improving" ? 1 : -1)[1]}
-            note={names.length ? names.slice(0, 3).join(", ") + (names.length > 3 ? " and more" : "") : "None"} />
-        ))}
-      </div>
-      <div className="t-split t-split-wide">
-        <section className="t-block">
-          <div ref={ref} className="t-chart">
-            {w > 0 && (
-              <svg width={w} height={H} role="img" aria-label="Sector rotation quadrant chart">
-                <rect x={sx(0)} y={m.t} width={w - m.r - sx(0)} height={sy(0) - m.t} fill="var(--up)" opacity=".07" />
-                <rect x={sx(0)} y={sy(0)} width={w - m.r - sx(0)} height={H - m.b - sy(0)} fill="var(--warn)" opacity=".08" />
-                <rect x={m.l} y={sy(0)} width={sx(0) - m.l} height={H - m.b - sy(0)} fill="var(--dn)" opacity=".07" />
-                <rect x={m.l} y={m.t} width={sx(0) - m.l} height={sy(0) - m.t} fill="var(--accent)" opacity=".07" />
-                <line x1={sx(0)} x2={sx(0)} y1={m.t} y2={H - m.b} stroke="var(--axis)" />
-                <line x1={m.l} x2={w - m.r} y1={sy(0)} y2={sy(0)} stroke="var(--axis)" />
-                <text x={w - m.r - 8} y={m.t + 16} textAnchor="end" className="t-svg-z" fill="var(--up)">Leading</text>
-                <text x={w - m.r - 8} y={H - m.b - 10} textAnchor="end" className="t-svg-z" fill="var(--warn)">Weakening</text>
-                <text x={m.l + 8} y={H - m.b - 10} className="t-svg-z" fill="var(--dn)">Lagging</text>
-                <text x={m.l + 8} y={m.t + 16} className="t-svg-z" fill="var(--accent)">Improving</text>
-                <text x={m.l + (w - m.l - m.r) / 2} y={H - 8} textAnchor="middle" className="t-svg-l">Strength against the index, 1 month</text>
-                <text transform={`translate(13 ${H / 2}) rotate(-90)`} textAnchor="middle" className="t-svg-l">Momentum</text>
-                {pts.map((r) => {
-                  const p = at(r), [q, k] = quadOf(p.x, p.y), on = fname === r.name;
-                  const trail = r.trail.slice(0, Math.max(r.trail.length - backX, 1));
-                  return (
-                    <g key={r.name} tabIndex={0} role="button" aria-label={`${r.label}, ${q}`} style={{ cursor: "pointer", outline: "none" }}
-                      onClick={() => setFocus(r.name)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(r.name); } }}>
-                      {trail.length > 1 && <polyline points={trail.map((t) => `${sx(t.x)},${sy(t.y)}`).join(" ")} fill="none" stroke={cols[k]} strokeWidth="1.6" strokeDasharray="3 3" opacity={on ? 0.9 : 0.35} />}
-                      {trail.slice(0, -1).map((t, i) => <circle key={i} cx={sx(t.x)} cy={sy(t.y)} r="2.2" fill={cols[k]} opacity={on ? 0.8 : 0.3} />)}
-                      <circle cx={sx(p.x)} cy={sy(p.y)} r={on ? 8 : 6} fill={cols[k]} stroke={on ? "var(--ink)" : "var(--panel)"} strokeWidth="2"><title>{`${r.label}: ${q}`}</title></circle>
-                      {show[r.name] && <text x={show[r.name].x} y={show[r.name].y} textAnchor={show[r.name].a} className="t-svg-d" style={{ fontWeight: on ? 700 : 500 }}>{r.label}</text>}
-                    </g>
-                  );
-                })}
-              </svg>
-            )}
-          </div>
-        </section>
-        <section className="t-block">
-          <h2>{fo ? fo.label : "Focus sector"}</h2>
-          {fo ? (() => {
-            const p = at(fo), [q, k] = quadOf(p.x, p.y), o = fo.trail[0], [oq, ok] = quadOf(o.x, o.y);
-            return (
-              <dl className="t-dl">
-                <div><dt>Stage</dt><dd><i className={`t-tag is-${k}`}>{q}</i></dd></div>
-                <div><dt>Strength</dt><dd className={`t-n is-${dir(p.x)}`}>{pct(p.x)}</dd></div>
-                <div><dt>Momentum</dt><dd className={`t-n is-${dir(p.y)}`}>{sign(p.y)}{Math.abs(p.y).toFixed(2)}</dd></div>
-                {fo.trail.length > 1 && <div><dt>{fo.trail.length - 1} weeks ago</dt><dd><i className={`t-tag is-${ok}`}>{oq}</i></dd></div>}
-              </dl>
-            );
-          })() : <p className="t-sub">Select a dot to follow a sector and see its stage.</p>}
-          {fo && <p className="t-sub">Its dotted trail shows where it has been.</p>}
-        </section>
-      </div>
-      <Learn>Sectors usually move round the chart: Improving, then Leading, then Weakening, then Lagging. It helps tell a lasting leader from a one-day bounce. A sector that has been Leading for several weeks is a different story from one that only just arrived.</Learn>
     </>
   );
 }
@@ -3439,7 +3278,6 @@ function SectorScope({
     rs: noData ? <NoData k="rs" title="Relative strength" /> : <RelStrength />,
     breadth: noData ? <NoData k="breadth" title="Breadth and concentration" /> : <Breadth />,
     vol: noData ? <NoData k="vol" title="Volume check" /> : <Volume />,
-    rot: noData ? <NoData k="rot" title="Sector rotation" /> : <Rotation />,
   };
 
   return (
@@ -3967,14 +3805,18 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 /* ---- merged page: shell + overview glue ---- */
 .t-bar{min-height:56px;padding-top:0;padding-bottom:0;gap:18px;justify-content:flex-start}
 .t-bar-r{margin-left:auto}
-.t-navrow{display:flex;align-items:stretch;gap:2px;flex:1;min-width:0;overflow-x:auto;scrollbar-width:none;align-self:stretch}
+.t-navrow{display:inline-flex;align-items:center;gap:3px;flex:0 1 auto;min-width:0;align-self:center;
+  padding:4px;border-radius:999px;background:var(--inset);border:1px solid var(--line);
+  overflow-x:auto;scrollbar-width:none}
 .t-navrow::-webkit-scrollbar{display:none}
-.t-nav{position:relative;display:inline-flex;align-items:center;gap:9px;flex:none;border:0;background:transparent;color:var(--muted);
-  padding:0 14px;border-radius:0;cursor:pointer;font-weight:600;white-space:nowrap}
-.t-nav:hover{background:var(--inset);color:var(--ink)}
-.t-nav.is-on{color:var(--accent);background:transparent}
-.t-nav.is-on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:3px;border-radius:3px 3px 0 0;background:var(--accent)}
-.t-nav .t-ni{display:inline-flex}
+.t-nav{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:8px;flex:none;
+  height:34px;padding:0 15px;border:0;border-radius:999px;background:transparent;color:var(--muted);
+  cursor:pointer;font-weight:600;font-size:13.5px;line-height:1;letter-spacing:.01em;white-space:nowrap}
+.t-nav:hover{background:var(--hover);color:var(--ink)}
+.t-nav.is-on,.t-nav.is-on:hover{background:var(--accent);color:var(--on-accent)}
+.t-nav:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.t-nav .t-ni{display:inline-flex;align-items:center;flex:none}
+.t-nav .t-ni svg{display:block}
 .t-main{max-width:1320px}
 .t-main.is-wide{max-width:1760px}
 .t-upd{font-size:12px;color:var(--muted);font-weight:600}
@@ -4022,12 +3864,13 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 @container app (max-width:1360px){
   .t-bar{flex-wrap:wrap;min-height:0;padding:8px 20px 0;gap:6px 16px}
   .t-bar-r{order:2}
-  .t-navrow{order:3;flex:1 1 100%;margin:0 -8px}
-  .t-nav{min-height:44px}
+  .t-navrow{order:3;flex:1 1 100%;margin:0 0 8px}
+  .t-nav{flex:1 1 auto;height:38px}
 }
 @container app (max-width:640px){
   .t-bar{padding:8px 12px 0}
-  .t-nav{padding:0 12px}
+  .t-navrow{max-width:100%;padding:4px 0;background:transparent;border-color:transparent;border-radius:0}
+  .t-nav{flex:none;padding:0 13px;gap:7px}
   .t-upd{display:none}
   .ss-top{width:22px;height:22px;margin-right:-16px}
 }
