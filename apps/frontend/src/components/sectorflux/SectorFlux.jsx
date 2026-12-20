@@ -1453,6 +1453,7 @@ const SectorScopeApp = (() => {
      theme           "light" (default) | "dark" | "system"  (the board follows this; it keeps no theme of its own)
      persistKey      "sectorscope:prefs"   localStorage key (false = don't remember)
      deepLink        true     #sector-<name> links and browser Back support
+     bootHash        null     a #sector-... hash read at page load, after it was taken out of the URL
      loadFonts       true     injects the Google Fonts <link> once (false = the host loads them)
      stickyTop       8        extra px offset for sticky bars when the host has a fixed header
 
@@ -2705,7 +2706,7 @@ function SectorScope({
   sessionEnd = "15:30",
   currency = "₹",
   theme = "light", persistKey = "sectorscope:prefs",
-  deepLink = true, loadFonts = true, stickyTop = 8,
+  deepLink = true, loadFonts = true, stickyTop = 8, bootHash = null,
 }) {
   const demo = !!sample || (timeline === undefined && data === undefined && !status);
 
@@ -2866,7 +2867,7 @@ function SectorScope({
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
 
-  const pick = useCallback((name, fromHash) => {
+  const pick = useCallback((name, fromHash, noJump) => {
     setSelected(name);
     setFilter("all");
     setQuery("");
@@ -2876,7 +2877,9 @@ function SectorScope({
       try { window.history.pushState(null, "", `#sector-${slugOf(name)}`); } catch (e) { /* sandboxed */ }
     }
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      jumpTo(cardRefs.current[name]);
+      /* noJump: a hash left in the address bar from an earlier visit should not decide
+         where a fresh load starts. The sector still opens; the page just stays at the top. */
+      if (!noJump) jumpTo(cardRefs.current[name]);
       setFlash(name);
       flashT.current = setTimeout(() => setFlash(null), 1600);
     }));
@@ -2884,9 +2887,9 @@ function SectorScope({
   const backToChart = useCallback(() => jumpTo(chartRef.current), []);
   useEffect(() => () => clearTimeout(flashT.current), []);
 
-  const hashSector = () => {
+  const hashSector = (raw) => {
     if (typeof window === "undefined") return null;
-    const m = /^#sector-(.+)$/.exec(window.location.hash || "");
+    const m = /^#sector-(.+)$/.exec(raw != null ? raw : (window.location.hash || ""));
     if (!m) return null;
     const hit = rowsRef.current.find((r) => slugOf(r.sector) === m[1]);
     return hit ? hit.sector : null;
@@ -2895,9 +2898,9 @@ function SectorScope({
   useEffect(() => {
     if (!deepLink || mountedHash.current || !rows.length) return;
     mountedHash.current = true;
-    const s = hashSector();
-    if (s) { setTab("overview"); pick(s, true); }
-  }, [rows.length, deepLink]); // eslint-disable-line
+    const s = hashSector(bootHash);   // the shell kept it; the URL no longer carries it
+    if (s) { setTab("overview"); pick(s, true, true); }   // open it, but open the page at the top
+  }, [rows.length, deepLink, bootHash]); // eslint-disable-line
   useEffect(() => {
     if (!deepLink || typeof window === "undefined") return;
     const onNav = () => { const s = hashSector(); if (s) { setTab("overview"); pick(s, true); } else if (!/^#sector-/.test(window.location.hash)) setSelected(null); };
@@ -4164,7 +4167,18 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
   /* Sector Scope (the heaviest part, at the bottom) is built right after the top of the page is on screen:
      when the browser is idle, when it scrolls near, or at once when a card asks for its stocks */
   const scopeRef = useRef(null);
-  const [showScope, setShowScope] = useState(() => typeof window !== "undefined" && /^#sector-/.test(window.location.hash || ""));
+  /* A #sector-... hash stays in the address bar after a card is opened, and on the next load the
+     browser scrolls to that section on its own -- so the page came up halfway down instead of at
+     the top. Read the hash once, here, at the first render, and take it out of the URL before any
+     section carrying that id exists. The sector still opens; the page just starts at the top. */
+  const [bootHash] = useState(() => {
+    if (typeof window === "undefined") return null;
+    const h = window.location.hash || "";
+    if (!/^#sector-/.test(h)) return null;
+    try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch (e) { /* sandboxed */ }
+    return h;
+  });
+  const [showScope, setShowScope] = useState(() => !!bootHash);
   useEffect(() => {
     if (showScope) return undefined;
     let done = false;
@@ -4274,7 +4288,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
       <div className="sx-scope" ref={scopeRef}>
         {!showScope ? <div className="sx-scope-wait" role="status" aria-label="Loading Sector Scope"><span>Loading Sector Scope…</span></div> : <SectorScopeApp timeline={scopeTimeline} stocks={scopeStocks} performance={performance} benchmark={benchmark}
           status={!demo && closed ? "closed" : undefined} sample={demo} sessionEnd={TIMES[latest]} currency={currency} theme={scopeTheme}
-          onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} />}
+          onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} bootHash={bootHash} />}
       </div>
       <BackTop pageRef={pageTopRef} cardsRef={cardsRef} scopeRef={scopeRef} originRef={backOrigin} />
       {demo && <p className="sx-disc">Sample data: generated sector moves, stocks and weekly / monthly figures, not real quotes. Not investment advice.</p>}
