@@ -616,10 +616,9 @@ export function NewsSectionDashboard() {
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                    liquidOnly ? "translate-x-4.5 left-0.5" : "left-0.5"
+                  className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                    liquidOnly ? "translate-x-4" : "translate-x-0"
                   }`}
-                  style={{ transform: liquidOnly ? "translateX(1rem)" : "none" }}
                 />
               </button>
               <span className="text-xs font-bold text-muted-foreground">F&amp;O Only</span>
