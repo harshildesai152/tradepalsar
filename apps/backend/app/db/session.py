@@ -106,6 +106,12 @@ async def init_models() -> None:
             additive = [
                 "ALTER TABLE cz_event ADD COLUMN IF NOT EXISTS last_seen_time TIMESTAMPTZ",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE",
+                # Subscription plan (Account page). Existing rows become "free",
+                # which is accurate: no account has ever been billed.
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS plan VARCHAR(20) DEFAULT 'free'",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS plan_started_at TIMESTAMPTZ",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS plan_expires_at TIMESTAMPTZ",
+                "UPDATE users SET plan = 'free' WHERE plan IS NULL",
                 # Watchlist v2: multi-list support
                 "ALTER TABLE watchlist ADD COLUMN IF NOT EXISTS "
                 "watchlist_id INTEGER REFERENCES watchlists(id) ON DELETE CASCADE",

@@ -384,6 +384,15 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Subscription. "free" | "premium" (app.core.plans). `plan_expires_at`
+    # NULL on a paid plan means no end date (lifetime); on free it is unused.
+    plan: Mapped[str] = mapped_column(String(20), default="free", server_default="free")
+    plan_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    plan_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class EmailOTP(Base):

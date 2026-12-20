@@ -2,7 +2,7 @@ import { AccountPage } from "@/components/pages/AccountPage";
 
 export const metadata = {
   title: "Orbit — Account Information",
-  description: "View and manage your account information.",
+  description: "Your plan, profile and account security.",
 };
 
 export default function AccountPageRoute() {
