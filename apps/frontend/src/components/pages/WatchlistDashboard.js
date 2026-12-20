@@ -1,14 +1,13 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { useTheme } from "@/lib/ThemeContext";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Header } from "@/components/sectorscope/Header";
 import { Sidebar } from "@/components/ui/Sidebar";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { apiGet, apiPost, apiRequest } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useWatchlistStore } from "@/store/useWatchlistStore";
-import { pollInterval } from "@/lib/market";
+import { pollInterval, isMarketOpenIST } from "@/lib/market";
 import { useISTClock } from "@/hooks/useISTClock";
 import { StockLogo } from "@/components/ui/StockLogo";
 
@@ -42,7 +41,7 @@ function SectorBadge({ sector }) {
       return (
         <div className="flex flex-col items-center justify-center py-1.5 px-3 bg-secondary border border-border dark:bg-secondary/40 dark:border-border/60 rounded-xl min-w-[64px] shrink-0 text-center shadow-2xs">
           <svg className="w-4 h-4 text-muted-foreground mb-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path strokeLinecap="round" strokeLinejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" /></svg>
-          <span className="text-[8px] font-black uppercase tracking-wider text-muted-foreground">{sec || "—"}</span>
+          <span className="text-[8px] font-black uppercase tracking-wider text-muted-foreground max-w-[84px] truncate" title={sec || undefined}>{sec || "—"}</span>
         </div>
       );
   }
@@ -96,29 +95,29 @@ function SpBadge({ value }) {
   );
 }
 
-const spColor = (v) =>
-  v == null ? "text-muted-foreground/40"
-    : v >= 75 ? "text-emerald-600 dark:text-emerald-400"
-      : v >= 50 ? "text-amber-600 dark:text-amber-400"
-        : "text-rose-600 dark:text-rose-400";
-
-const spBadgeClasses = (v) => {
-  if (v == null) return "bg-secondary text-muted-foreground/30 border-border/50";
-  if (v >= 75) return "bg-emerald-500/10 dark:bg-emerald-500/20 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-extrabold shadow-3xs";
-  if (v >= 50) return "bg-amber-500/10 dark:bg-amber-500/20 border-amber-500/30 text-amber-600 dark:text-amber-400 font-extrabold shadow-3xs";
-  return "bg-rose-500/10 dark:bg-rose-500/20 border-rose-500/30 text-rose-600 dark:text-rose-400 font-extrabold shadow-3xs";
-};
-
-function BiasBadge({ bias }) {
-  if (!bias) return <span className="text-[10px] text-muted-foreground">—</span>;
-  const b = bias.toLowerCase();
-  const cls = b === "bullish"
-    ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400"
-    : b === "bearish"
-      ? "bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-rose-400"
-      : "bg-secondary border-border text-muted-foreground";
-  return <span className={cn("px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider border", cls)}>{b}</span>;
+// Absolute rupee change for the day, from LTP and percent change.
+// prev_close = ltp / (1 + pct/100), so change = ltp * pct / (100 + pct).
+// The old inline formula was ltp * pct/100, which applies the percentage to the
+// *current* price instead of the previous close: 4,316.00 at +3.38% rendered as
+// +145.88 when the real move was +141.11.
+function absChange(ltp, pct) {
+  if (!ltp || pct == null) return null;
+  const denom = 100 + pct;
+  if (denom === 0) return null;
+  return (ltp * pct) / denom;
 }
+
+// Rupee + percent string, or an em dash when the feed has no change for this
+// symbol. A missing value used to fall through to 0 and render a green "+0.00",
+// which reads as "flat" rather than "unknown".
+const chgTone = (hasChg, up) =>
+  !hasChg
+    ? "text-muted-foreground/60"
+    : up
+      ? "text-emerald-600 dark:text-emerald-400"
+      : "text-rose-600 dark:text-rose-400";
+
+const inr = (v) => v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 // ---------- Main Dashboard ----------
 
@@ -129,8 +128,6 @@ export function WatchlistDashboard() {
   const [viewMode, setViewMode] = useState("table");
   // Timeline (SP timeframe bars) visibility toggle
   const [showTimeline, setShowTimeline] = useState(true);
-  // Timeframe selection (persisted)
-  const [selectedTimeframe, setSelectedTimeframe] = useState("1H");
 
   // Watchlist API state
   const [watchlists, setWatchlists] = useState([]);
@@ -161,9 +158,15 @@ export function WatchlistDashboard() {
   // Toast
   const [toast, setToast] = useState(null);
 
-  // Drag-and-drop
+  // Drag-and-drop. canDrag is armed only by the ⠿ handle: the whole <tr> was
+  // draggable before, so clicking Remove or selecting text started a reorder.
   const [dragIdx, setDragIdx] = useState(null);
   const [dropIdx, setDropIdx] = useState(null);
+  const [canDrag, setCanDrag] = useState(false);
+
+  // The panel badge was a hard-coded green "LIVE" pulse, so it claimed a live
+  // feed while the header directly above it read MARKET CLOSED.
+  const [marketOpen, setMarketOpen] = useState(false);
 
   // Add stock static dropdown
   const [addStockSymbol, setAddStockSymbol] = useState("");
@@ -171,9 +174,24 @@ export function WatchlistDashboard() {
   // Global store sync
   const storeSetWatchlists = useWatchlistStore(s => s.setWatchlists);
 
+  // One timer at a time. Without clearing, a previous toast's timeout fired
+  // part-way through the next toast and cleared it early, and a timer left
+  // pending on unmount called setState after teardown.
+  const toastTimer = useRef(null);
   const showToast = useCallback((msg, type = "error") => {
     setToast({ msg, type });
-    setTimeout(() => setToast(null), 3500);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 3500);
+  }, []);
+
+  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+
+  // Market status drives the badge; isMarketOpenIST is local, so no extra call.
+  useEffect(() => {
+    const sync = () => setMarketOpen(isMarketOpenIST());
+    sync();
+    const id = setInterval(sync, 30000);
+    return () => clearInterval(id);
   }, []);
 
   const loadWatchlists = useCallback(async () => {
@@ -210,19 +228,6 @@ export function WatchlistDashboard() {
     }, pollInterval());
     return () => clearInterval(id);
   }, [loadWatchlists, menuOpenId, renamingId, isCreating]);
-
-  // Restore persisted selected timeframe
-  useEffect(() => {
-    try {
-      const savedTf = localStorage.getItem("watchlist_timeframe");
-      if (savedTf && SP_TFS.includes(savedTf)) setSelectedTimeframe(savedTf);
-    } catch (_) { }
-  }, []);
-
-  // Persist selected timeframe
-  useEffect(() => {
-    try { localStorage.setItem("watchlist_timeframe", selectedTimeframe); } catch (_) { }
-  }, [selectedTimeframe]);
 
   // Keep global store in sync
   useEffect(() => {
@@ -318,7 +323,14 @@ export function WatchlistDashboard() {
     }
   };
 
+  // Pressing Enter submits the form, which unmounts the input and fires its
+  // onBlur handler too -- that sent a second identical PATCH every time. The
+  // ref is cleared synchronously so the blur call is a no-op.
+  const renamingRef = useRef(null);
+
   const handleRename = async (id) => {
+    if (renamingRef.current !== id) return;
+    renamingRef.current = null;
     const name = renameValue.trim();
     setRenamingId(null);
     if (!name) return;
@@ -400,7 +412,10 @@ export function WatchlistDashboard() {
   const handleDragEnd = () => { setDragIdx(null); setDropIdx(null); };
   const handleDrop = async (e, toIdx) => {
     e.preventDefault();
-    if (dragIdx === null || dragIdx === toIdx || !activeWl) {
+    // Reordering a *filtered* view replaced the watchlist's symbols with just
+    // the visible subset: hidden rows disappeared from local state until the
+    // next poll, and the PATCH carried sort_order for only part of the list.
+    if (dragIdx === null || dragIdx === toIdx || !activeWl || searchQuery) {
       setDragIdx(null); setDropIdx(null); return;
     }
     const reordered = [...displaySymbols];
@@ -471,27 +486,37 @@ export function WatchlistDashboard() {
                 return (
                   <div key={wl.id} className="flex flex-col items-center gap-1.5 group relative" data-wl-menu>
                     {/* Circular Tab button */}
-                    <button
-                      onClick={() => { setActiveWlId(wl.id); setMenuOpenId(null); }}
-                      className={cn(
-                        "w-11 h-11 rounded-full flex items-center justify-center font-black text-xs border transition-all cursor-pointer shadow-xs relative",
-                        isActive
-                          ? "bg-primary/10 border-primary text-primary dark:bg-primary/20"
-                          : "bg-card text-muted-foreground border-border hover:text-foreground hover:bg-secondary/40"
-                      )}
-                    >
-                      W{idx + 1}
+                    <div className="relative">
+                      <button
+                        onClick={() => { setActiveWlId(wl.id); setMenuOpenId(null); }}
+                        aria-current={isActive ? "true" : undefined}
+                        title={wl.name}
+                        className={cn(
+                          "w-11 h-11 rounded-full flex items-center justify-center font-black text-xs border transition-all cursor-pointer shadow-xs",
+                          isActive
+                            ? "bg-primary/10 border-primary text-primary dark:bg-primary/20"
+                            : "bg-card text-muted-foreground border-border hover:text-foreground hover:bg-secondary/40"
+                        )}
+                      >
+                        W{idx + 1}
+                      </button>
 
-                      {/* Tiny Hover ⋮ menu trigger indicator */}
-                      <span
+                      {/* ⋮ menu trigger. This was a <span onClick> nested inside
+                          the tab <button>: interactive elements cannot nest, and
+                          it could not be reached or fired from the keyboard. */}
+                      <button
+                        type="button"
+                        aria-label={`Options for ${wl.name}`}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpenId === wl.id}
                         onClick={e => { e.stopPropagation(); setMenuOpenId(menuOpenId === wl.id ? null : wl.id); }}
-                        className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-card border border-border shadow-3xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-muted-foreground hover:text-foreground cursor-pointer z-20"
+                        className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-card border border-border shadow-3xs flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity text-muted-foreground hover:text-foreground cursor-pointer z-20"
                       >
                         <svg className="w-2.5 h-2.5" fill="currentColor" viewBox="0 0 24 24">
                           <circle cx="12" cy="5" r="1.5" /><circle cx="12" cy="12" r="1.5" /><circle cx="12" cy="19" r="1.5" />
                         </svg>
-                      </span>
-                    </button>
+                      </button>
+                    </div>
 
                     {/* Label below the circle */}
                     <div className="text-[10px] font-black uppercase tracking-wider text-center max-w-[85px] leading-tight h-4">
@@ -516,7 +541,7 @@ export function WatchlistDashboard() {
                     {menuOpenId === wl.id && (
                       <div className="absolute top-12 left-0 z-50 mt-1 min-w-[140px] bg-card border border-border rounded-xl shadow-xl overflow-hidden">
                         <button
-                          onClick={() => { setRenamingId(wl.id); setRenameValue(wl.name); setMenuOpenId(null); }}
+                          onClick={() => { renamingRef.current = wl.id; setRenamingId(wl.id); setRenameValue(wl.name); setMenuOpenId(null); }}
                           className="w-full flex items-center gap-2 px-3 py-2.5 hover:bg-secondary/50 text-xs font-semibold text-foreground cursor-pointer transition-colors text-left"
                         >
                           Rename
@@ -545,7 +570,10 @@ export function WatchlistDashboard() {
               {isCreating ? (
                 <form
                   onSubmit={handleCreate}
-                  className="flex items-center gap-1 bg-card border border-primary/45 rounded-xl px-2.5 py-1.5 shadow-xs animate-in zoom-in-95 duration-200 h-11 self-start"
+                  className={cn(
+                    "relative flex items-center gap-1 bg-card border rounded-xl px-2.5 py-1.5 shadow-xs animate-in zoom-in-95 duration-200 h-11 self-start",
+                    createError ? "border-rose-500/60" : "border-primary/45"
+                  )}
                 >
                   <input
                     autoFocus
@@ -559,9 +587,17 @@ export function WatchlistDashboard() {
                   <button type="submit" className="p-1 text-emerald-500 hover:text-emerald-400 cursor-pointer">
                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
                   </button>
-                  <button type="button" onClick={() => { setIsCreating(false); setNewName(""); setCreateError(""); }} className="p-1 text-muted-foreground hover:text-foreground cursor-pointer">
+                  <button type="button" aria-label="Cancel" onClick={() => { setIsCreating(false); setNewName(""); setCreateError(""); }} className="p-1 text-muted-foreground hover:text-foreground cursor-pointer">
                     <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
                   </button>
+
+                  {/* createError was set by handleCreate but never rendered, so a
+                      duplicate name just failed silently. */}
+                  {createError && (
+                    <span role="alert" className="absolute top-full left-0 mt-1 z-30 whitespace-nowrap rounded-md bg-rose-600 px-2 py-1 text-[10px] font-bold text-white shadow-md">
+                      {createError}
+                    </span>
+                  )}
                 </form>
               ) : (
                 <button
@@ -665,11 +701,6 @@ export function WatchlistDashboard() {
             </div>
           </div>
 
-          {/* ===== TIMEFRAME SELECTOR ===== */}
-          <div className="flex flex-wrap items-center gap-2 flex-shrink-0 select-none">
-
-          </div>
-
           {/* ===== MAIN SYMBOLS DATA PANEL ===== */}
           <div className="bg-card border border-border rounded-2xl shadow-sm flex flex-col">
 
@@ -679,9 +710,17 @@ export function WatchlistDashboard() {
                 <span className="text-[11px] font-black uppercase text-muted-foreground tracking-wider">
                   {activeWl?.name || "Watchlist"}
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[8.5px] font-black tracking-wider uppercase">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
-                  LIVE
+                <span
+                  title={marketOpen ? "NSE is open — prices refresh automatically" : "NSE is closed — showing the last traded prices"}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[8.5px] font-black tracking-wider uppercase",
+                    marketOpen
+                      ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400"
+                      : "bg-secondary border-border text-muted-foreground"
+                  )}
+                >
+                  <span className={cn("h-1.5 w-1.5 rounded-full", marketOpen ? "bg-emerald-500 animate-ping" : "bg-muted-foreground/50")} />
+                  {marketOpen ? "Live" : "Closed"}
                 </span>
               </div>
 
@@ -711,15 +750,16 @@ export function WatchlistDashboard() {
                     <path strokeLinecap="round" strokeLinejoin="round" d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
                   </svg>
                   <p className="text-sm font-bold text-muted-foreground">
-                    {searchQuery ? "No stocks match your filter." : "Add stocks using the + button."}
+                    {searchQuery ? "No stocks match your filter." : "Pick a stock from the dropdown above, then hit Add."}
                   </p>
                 </div>
               ) : viewMode === "grid" ? (
                 /* ==================== GRID VIEW ==================== */
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4 p-4">
-                  {displaySymbols.map((s, idx) => {
-                    const up = (s.pct_change ?? 0) >= 0;
-                    const chgVal = s.last_price && s.pct_change != null ? s.last_price * (s.pct_change / 100) : 0;
+                  {displaySymbols.map((s) => {
+                    const hasChg = s.pct_change != null;
+                    const up = hasChg && s.pct_change >= 0;
+                    const chgVal = absChange(s.last_price, s.pct_change);
                     return (
                       <div
                         key={s.symbol}
@@ -735,24 +775,32 @@ export function WatchlistDashboard() {
                             </div>
                           </div>
 
-                          <button
-                            onClick={() => handleRemoveSymbol(s.symbol)}
-                            className="p-1 rounded bg-secondary/60 text-muted-foreground hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-all cursor-pointer opacity-0 group-hover:opacity-100"
-                            title={`Remove ${s.symbol}`}
-                          >
-                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                            </svg>
-                          </button>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {/* Sector already ships in GET /api/watchlists; the
+                                badge component existed but was never rendered. */}
+                            <SectorBadge sector={s.sector} />
+                            <button
+                              onClick={() => handleRemoveSymbol(s.symbol)}
+                              aria-label={`Remove ${s.symbol} from this watchlist`}
+                              className="p-1 rounded bg-secondary/60 text-muted-foreground hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-all cursor-pointer opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                              title={`Remove ${s.symbol}`}
+                            >
+                              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3">
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                              </svg>
+                            </button>
+                          </div>
                         </div>
 
                         {/* Middle: Price & Change */}
                         <div className="mt-4 flex items-baseline justify-between">
                           <span className="text-lg font-black font-mono text-foreground">
-                            {s.last_price ? `₹${s.last_price.toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "—"}
+                            {s.last_price ? `₹${inr(s.last_price)}` : "—"}
                           </span>
-                          <span className={cn("text-xs font-black font-mono", up ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400")}>
-                            {up ? "+" : ""}{chgVal.toFixed(2)} ({s.pct_change != null ? `${up ? "+" : ""}${s.pct_change.toFixed(2)}%` : "—"})
+                          <span className={cn("text-xs font-black font-mono", chgTone(hasChg, up))}>
+                            {chgVal == null
+                              ? "—"
+                              : `${up ? "+" : ""}${chgVal.toFixed(2)} (${up ? "+" : ""}${s.pct_change.toFixed(2)}%)`}
                           </span>
                         </div>
 
@@ -773,39 +821,38 @@ export function WatchlistDashboard() {
                 </div>
               ) : (
                 /* ==================== LIST / TABLE VIEW ==================== */
-                <table className="w-full text-left border-collapse">
+                /* The card never scrolled, so on narrow screens the SP columns
+                   ran outside its rounded border and the sticky <thead> had no
+                   scroll container of its own to stick to. */
+                <div className="overflow-auto max-h-[calc(100vh-16rem)] rounded-b-2xl">
+                <table className="w-full min-w-[860px] text-left border-collapse">
                   <thead className="bg-secondary/20 border-b border-border sticky top-0 z-10">
                     <tr className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">
                       <th className="px-4 py-3 w-8" />
-                      <th className="px-4 py-3">
-                        <div className="flex items-center gap-1 cursor-pointer select-none">
-                          <span>Symbol</span>
-                          <span className="text-[8px] text-muted-foreground/60">▲▼</span>
-                        </div>
-                      </th>
-                      <th className="px-4 py-3 text-right">
-                        <div className="flex items-center justify-end gap-1 cursor-pointer select-none">
-                          <span>LTP</span>
-                          <span className="text-[8px] text-muted-foreground/60">▲▼</span>
-                        </div>
-                      </th>
+                      {/* The ▲▼ glyphs that used to sit here were decorative:
+                          the headers carried cursor-pointer but no handler, so
+                          clicking them did nothing. */}
+                      <th className="px-4 py-3">Symbol</th>
+                      <th className="px-4 py-3">Sector</th>
+                      <th className="px-4 py-3 text-right">LTP</th>
                       {showTimeline && SP_TFS.map(tf => <th key={tf} className="px-3 py-3 text-center">{tf}</th>)}
                       <th className="px-4 py-3 w-10" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/40">
                     {displaySymbols.map((s, idx) => {
-                      const up = (s.pct_change ?? 0) >= 0;
+                      const hasChg = s.pct_change != null;
+                      const up = hasChg && s.pct_change >= 0;
                       const isDragOver = dropIdx === idx && dragIdx !== null && dragIdx !== idx;
-                      const chgVal = s.last_price && s.pct_change != null ? s.last_price * (s.pct_change / 100) : 0;
+                      const chgVal = absChange(s.last_price, s.pct_change);
 
                       return (
                         <tr
                           key={s.symbol}
-                          draggable
+                          draggable={canDrag && !searchQuery}
                           onDragStart={() => handleDragStart(idx)}
                           onDragOver={(e) => handleDragOver(e, idx)}
-                          onDragEnd={handleDragEnd}
+                          onDragEnd={() => { setCanDrag(false); handleDragEnd(); }}
                           onDrop={(e) => handleDrop(e, idx)}
                           className={cn(
                             "group hover:bg-secondary/20 transition-colors",
@@ -815,7 +862,17 @@ export function WatchlistDashboard() {
                         >
                           {/* Drag handle */}
                           <td className="px-4 py-3.5 text-center w-8">
-                            <span className="text-muted-foreground/30 group-hover:text-muted-foreground/60 cursor-grab active:cursor-grabbing select-none text-sm">⠿</span>
+                            <span
+                              onMouseDown={() => setCanDrag(true)}
+                              onMouseUp={() => setCanDrag(false)}
+                              title={searchQuery ? "Clear the filter to reorder rows" : "Drag to reorder"}
+                              className={cn(
+                                "inline-block select-none text-sm text-muted-foreground/30 group-hover:text-muted-foreground/60",
+                                searchQuery ? "cursor-not-allowed opacity-40" : "cursor-grab active:cursor-grabbing"
+                              )}
+                            >
+                              ⠿
+                            </span>
                           </td>
 
                           {/* Symbol */}
@@ -829,14 +886,21 @@ export function WatchlistDashboard() {
                             </div>
                           </td>
 
+                          {/* Sector — already returned by GET /api/watchlists */}
+                          <td className="px-4 py-3.5">
+                            <SectorBadge sector={s.sector} />
+                          </td>
+
                           {/* Combined LTP (Price & Change Underneath) */}
                           <td className="px-4 py-3.5 text-right">
                             <div className="flex flex-col items-end">
                               <span className="text-sm font-extrabold font-mono text-foreground leading-tight">
-                                {s.last_price ? s.last_price.toLocaleString("en-IN", { minimumFractionDigits: 2 }) : "—"}
+                                {s.last_price ? `₹${inr(s.last_price)}` : "—"}
                               </span>
-                              <span className={cn("text-[10px] font-black font-mono mt-0.5", up ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400")}>
-                                {up ? "+" : ""}{chgVal.toFixed(2)} ({s.pct_change != null ? `${up ? "+" : ""}${s.pct_change.toFixed(2)}%` : "—"})
+                              <span className={cn("text-[10px] font-black font-mono mt-0.5", chgTone(hasChg, up))}>
+                                {chgVal == null
+                                  ? "—"
+                                  : `${up ? "+" : ""}${chgVal.toFixed(2)} (${up ? "+" : ""}${s.pct_change.toFixed(2)}%)`}
                               </span>
                             </div>
                           </td>
@@ -855,7 +919,8 @@ export function WatchlistDashboard() {
                             <button
                               onClick={() => handleRemoveSymbol(s.symbol)}
                               title={`Remove ${s.symbol}`}
-                              className="p-1 rounded text-transparent group-hover:text-muted-foreground hover:!text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-all cursor-pointer"
+                              aria-label={`Remove ${s.symbol} from this watchlist`}
+                              className="p-1 rounded text-transparent group-hover:text-muted-foreground focus-visible:text-muted-foreground hover:!text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-all cursor-pointer"
                             >
                               <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
                             </button>
@@ -865,6 +930,7 @@ export function WatchlistDashboard() {
                     })}
                   </tbody>
                 </table>
+                </div>
               )}
             </div>
           </div>
