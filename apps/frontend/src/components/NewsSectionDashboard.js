@@ -19,6 +19,8 @@ import { apiGet, apiPost } from "@/lib/api";
 const SENTIMENT_MAP = { positive: "Bullish", negative: "Bearish", neutral: "Neutral" };
 const PAGE_SIZE = 12;
 
+const NEWS_VIEW_KEY = "tp.news.view";
+
 const SUB_TABS = ["Economic Calendar", "Stock Results Calendar", "Holiday Calendar"];
 
 /* ───────────────────────── helpers ───────────────────────── */
@@ -166,6 +168,27 @@ export function NewsSectionDashboard() {
   const [activeTab, setActiveTab] = useState("calendar"); // 'calendar' | 'news'
   const [calendarSubTab, setCalendarSubTab] = useState("Stock Results Calendar");
   const [activeNewsStory, setActiveNewsStory] = useState(null);
+  // 'list' = full-width rows (default), 'grid' = the older card layout.
+  // Remembered per browser so the reader keeps the shape they prefer.
+  const [newsView, setNewsView] = useState("list");
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(NEWS_VIEW_KEY);
+      if (saved === "list" || saved === "grid") setNewsView(saved);
+    } catch {
+      /* private mode / storage disabled — the default is fine */
+    }
+  }, []);
+
+  const chooseNewsView = (view) => {
+    setNewsView(view);
+    try {
+      window.localStorage.setItem(NEWS_VIEW_KEY, view);
+    } catch {
+      /* ignore — the choice just will not persist */
+    }
+  };
   const [calendarPage, setCalendarPage] = useState(1);
   const [newsPage, setNewsPage] = useState(1);
 
@@ -465,6 +488,29 @@ export function NewsSectionDashboard() {
                   Live sources
                 </Chip>
               )}
+              <div className="flex rounded-lg border border-border bg-secondary p-0.5" role="group" aria-label="News layout">
+                {[
+                  ["list", "List", "M4 6h16M4 12h16M4 18h16"],
+                  ["grid", "Cards", "M4 5h6v6H4V5zm10 0h6v6h-6V5zM4 13h6v6H4v-6zm10 0h6v6h-6v-6z"],
+                ].map(([view, label, path]) => (
+                  <button
+                    key={view}
+                    onClick={() => chooseNewsView(view)}
+                    aria-pressed={newsView === view}
+                    title={`${label} view`}
+                    className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold transition-colors ${
+                      newsView === view
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+                      <path strokeLinecap="round" strokeLinejoin="round" d={path} />
+                    </svg>
+                    {label}
+                  </button>
+                ))}
+              </div>
               <button
                 onClick={() => {
                   setNewsRefreshing(true);
@@ -818,64 +864,24 @@ export function NewsSectionDashboard() {
               <p className="mt-1 text-xs text-muted-foreground">Clear the search or sentiment filter to see the full feed.</p>
             </div>
           ) : (
-            <div className="space-y-3">
-              {pagedNews.map((story) => {
-                const open = activeNewsStory === story.id;
-                return (
-                  <article
-                    key={story.id}
-                    className="rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Chip className={SENTIMENT_STYLE[story.sentiment] || SENTIMENT_STYLE.Neutral}>
-                            {story.sentiment}
-                          </Chip>
-                          {story.sector && (
-                            <Chip className="border-border bg-secondary/60 text-muted-foreground">{story.sector}</Chip>
-                          )}
-                          {(story.symbols || []).slice(0, 3).map((sym) => (
-                            <Chip key={sym} className="border-primary/25 bg-primary/10 text-primary">
-                              {sym}
-                            </Chip>
-                          ))}
-                        </div>
-                        <h3 className="mt-2 text-sm font-black leading-snug text-foreground">{story.title}</h3>
-                        <p
-                          className={`mt-1.5 text-xs leading-relaxed text-muted-foreground ${
-                            open ? "" : "line-clamp-2"
-                          }`}
-                        >
-                          {story.summary}
-                        </p>
-                        <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[11px] font-semibold text-muted-foreground">
-                          <span className="text-foreground/70">{story.source}</span>
-                          <span>{story.time}</span>
-                          {story.summary && story.summary.length > 160 && (
-                            <button
-                              onClick={() => setActiveNewsStory(open ? null : story.id)}
-                              className="cursor-pointer font-bold text-primary hover:underline"
-                            >
-                              {open ? "Show less" : "Read more"}
-                            </button>
-                          )}
-                          {story.url && (
-                            <a
-                              href={story.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="font-bold text-primary hover:underline"
-                            >
-                              Open source ↗
-                            </a>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
+            <div
+              className={
+                newsView === "grid"
+                  ? "grid gap-5 md:grid-cols-2 lg:grid-cols-3"
+                  : "space-y-3"
+              }
+            >
+              {pagedNews.map((story) => (
+                <NewsCard
+                  key={story.id}
+                  story={story}
+                  grid={newsView === "grid"}
+                  expanded={activeNewsStory === story.id}
+                  onToggle={() =>
+                    setActiveNewsStory(activeNewsStory === story.id ? null : story.id)
+                  }
+                />
+              ))}
             </div>
           )}
 
@@ -922,5 +928,116 @@ function SelectFilter({ value, onChange, allLabel, options }) {
         ▼
       </span>
     </div>
+  );
+}
+
+/**
+ * One story. `grid` switches between the two layouts the reader can pick:
+ * a full-width row, or the taller card that this page used previously.
+ */
+function NewsCard({ story, grid, expanded, onToggle }) {
+  const sentiment = (
+    <Chip className={SENTIMENT_STYLE[story.sentiment] || SENTIMENT_STYLE.Neutral}>
+      {story.sentiment}
+    </Chip>
+  );
+  const longEnoughToClamp = (story.summary || "").length > 160;
+
+  if (grid) {
+    return (
+      <article className="group flex flex-col justify-between rounded-2xl border border-border bg-card p-5 text-left shadow-sm transition-all duration-300 hover:-translate-y-1 hover:border-primary/30 hover:shadow-md">
+        <div>
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2 text-xs font-bold text-muted-foreground">
+              <span className="truncate uppercase tracking-wider text-foreground">{story.source}</span>
+              <span>•</span>
+              <span className="whitespace-nowrap">{story.time}</span>
+            </div>
+            {sentiment}
+          </div>
+          <h3 className="text-base font-extrabold leading-snug text-foreground transition-colors duration-300 group-hover:text-primary">
+            {story.title}
+          </h3>
+          <p className={`mt-3 text-xs font-medium leading-relaxed text-muted-foreground ${expanded ? "" : "line-clamp-4"}`}>
+            {story.summary}
+          </p>
+          {(story.symbols || []).length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {story.symbols.slice(0, 3).map((sym) => (
+                <Chip key={sym} className="border-primary/25 bg-primary/10 text-primary">
+                  {sym}
+                </Chip>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="mt-5 flex w-full items-center justify-between gap-3 border-t border-border pt-3">
+          <span className="truncate text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground">
+            {story.sector || "Markets"}
+          </span>
+          <div className="flex items-center gap-3">
+            {longEnoughToClamp && (
+              <button
+                onClick={onToggle}
+                className="cursor-pointer border-none bg-transparent p-0 text-xs font-extrabold text-primary outline-none transition-colors hover:text-primary/80"
+              >
+                {expanded ? "Show less" : "Read more"}
+              </button>
+            )}
+            {story.url && (
+              <a
+                href={story.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1 text-xs font-extrabold text-primary transition-transform group-hover:translate-x-0.5 hover:text-primary/80"
+              >
+                Open <span>&rarr;</span>
+              </a>
+            )}
+          </div>
+        </div>
+      </article>
+    );
+  }
+
+  return (
+    <article className="rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          {sentiment}
+          {story.sector && (
+            <Chip className="border-border bg-secondary/60 text-muted-foreground">{story.sector}</Chip>
+          )}
+          {(story.symbols || []).slice(0, 3).map((sym) => (
+            <Chip key={sym} className="border-primary/25 bg-primary/10 text-primary">
+              {sym}
+            </Chip>
+          ))}
+        </div>
+        <h3 className="mt-2 text-sm font-black leading-snug text-foreground">{story.title}</h3>
+        <p className={`mt-1.5 text-xs leading-relaxed text-muted-foreground ${expanded ? "" : "line-clamp-2"}`}>
+          {story.summary}
+        </p>
+        <div className="mt-2.5 flex flex-wrap items-center gap-3 text-[11px] font-semibold text-muted-foreground">
+          <span className="text-foreground/70">{story.source}</span>
+          <span>{story.time}</span>
+          {longEnoughToClamp && (
+            <button onClick={onToggle} className="cursor-pointer font-bold text-primary hover:underline">
+              {expanded ? "Show less" : "Read more"}
+            </button>
+          )}
+          {story.url && (
+            <a
+              href={story.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-bold text-primary hover:underline"
+            >
+              Open source ↗
+            </a>
+          )}
+        </div>
+      </div>
+    </article>
   );
 }
