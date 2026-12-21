@@ -41,7 +41,17 @@ const RETRY_BASE_MS = 1500;
 // tokens out. Worst case it spends attempts from the backend's per-IP+email
 // limiter (10 per 60s), and 1 + 3 attempts stays well inside that.
 const LOGIN_URL = "/api/auth/login";
-const LOGIN_RETRY_DELAYS_MS = [2000, 6000, 12000];
+// A free-tier instance that has been idle ~15 min needs 30-60s to come back, so
+// the window has to cover that: 3+8+15+25 = ~51s of waiting plus the attempts
+// themselves. 1 + 4 attempts still sits inside the backend's 10-per-60s limiter.
+const LOGIN_RETRY_DELAYS_MS = [3000, 8000, 15000, 25000];
+// While an instance is starting, Render's edge proxy answers for it with a
+// 502/503/504 instead of letting the request hang. That IS a cold start, but it
+// arrives as a real HTTP response, so the "no response at all" test below missed
+// it and login failed on the spot with "could not reach the server" - the exact
+// dead end the retry was added to remove. Safe to re-send here because this is a
+// single login request, not the dashboards' fan-out of GETs.
+const LOGIN_WAKE_STATUSES = new Set([502, 503, 504]);
 
 // Render's edge proxy answers 429 (before our app sees the request) when the
 // dashboards' pollers burst together. One shared cooldown makes EVERY caller
@@ -116,8 +126,11 @@ apiClient.interceptors.response.use(
     const isColdStart =
       error.code !== "ERR_CANCELED" &&
       (error.code === "ECONNABORTED" || !error.response);
-    // Login: ride out a backend restart rather than surfacing it as a dead end.
-    if (originalRequest && isColdStart && originalRequest.url === LOGIN_URL) {
+    // Login: ride out a backend restart or cold start rather than surfacing it
+    // as a dead end - either the request died outright, or the edge proxy
+    // answered for an instance that is still booting.
+    const isLoginWake = isColdStart || LOGIN_WAKE_STATUSES.has(error.response?.status);
+    if (originalRequest && isLoginWake && originalRequest.url === LOGIN_URL) {
       const loginTries = originalRequest._loginRetries || 0;
       if (loginTries < LOGIN_RETRY_DELAYS_MS.length) {
         originalRequest._loginRetries = loginTries + 1;
@@ -210,7 +223,12 @@ apiClient.interceptors.response.use(
 
     // Standardize error message formatting matching our previous apiRequest function
     let errorMsg = "An error occurred.";
-    if (error.response?.data) {
+    if (LOGIN_WAKE_STATUSES.has(error.response?.status) && isAuthUrl(originalRequest?.url)) {
+      // Every wake-up attempt is spent. The proxy's own 502 body says nothing
+      // useful, so say what actually happened and that waiting is the fix.
+      errorMsg =
+        "The server is starting up and did not answer in time. Please try again in about a minute.";
+    } else if (error.response?.data) {
       const data = error.response.data;
       if (Array.isArray(data.detail)) {
         errorMsg = data.detail.map((d) => d.msg || d.message || (typeof d === "string" ? d : JSON.stringify(d))).join(", ");
