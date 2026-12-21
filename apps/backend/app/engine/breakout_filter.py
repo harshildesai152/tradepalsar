@@ -45,6 +45,7 @@ def detect_breakout(
     sector: str,
     book: SymbolCandleBook,
     sector_is_bearish: bool,
+    zone: tuple[float, float, float] | None = None,
 ) -> BreakoutEntry | None:
     """Return a BreakoutEntry for this stock's FIRST break of its 1H zone.
 
@@ -52,17 +53,38 @@ def detect_breakout(
     close above the zone HIGH (direction BREAKOUT) or below the zone LOW
     (direction BREAKDOWN). `sector_is_bearish` only picks the reference 1H SP
     value. Returns None if no qualifying break occurs.
-    """
-    zone = book.hour_candle(0)  # 09:15-10:15
-    if zone is None:
-        return None
 
-    one_hour_sp = directional_sp(zone.high, zone.low, zone.close, sector_is_bearish)
+    ``zone`` is the 09:15-10:15 (high, low, close) from an EXACT source -- the
+    broker's own minutes or the exchange's day OHLC, as resolved by
+    ``app.engine.sp_live.resolve_slots``. Pass it whenever one is available.
+
+    Why it must be passed rather than folded out of the book: our own 1-minute
+    candles are built by sampling the WebSocket's LTP ticks, so the high and low
+    they record sit INSIDE the minute's true range -- a trade between two ticks
+    is simply never seen. Folded across the first hour those small misses
+    compound into a zone whose HIGH is meaningfully below the real one (and LOW
+    above it). The stock then only has to reach that understated high for the
+    scan to call a breakout the market never printed, which is why a long list
+    of stocks that had not broken out kept appearing on the board. The
+    exact-source zone removes that whole class of false events.
+
+    Without a ``zone`` the old book-folded zone is used; only direct callers and
+    tests (whose books are broker-exact by construction) do that.
+    """
+    if zone is None:
+        folded = book.hour_candle(0)  # 09:15-10:15
+        if folded is None:
+            return None
+        zone_high, zone_low, zone_close = folded.high, folded.low, folded.close
+    else:
+        zone_high, zone_low, zone_close = zone
+
+    one_hour_sp = directional_sp(zone_high, zone_low, zone_close, sector_is_bearish)
 
     for minute in book.minutes_after(BREAKOUT_WINDOW_START):
-        if minute.close > zone.high:
+        if minute.close > zone_high:
             direction = "BREAKOUT"
-        elif minute.close < zone.low:
+        elif minute.close < zone_low:
             direction = "BREAKDOWN"
         else:
             continue
@@ -70,8 +92,8 @@ def detect_breakout(
             symbol=symbol,
             sector=sector,
             one_hour_sp=one_hour_sp,
-            one_hour_high=zone.high,
-            one_hour_low=zone.low,
+            one_hour_high=zone_high,
+            one_hour_low=zone_low,
             breakout_price=minute.close,
             breakout_time=minute.end,
             current_price=book.last_price,
@@ -102,6 +124,8 @@ def build_breakout_filter(
     books: dict[str, SymbolCandleBook],
     cache: dict | None = None,
     trading_date=None,
+    zones: dict[str, tuple[float, float, float]] | None = None,
+    require_exact_zone: bool = False,
 ) -> list[BreakoutEntry]:
     """Scan all tracked stocks and return the ranked Breakout Filter section.
 
@@ -121,6 +145,14 @@ def build_breakout_filter(
     the live engine pass today's IST date; tests run on a fixed day and leave
     it unset.
 
+    ``zones`` maps symbol -> the 09:15-10:15 (high, low, close) from an exact
+    source; see ``detect_breakout`` for why a tick-built zone invents breakouts.
+    With ``require_exact_zone`` a symbol that has no entry there is SKIPPED
+    rather than judged against the tick-built fold, so an understated zone can
+    no longer put a stock on the board. The live engine sets both; a symbol is
+    skipped only until the first-hour repair makes its zone exact, which is
+    exactly the stock whose zone cannot be trusted yet.
+
     This matters because the scan runs several times a minute over ~200 books
     and each pass walks every 1-minute candle since 09:15 (a few hundred by the
     close, with timezone conversions per candle). Without the memo the cost
@@ -136,7 +168,13 @@ def build_breakout_filter(
         if trading_date is not None and book.trading_date != trading_date:
             continue
 
-        key = (book.revision, sector, is_bearish)
+        zone = (zones or {}).get(symbol)
+        if zone is None and require_exact_zone:
+            continue
+
+        # The zone is part of the key: a repaired zone must force a rescan, or
+        # a break found against the understated one would survive the fix.
+        key = (book.revision, sector, is_bearish, zone)
         hit = cache.get(symbol) if cache is not None else None
         if hit is not None and hit[0] == key:
             entry = hit[1]
@@ -145,7 +183,7 @@ def build_breakout_filter(
                 # mutation; keep it as live as an uncached scan would.
                 entry = entry.model_copy(update={"current_price": book.last_price})
         else:
-            entry = detect_breakout(symbol, sector, book, is_bearish)
+            entry = detect_breakout(symbol, sector, book, is_bearish, zone=zone)
             if cache is not None:
                 cache[symbol] = (key, entry)
 

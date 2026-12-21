@@ -14,7 +14,12 @@ async def loaded_orchestrator():
     orch = Orchestrator()
     orch.set_instruments(await source.load_instruments())
     async for candle in source.stream_minute_candles():
-        orch.ingest_minute(candle)
+        # The replay file holds the broker's own recorded OHLC, so ingest it as
+        # authoritative. It matters for Part 3: the breakout scan only judges a
+        # stock whose 09:15-10:15 zone came from an exact source, because a
+        # zone folded from tick-sampled candles understates the high and
+        # invents breakouts.
+        orch.ingest_minute(candle, source="backfill")
     orch.update_market_data(
         await source.index_pct_changes(),
         await source.snapshot_pct_changes(),

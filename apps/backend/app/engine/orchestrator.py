@@ -94,6 +94,13 @@ class Orchestrator:
         # unchanged book. Invalidated automatically by the book's revision, so
         # a repaired candle is always rescanned.
         self._breakout_scan_cache: dict = {}
+        # symbol -> (trade_date, high, low, close): the 09:15-10:15 zone taken
+        # from an EXACT source (broker minutes / exchange day OHLC) via
+        # sp_live.resolve_slots. Once a symbol has one for today the first
+        # hour is closed and frozen, so it is never recomputed -- only the
+        # symbols still waiting on the first-hour repair are re-resolved,
+        # which keeps a 15s scan over ~200 books off the hot path.
+        self._breakout_zones: dict[str, tuple] = {}
         # Same memo, for the CZ scan: symbol -> ((book revision, sector),
         # [CZEvent]). evaluate_symbol_cz is pure over the book's candles
         # (sector is only a label -- CZ is direction-neutral), so while the
@@ -321,17 +328,57 @@ class Orchestrator:
 
     # --- Part 3: Breakout Filter (independent) --------------------------------
 
+    def _exact_first_hour_zones(self, now: datetime) -> dict[str, tuple]:
+        """symbol -> (high, low, close) of 09:15-10:15, exact sources only.
+
+        resolve_slots' last slot (index 11) IS the cumulative 09:15-10:15
+        candle, and it reports which source filled it. Only "broker"
+        (getCandleData minutes) and "exchange" (the exchange's own day OHLC)
+        are trustworthy; "ticks" means our tick-sampled candles, whose high sits
+        below the real one and whose low sits above it. Feeding a tick zone to
+        the breakout scan invents breaks the market never printed, so those
+        symbols are left out and the scan skips them until the first-hour
+        repair makes them exact.
+        """
+        from app.engine.sp_live import SLOT_COUNT, SRC_BROKER, SRC_EXCHANGE
+
+        today = now.astimezone(IST).date()
+        out: dict[str, tuple] = {}
+        for inst in self.instruments:
+            sym = inst.symbol
+            cached = self._breakout_zones.get(sym)
+            if cached is not None and cached[0] == today:
+                out[sym] = cached[1:]
+                continue
+            try:
+                r = self.resolved_slots(sym, now)
+            except Exception:  # one bad book must not stop the whole scan
+                continue
+            if r.get("date") != today:
+                continue
+            i = SLOT_COUNT - 1  # 09:15-10:15
+            slot, src = r["slots"][i], r["src"][i]
+            if slot is None or src not in (SRC_BROKER, SRC_EXCHANGE):
+                continue
+            zone = (slot[1], slot[2], slot[3])  # (o, h, l, c) -> high, low, close
+            self._breakout_zones[sym] = (today, *zone)
+            out[sym] = zone
+        return out
+
     def run_breakout_filter(self) -> None:
         triples = [
             (inst.symbol, inst.sector, self._sector_is_bearish.get(inst.sector, False))
             for inst in self.instruments
         ]
-        today = datetime.now(IST).date()
+        now = datetime.now(IST)
+        today = now.date()
         self.state.breakout_filter = build_breakout_filter(
             triples,
             self.books,
             cache=self._breakout_scan_cache,
             trading_date=today,
+            zones=self._exact_first_hour_zones(now),
+            require_exact_zone=True,
         )
         # Record that the engine has now judged today, even when the scan found
         # nothing: "no breaks yet" is a real answer and the payload builder must
