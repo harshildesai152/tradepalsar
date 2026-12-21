@@ -11,21 +11,25 @@ Angel One ingestion behaviour for every other user.
 """
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.api.routes.auth import get_current_user
+from app.api.routes.auth import _tokens_response, get_current_user
 from app.core.app_settings import (
     is_update_all_expiries_enabled,
     set_update_all_expiries_enabled,
 )
 from app.core.plans import plan_catalogue, resolve_plan_state
-from app.core.security import hash_password, verify_password
+from app.core.ratelimit import RateLimiter
+from app.core.security import hash_password, password_problem, verify_password
 from app.db import models
 from app.db.session import get_sessionmaker
 
 router = APIRouter(prefix="/account", tags=["Account"])
+
+# Limits guessing the current password with a stolen access token.
+_change_pw_limiter = RateLimiter(limit=5, window_seconds=900)
 
 
 # --- schemas -----------------------------------------------------------------
@@ -41,7 +45,7 @@ class UpdateAccountSettingsRequest(BaseModel):
 
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(min_length=1, max_length=128)
-    new_password: str = Field(min_length=8, max_length=128)
+    new_password: str = Field(min_length=8, max_length=256)
 
 
 # --- profile -----------------------------------------------------------------
@@ -80,13 +84,26 @@ async def get_plans(user: models.User = Depends(get_current_user)) -> dict:
 @router.post("/change-password")
 async def change_password(
     body: ChangePasswordRequest,
+    response: Response,
     user: models.User = Depends(get_current_user),
 ) -> dict:
-    """Change the signed-in user's password after verifying the current one."""
+    """Change the signed-in user's password after verifying the current one.
+
+    Ends every other session (token_version bump) and hands this browser a
+    fresh access token and refresh cookie so it stays signed in.
+    """
+    key = f"user:{user.id}"
+    if not _change_pw_limiter.allow(key):
+        retry = _change_pw_limiter.retry_after(key)
+        raise HTTPException(429, "Too many attempts. Please try again later.",
+                            headers={"Retry-After": str(retry)})
     if not verify_password(body.current_password, user.password_hash):
         raise HTTPException(400, "Current password is incorrect.")
     if body.current_password == body.new_password:
         raise HTTPException(400, "New password must be different from the current one.")
+    problem = password_problem(body.new_password, user.email)
+    if problem:
+        raise HTTPException(400, problem)
 
     sm = get_sessionmaker()
     async with sm() as s:
@@ -96,8 +113,13 @@ async def change_password(
         if row is None:
             raise HTTPException(404, "Account not found.")
         row.password_hash = hash_password(body.new_password)
+        row.token_version = (row.token_version or 0) + 1   # sign out other sessions
+        row.failed_logins = 0
+        row.locked_until = None
         await s.commit()
-    return {"message": "Password updated."}
+        await s.refresh(row)
+    _change_pw_limiter._hits.pop(key, None)
+    return {"message": "Password updated.", **_tokens_response(response, row)}
 
 
 # --- system settings (admin) --------------------------------------------------

@@ -50,11 +50,8 @@ export function useAuthActions() {
         setCookie("logged_in", "true", 30);
       }
 
-      const refreshToken = data.refreshToken || data.refresh_token || data.data?.refreshToken;
-      if (refreshToken) {
-        setCookie("refresh_token", refreshToken, 30);
-        setCookie("refreshToken", refreshToken, 30);
-      }
+      // The refresh token lives only in the server's HttpOnly cookie; never
+      // copy it into a script-readable cookie.
 
       setSuccess(data.message || data.msg || AUTH_MESSAGES.login.success);
       setTimeout(() => {

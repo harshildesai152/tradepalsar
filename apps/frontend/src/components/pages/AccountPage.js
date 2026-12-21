@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Sidebar } from "@/components/ui/Sidebar";
 import { Header } from "@/components/sectorscope/Header";
 import { apiClient } from "@/lib/api";
+import { useAuthStore } from "@/store/useAuthStore";
 import { cn } from "@/lib/utils";
 import { useISTClock } from "@/hooks/useISTClock";
 
@@ -319,10 +320,13 @@ function ChangePasswordModal({ open, onClose }) {
 
     setBusy(true);
     try {
-      await apiClient.post("/api/account/change-password", {
+      const res = await apiClient.post("/api/account/change-password", {
         current_password: current,
         new_password: next,
       });
+      // Changing the password signs out every other session; keep this one
+      // going with the fresh token the server returned.
+      if (res?.data?.access_token) useAuthStore.getState().setAccessToken(res.data.access_token);
       setOk(true);
       setTimeout(onClose, 1400);
     } catch (e2) {

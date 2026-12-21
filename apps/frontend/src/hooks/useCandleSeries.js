@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 
-import { buildWebSocketUrl } from "./useWebSocket";
+import { buildWebSocketUrl, sendWsAuth } from "./useWebSocket";
 
 /**
  * Shared per-symbol live candle feed for `/ws/chart`.
@@ -70,6 +70,7 @@ function ensureConnected() {
 
   socket = new WebSocket(url);
   socket.onopen = () => {
+    sendWsAuth(socket);
     backoff = 1000;
     connected = true;
     sendSubscriptions();

@@ -384,6 +384,12 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Session generation, carried in every token as "ver". Bumped on password
+    # reset so all existing sessions end.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Wrong-password lockout (survives restarts and IP changes).
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Subscription. "free" | "premium" (app.core.plans). `plan_expires_at`
     # NULL on a paid plan means no end date (lifetime); on free it is unused.
     plan: Mapped[str] = mapped_column(String(20), default="free", server_default="free")
@@ -393,6 +399,14 @@ class User(Base):
     plan_expires_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class RevokedToken(Base):
+    """Refresh tokens revoked by logout, kept until they would have expired."""
+    __tablename__ = "revoked_tokens"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class EmailOTP(Base):

@@ -106,6 +106,10 @@ async def init_models() -> None:
             additive = [
                 "ALTER TABLE cz_event ADD COLUMN IF NOT EXISTS last_seen_time TIMESTAMPTZ",
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE",
+                # Auth hardening (Dec 2026): session version + login lockout
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_logins INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ",
                 # Subscription plan (Account page). Existing rows become "free",
                 # which is accurate: no account has ever been billed.
                 "ALTER TABLE users ADD COLUMN IF NOT EXISTS plan VARCHAR(20) DEFAULT 'free'",
@@ -139,6 +143,18 @@ async def init_models() -> None:
             for stmt in additive:
                 await conn.execute(text(stmt))
             await _bootstrap_default_watchlists(conn)
+        elif engine.dialect.name == "sqlite":
+            # Local dev DBs created before the auth hardening lack these columns.
+            from sqlalchemy import text
+
+            cols = {r[1] for r in (await conn.execute(text("PRAGMA table_info(users)"))).fetchall()}
+            for name, ddl in (
+                ("token_version", "INTEGER NOT NULL DEFAULT 0"),
+                ("failed_logins", "INTEGER NOT NULL DEFAULT 0"),
+                ("locked_until", "DATETIME"),
+            ):
+                if cols and name not in cols:
+                    await conn.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))
     logger.info("DB schema ensured (%s)", get_settings().database_url.split("@")[-1])
 
 
