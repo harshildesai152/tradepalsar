@@ -131,6 +131,7 @@ def _orch_with(src, slot=(99.0, 103.0, 97.0, 99.5)):
     o.state = EngineState()
     o.instruments = [_Inst()]
     o._breakout_zones = {}
+    o._breakout_zone_reported = None
     slots = [None] * SLOT_COUNT
     srcs = [None] * SLOT_COUNT
     slots[SLOT_COUNT - 1] = slot

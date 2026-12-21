@@ -101,6 +101,11 @@ class Orchestrator:
         # symbols still waiting on the first-hour repair are re-resolved,
         # which keeps a 15s scan over ~200 books off the hot path.
         self._breakout_zones: dict[str, tuple] = {}
+        # Last reported (date, n_exact) for the zone-coverage log, so the
+        # line is written when coverage MOVES rather than four times a
+        # minute. A stock whose zone is still tick-built is skipped by the
+        # scan, and silence is exactly how that would go unnoticed.
+        self._breakout_zone_reported: tuple | None = None
         # Same memo, for the CZ scan: symbol -> ((book revision, sector),
         # [CZEvent]). evaluate_symbol_cz is pure over the book's candles
         # (sector is only a label -- CZ is direction-neutral), so while the
@@ -363,6 +368,18 @@ class Orchestrator:
             zone = (slot[1], slot[2], slot[3])  # (o, h, l, c) -> high, low, close
             self._breakout_zones[sym] = (today, *zone)
             out[sym] = zone
+
+        total = len(self.instruments)
+        if total and self._breakout_zone_reported != (today, len(out)):
+            self._breakout_zone_reported = (today, len(out))
+            if len(out) < total:
+                logger.info(
+                    "breakout zones: %d/%d exact; %d stock(s) skipped until the "
+                    "first-hour repair makes their 09:15-10:15 zone exact",
+                    len(out), total, total - len(out),
+                )
+            else:
+                logger.info("breakout zones: all %d exact", total)
         return out
 
     def run_breakout_filter(self) -> None:
