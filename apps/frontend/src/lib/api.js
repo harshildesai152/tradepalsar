@@ -26,6 +26,23 @@ export const apiClient = axios.create({
 const GET_RETRIES = 1;
 const RETRY_BASE_MS = 1500;
 
+// POST /api/auth/login is the ONE POST we retry, and only when the request died
+// with no response at all (connection reset / client timeout) -- never on a real
+// HTTP answer, so a 401 still fails instantly as "wrong password".
+//
+// Why: the Render free instance is restarted regularly (OOM at its 512Mi limit,
+// and health checks that time out while the schedulers block the event loop).
+// A restart drops every in-flight connection, so a login that the user just
+// submitted comes back to axios as a bare ERR_NETWORK -> the login screen showed
+// "Network Error" and the user had to guess when to try again. The instance is
+// back in roughly 30s, so we re-send the login across that window instead.
+//
+// Re-sending is safe: login creates no resource -- same email+password in, same
+// tokens out. Worst case it spends attempts from the backend's per-IP+email
+// limiter (10 per 60s), and 1 + 3 attempts stays well inside that.
+const LOGIN_URL = "/api/auth/login";
+const LOGIN_RETRY_DELAYS_MS = [2000, 6000, 12000];
+
 // Render's edge proxy answers 429 (before our app sees the request) when the
 // dashboards' pollers burst together. One shared cooldown makes EVERY caller
 // back off instead of each poller hammering the proxy and extending the block.
@@ -99,6 +116,17 @@ apiClient.interceptors.response.use(
     const isColdStart =
       error.code !== "ERR_CANCELED" &&
       (error.code === "ECONNABORTED" || !error.response);
+    // Login: ride out a backend restart rather than surfacing it as a dead end.
+    if (originalRequest && isColdStart && originalRequest.url === LOGIN_URL) {
+      const loginTries = originalRequest._loginRetries || 0;
+      if (loginTries < LOGIN_RETRY_DELAYS_MS.length) {
+        originalRequest._loginRetries = loginTries + 1;
+        const wait = LOGIN_RETRY_DELAYS_MS[loginTries] + Math.floor(Math.random() * 500);
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        return apiClient(originalRequest);
+      }
+    }
+
     const retried = originalRequest?._transientRetries || 0;
     if (
       originalRequest &&
@@ -189,6 +217,12 @@ apiClient.interceptors.response.use(
       } else {
         errorMsg = data.detail || data.message || data.msg || data.error || data.err || (typeof data === "string" ? data : errorMsg);
       }
+    } else if (isColdStart && isAuthUrl(originalRequest?.url)) {
+      // Raw axios text ("Network Error" / "timeout of 60000ms exceeded") told the
+      // user nothing and looked like their credentials were wrong. Say what it
+      // actually is: the request never reached a running server.
+      errorMsg =
+        "Could not reach the server - it may be restarting. Please wait a moment and try again.";
     } else if (error.message) {
       errorMsg = error.message;
     }
