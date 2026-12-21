@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.core.timeframes import SP_PANEL_WINDOW_END, SP_PANEL_WINDOW_START, to_ist
+from app.core.timeframes import SP_PANEL_WINDOW_START, to_ist
 from app.db.models import BreakoutEvent
 from app.db.session import get_sessionmaker
 
@@ -60,8 +60,14 @@ def breakout_panel_fields(
 
     - ``one_hour_range_pct``: size of the 09:15-10:15 zone as a % of its low,
       ``(high - low) / low * 100`` rounded to 2 dp. ``None`` if unusable.
-    - ``sp_panel_eligible``: the event's candle closed after 10:15 and no later
-      than 11:15 IST, i.e. it belongs on the Sector Scope panel.
+    - ``sp_panel_eligible``: the event's candle closed after 10:15 IST, i.e. it
+      belongs on the Sector Scope panel.
+
+      There is NO upper cutoff. Part 3's rule is "any 1-minute close beyond the
+      09:15-10:15 zone, any time after 10:15 -- a break at 11:30 or 14:00 still
+      counts", and the engine has always detected those. The panel used to hide
+      every event past 11:15, so most of the session's real breakouts and
+      breakdowns were found, stored, and then never shown.
     """
     range_pct = None
     if (
@@ -73,8 +79,7 @@ def breakout_panel_fields(
         range_pct = round((high - low) / low * 100, 2)
     eligible = False
     if event_time_ist is not None:
-        t = event_time_ist.time()
-        eligible = SP_PANEL_WINDOW_START < t <= SP_PANEL_WINDOW_END
+        eligible = event_time_ist.time() > SP_PANEL_WINDOW_START
     return {
         "one_hour_high": high,
         "one_hour_low": low,
@@ -87,6 +92,93 @@ def sector_id(sector: str) -> str:
     return _SECTOR_ID.get(
         sector.upper(), sector.lower().replace(" ", "_").replace("&", "").replace("__", "_")
     )
+
+
+def _fmt_event_time(t_ist: datetime) -> str:
+    """"10:16 AM" from an IST datetime (no %-I: not portable to Windows)."""
+    return t_ist.strftime("%I:%M %p").lstrip("0")
+
+
+async def _breakout_maps(orch, today) -> tuple[dict, dict, dict]:
+    """(breakout_by_symbol, breakdown_by_symbol, panel_by_symbol) for `today`.
+
+    The Sector Scope board renders from these three maps, so what they contain
+    is exactly what a trader sees.
+
+    The LIVE scan (``orch.state.breakout_filter``, refreshed every 15s) is the
+    source of truth whenever the engine has judged today. The BreakoutEvent
+    table is an append/upsert-only log -- nothing ever deletes a row -- so it
+    cannot be the display's source: when the 09:15-10:15 zone is later repaired
+    (a tick-sampled minute replaced by the broker's exact OHLC widens the zone's
+    high/low), a break detected against the narrower zone stops qualifying and
+    the engine correctly drops it, but its DB row stays forever. That is how
+    stocks that never actually broke out kept sitting on the board. Reading the
+    live scan also takes the DB round-trip out of the display path, so a break
+    reaches the screen on the scan that found it instead of a write later.
+
+    The DB is still the fallback, per symbol, for the one case the live scan
+    cannot answer: a restart. Its books rehydrate over several minutes through a
+    rate-limited broker API, and a symbol whose book does not yet hold today's
+    candles has not been judged at all -- dropping its row would blank real
+    events off the board. So a DB row survives only while the engine has no
+    today-book for that symbol; once it has one, the engine's verdict wins,
+    including a verdict of "no break".
+    """
+    breakout_by_sym: dict[str, str] = {}
+    breakdown_by_sym: dict[str, str] = {}
+    panel_by_sym: dict[str, dict] = {}
+
+    live_symbols: set[str] = set()
+    scanned_today = getattr(orch.state, "breakout_scan_date", None) == today
+    if scanned_today:
+        for e in orch.state.breakout_filter:
+            t = getattr(e, "breakout_time", None)
+            if not event_belongs_to_day(t, today):
+                continue
+            t_ist = t.astimezone(_IST)
+            live_symbols.add(e.symbol)
+            if e.direction == "BREAKOUT":
+                breakout_by_sym[e.symbol] = _fmt_event_time(t_ist)
+            else:
+                breakdown_by_sym[e.symbol] = _fmt_event_time(t_ist)
+            panel_by_sym[e.symbol] = breakout_panel_fields(
+                e.one_hour_high, e.one_hour_low, t_ist
+            )
+
+    try:
+        sm = get_sessionmaker()
+        async with sm() as db:
+            rows = (
+                (await db.execute(select(BreakoutEvent).where(BreakoutEvent.trade_date == today)))
+                .scalars()
+                .all()
+            )
+        books = getattr(orch, "books", {}) or {}
+        for ev in rows:
+            if ev.symbol in live_symbols:
+                continue  # live scan already answered for this stock
+            if not event_belongs_to_day(ev.breakout_time, today):
+                continue
+            if scanned_today:
+                book = books.get(ev.symbol)
+                if book is not None and book.trading_date == today:
+                    # The engine looked at today's candles for this stock and
+                    # reported no break: the row is a retraction, not news.
+                    continue
+            t_ist = ev.breakout_time.astimezone(_IST)
+            if ev.direction == "BREAKOUT":
+                breakout_by_sym[ev.symbol] = _fmt_event_time(t_ist)
+            else:
+                breakdown_by_sym[ev.symbol] = _fmt_event_time(t_ist)
+            panel_by_sym[ev.symbol] = breakout_panel_fields(
+                ev.one_hour_high, ev.one_hour_low, t_ist
+            )
+    except Exception:
+        # Non-fatal: a DB blip must not blank the board. The live scan's own
+        # rows (already collected above) still go out.
+        pass
+
+    return breakout_by_sym, breakdown_by_sym, panel_by_sym
 
 
 async def build_stocks_payload(orch, sector: str | None = None) -> dict:
@@ -104,33 +196,10 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
             if s.rank is not None:
                 rank_by_symbol[s.symbol] = s.rank
 
-    # Today's breakout / breakdown times from DB (one query, two dicts).
+    # Today's breakout / breakdown events, live engine first (see
+    # _breakout_maps for why the DB alone is not enough).
     today = datetime.now(_IST).date()
-    breakout_by_sym: dict[str, str] = {}
-    breakdown_by_sym: dict[str, str] = {}
-    panel_by_sym: dict[str, dict] = {}
-    try:
-        sm = get_sessionmaker()
-        async with sm() as db:
-            rows = (
-                (await db.execute(select(BreakoutEvent).where(BreakoutEvent.trade_date == today)))
-                .scalars()
-                .all()
-            )
-        for ev in rows:
-            t_ist = ev.breakout_time.astimezone(_IST)
-            if not event_belongs_to_day(ev.breakout_time, today):
-                continue
-            t_str = t_ist.strftime("%I:%M %p").lstrip("0")  # "9:15 AM" (cross-platform)
-            if ev.direction == "BREAKOUT":
-                breakout_by_sym[ev.symbol] = t_str
-            else:
-                breakdown_by_sym[ev.symbol] = t_str
-            panel_by_sym[ev.symbol] = breakout_panel_fields(
-                ev.one_hour_high, ev.one_hour_low, t_ist
-            )
-    except Exception:
-        pass  # non-fatal; breakout_time / breakdown_time will be null
+    breakout_by_sym, breakdown_by_sym, panel_by_sym = await _breakout_maps(orch, today)
 
     wanted = sector.upper() if sector else None
     stock_rows = []

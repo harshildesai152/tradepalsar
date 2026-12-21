@@ -45,6 +45,13 @@ class EngineState:
         self.sector_stocks: dict[str, list] = {}  # sector -> ranked stocks
         self.sp_view: dict = {}  # build_sp_snapshot output
         self.breakout_filter: list = []
+        # IST date the breakout scan last ran for. The Sector Scope board
+        # must show the LIVE scan (which retracts a break whose zone was
+        # later repaired) rather than the append-only BreakoutEvent table,
+        # but only once the scan has actually run for today -- before that
+        # (and while books rehydrate after a restart) the DB rows are all
+        # there is. This field is that "has the engine judged today?" flag.
+        self.breakout_scan_date = None
         self.cz_events: dict[str, list] = {}  # symbol -> CZ events
         self.sp_finalized: bool = False  # has 1H rank been set?
         self.stock_oi: list = []  # list[StockOI]
@@ -319,12 +326,17 @@ class Orchestrator:
             (inst.symbol, inst.sector, self._sector_is_bearish.get(inst.sector, False))
             for inst in self.instruments
         ]
+        today = datetime.now(IST).date()
         self.state.breakout_filter = build_breakout_filter(
             triples,
             self.books,
             cache=self._breakout_scan_cache,
-            trading_date=datetime.now(IST).date(),
+            trading_date=today,
         )
+        # Record that the engine has now judged today, even when the scan found
+        # nothing: "no breaks yet" is a real answer and the payload builder must
+        # be able to tell it apart from "the engine has not looked".
+        self.state.breakout_scan_date = today
         self._touch()
 
     # --- Part 4: Consolidation Zone (independent) -----------------------------

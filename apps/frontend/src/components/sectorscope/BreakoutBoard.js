@@ -17,9 +17,10 @@
 // top) and earliest-first via the sort control -- the row order is always the
 // rank order or its exact reverse, never a third ordering.
 //
-// Only events the backend flags `sp_panel_eligible` (candle closed after 10:15
-// and by 11:15 IST) are listed. The zone range % (09:15-10:15 low -> high)
-// also comes from the backend.
+// Only events the backend flags `sp_panel_eligible` (1-minute candle closed
+// after 10:15 IST) are listed -- there is no upper cutoff, so a break at 11:30
+// or 14:00 appears here too. The zone range % (09:15-10:15 low -> high) also
+// comes from the backend.
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -237,7 +238,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               chg: s.chg,
               range: s.one_hour_range_pct,
             });
-          // Only 10:15-11:15 events belong on this panel (backend-flagged).
+          // Only post-10:15 events belong on this panel (backend-flagged).
           if (!s.sp_panel_eligible) return;
           if (s.breakout_time) push("BO", s.breakout_time);
           if (s.breakdown_time) push("BD", s.breakdown_time);
