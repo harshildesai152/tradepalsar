@@ -31,6 +31,54 @@ function pageScroller(el) {
   return null;
 }
 
+/* Wheel notches arrive as one big delta (~100px+). Applying it straight to a
+ * scroll position makes the grid jump, which is unreadable while you are
+ * trying to follow a strike across the row. So a notch is added to a target
+ * and eased towards over a few frames, at a calmer step than the raw delta. */
+const SPEED = 0.55; // how far one notch travels
+const EASE = 0.22; // how quickly it settles
+
+function makeGlider() {
+  let node = null;
+  let axis = 'scrollTop';
+  let target = 0;
+  let raf = 0;
+
+  const step = () => {
+    raf = 0;
+    if (!node) return;
+    const cur = node[axis];
+    const diff = target - cur;
+    if (Math.abs(diff) < 0.6) {
+      node[axis] = target;
+      node = null;
+      return;
+    }
+    node[axis] = cur + diff * EASE;
+    if (node[axis] === cur) node[axis] = cur + Math.sign(diff); // sub-pixel floor
+    raf = requestAnimationFrame(step);
+  };
+
+  return {
+    push(n, a, delta) {
+      const max = a === 'scrollTop' ? n.scrollHeight - n.clientHeight : n.scrollWidth - n.clientWidth;
+      if (n !== node || a !== axis) {
+        node = n;
+        axis = a;
+        target = n[a];
+      }
+      target = Math.max(0, Math.min(max, target + delta * SPEED));
+      if (!raf) raf = requestAnimationFrame(step);
+      return target !== n[a];
+    },
+    stop() {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      node = null;
+    },
+  };
+}
+
 /**
  * @param {HTMLElement} el   the scroll box
  * @param {object}  [opts]
@@ -42,6 +90,7 @@ function pageScroller(el) {
 export function attachScrollFix(el, opts = {}) {
   if (!el) return () => {};
   const { onActive, onQuiet, drag = true } = opts;
+  const glide = makeGlider();
   let quietTimer = null;
 
   const markActive = () => {
@@ -64,12 +113,9 @@ export function attachScrollFix(el, opts = {}) {
 
     // Shift + wheel: pan sideways inside the box.
     if (e.shiftKey && dy !== 0 && Math.abs(dy) > Math.abs(dx) && canX(el)) {
-      const before = el.scrollLeft;
-      el.scrollLeft = before + dy;
-      if (el.scrollLeft !== before) {
-        e.preventDefault();
-        markActive();
-      }
+      e.preventDefault();
+      glide.push(el, 'scrollLeft', dy);
+      markActive();
       return;
     }
 
@@ -84,15 +130,18 @@ export function attachScrollFix(el, opts = {}) {
     const stuck = !canY(el) || (dy < 0 && atTop) || (dy > 0 && atEnd);
 
     if (!stuck) {
+      // Inside the box: ease the notch instead of letting it jump a whole screen.
+      e.preventDefault();
+      glide.push(el, 'scrollTop', dy);
       markActive();
-      return; // normal inner scroll
+      return;
     }
 
     // Nothing left to scroll here - move the page instead of stalling.
     const page = pageScroller(el);
     e.preventDefault();
-    if (page) page.scrollTop += dy;
-    else window.scrollBy(0, dy);
+    if (page) glide.push(page, 'scrollTop', dy);
+    else window.scrollBy(0, dy * SPEED);
   };
 
   const onScroll = () => markActive();
@@ -107,6 +156,7 @@ export function attachScrollFix(el, opts = {}) {
   const onDown = (e) => {
     if (!drag || e.button !== 0 || e.pointerType === 'touch') return;
     if (e.target.closest('button,a,input,select,textarea,[role="button"]')) return;
+    glide.stop();
     from = { x: e.clientX, y: e.clientY, l: el.scrollLeft, t: el.scrollTop };
     moved = false;
   };
@@ -150,6 +200,7 @@ export function attachScrollFix(el, opts = {}) {
   }
 
   return () => {
+    glide.stop();
     clearTimeout(quietTimer);
     el.classList.remove('scrolling', 'panning');
     el.removeEventListener('wheel', onWheel);
