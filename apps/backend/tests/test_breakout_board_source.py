@@ -119,14 +119,17 @@ async def test_live_break_shows_without_waiting_for_the_db(db_rows):
 
 
 @pytest.mark.asyncio
-async def test_afternoon_break_is_eligible(db_rows):
+async def test_breakdown_outside_the_panel_window_is_not_displayed(db_rows):
+    """The engine detects a break at any time after 10:15, but this page shows
+    only the 10:15-11:15 window, so a 2:05 PM event is carried and flagged
+    ineligible rather than listed."""
     orch = _Orch([_Entry("SBIN", "BREAKDOWN", _t(14, 5))], TODAY, books={"SBIN": _Book(TODAY)})
 
     bo, bd, panel = await _breakout_maps(orch, TODAY)
 
     assert bd == {"SBIN": "2:05 PM"}
     assert bo == {}
-    assert panel["SBIN"]["sp_panel_eligible"] is True
+    assert panel["SBIN"]["sp_panel_eligible"] is False
 
 
 @pytest.mark.asyncio

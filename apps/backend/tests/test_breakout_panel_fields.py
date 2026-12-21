@@ -36,17 +36,13 @@ def test_range_pct_none_when_unusable(high, low):
         ((10, 15), False),  # zone candle itself, not after 10:15
         ((10, 16), True),   # first possible 1-minute close after the zone
         ((10, 59), True),
-        ((11, 15), True),
-        # No upper cutoff: Part 3 counts a break at any time after 10:15, and the
-        # panel used to hide everything past 11:15 -- so most of the session's
-        # real breaks were detected, stored and then never displayed.
-        ((11, 16), True),
-        ((14, 0), True),
-        ((15, 29), True),
+        ((11, 15), True),   # inclusive end of the 2nd 1H candle
+        ((11, 16), False),  # after 11:15 -> never added to the panel
+        ((14, 0), False),
         ((9, 45), False),   # inside the zone itself -> not a panel event
     ],
 )
-def test_panel_window_is_everything_after_10_15(hm, expected):
+def test_panel_window_10_15_to_11_15(hm, expected):
     assert breakout_panel_fields(102.0, 100.0, _t(*hm))["sp_panel_eligible"] is expected
 
 

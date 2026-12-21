@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.core.timeframes import SP_PANEL_WINDOW_START, to_ist
+from app.core.timeframes import SP_PANEL_WINDOW_END, SP_PANEL_WINDOW_START, to_ist
 from app.db.models import BreakoutEvent
 from app.db.session import get_sessionmaker
 
@@ -60,14 +60,12 @@ def breakout_panel_fields(
 
     - ``one_hour_range_pct``: size of the 09:15-10:15 zone as a % of its low,
       ``(high - low) / low * 100`` rounded to 2 dp. ``None`` if unusable.
-    - ``sp_panel_eligible``: the event's candle closed after 10:15 IST, i.e. it
-      belongs on the Sector Scope panel.
+    - ``sp_panel_eligible``: the event's candle closed after 10:15 and no later
+      than 11:15 IST, i.e. it belongs on the Sector Scope panel.
 
-      There is NO upper cutoff. Part 3's rule is "any 1-minute close beyond the
-      09:15-10:15 zone, any time after 10:15 -- a break at 11:30 or 14:00 still
-      counts", and the engine has always detected those. The panel used to hide
-      every event past 11:15, so most of the session's real breakouts and
-      breakdowns were found, stored, and then never shown.
+      The engine itself has no upper cutoff (Part 3 counts a break at any time
+      after 10:15), but THIS PAGE shows only the 10:15-11:15 window. Later
+      events stay detected and stored; they just do not belong here.
     """
     range_pct = None
     if (
@@ -79,7 +77,8 @@ def breakout_panel_fields(
         range_pct = round((high - low) / low * 100, 2)
     eligible = False
     if event_time_ist is not None:
-        eligible = event_time_ist.time() > SP_PANEL_WINDOW_START
+        t = event_time_ist.time()
+        eligible = SP_PANEL_WINDOW_START < t <= SP_PANEL_WINDOW_END
     return {
         "one_hour_high": high,
         "one_hour_low": low,
