@@ -156,7 +156,7 @@ const Bolt = ({ s = 10 }) => (
 );
 
 const CSS = `
-.hmx .hm{overflow:auto;max-height:min(680px,76vh);border:1px solid var(--line2);border-radius:12px;background:var(--surface);overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;will-change:scroll-position;contain:paint;outline:none}
+.hmx .hm{overflow:auto;max-height:min(680px,76vh);border:1px solid var(--line2);border-radius:12px;background:var(--surface);overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;outline:none}
 .hmx .hm:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 55%,transparent)}
 .hmx .hm.panning{cursor:grabbing;user-select:none}
 /* keep the frame rate steady while the grid is moving */
@@ -234,8 +234,7 @@ const CSS = `
 .hmx .radar-t{display:flex;align-items:center;gap:10px;font-weight:650;font-size:13.5px}
 .hmx .radar-t small{display:block;font-weight:400;color:var(--muted);font-size:12px}
 .hmx .radar-ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;flex:none;color:var(--on-solid);background:linear-gradient(140deg,var(--amber),color-mix(in srgb,var(--amber) 70%,var(--call)));box-shadow:0 4px 12px -4px var(--amber)}
-.hmx .radar-list{display:flex;gap:10px;overflow-x:auto;padding:9px 2px 6px;align-items:center;overscroll-behavior-x:contain;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
-.hmx .radar-list>*{scroll-snap-align:start}
+.hmx .radar-list{display:flex;gap:10px;overflow-x:auto;padding:9px 2px 6px;align-items:center;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
 .hmx .radar-list.panning{cursor:grabbing;user-select:none}
 .hmx .spk{--rgb:var(--ink-rgb);--tc:var(--ink);flex:none;position:relative;display:grid;grid-template-columns:1fr auto;gap:1px 14px;align-items:center;text-align:left;border:1px solid rgba(var(--rgb),.45);background:linear-gradient(140deg,rgba(var(--rgb),.17),rgba(var(--rgb),.04));border-radius:11px;padding:8px 12px;min-width:170px;cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s}
 .hmx .spk:hover{transform:translateY(-1px);border-color:rgba(var(--rgb),.95);box-shadow:0 6px 16px -8px rgba(var(--rgb),.8)}
