@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { num, fmt, timeOf, atmIdx } from '../utils/buildupEngine';
+import { attachScrollFix } from '../utils/scrollFix';
 
 const SIDES = [
   ['call', 'Call'],
@@ -155,7 +156,13 @@ const Bolt = ({ s = 10 }) => (
 );
 
 const CSS = `
-.hmx .hm{overflow:auto;max-height:680px;border:1px solid var(--line2);border-radius:12px;background:var(--surface);overscroll-behavior-x:contain}
+.hmx .hm{overflow:auto;max-height:min(680px,76vh);border:1px solid var(--line2);border-radius:12px;background:var(--surface);overscroll-behavior-x:contain;overscroll-behavior-y:auto;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;touch-action:pan-x pan-y;will-change:scroll-position;contain:paint;outline:none}
+.hmx .hm:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 55%,transparent)}
+.hmx .hm.panning{cursor:grabbing;user-select:none}
+/* keep the frame rate steady while the grid is moving */
+.hmx .hm.scrolling tbody{pointer-events:none}
+.hmx .hm.scrolling .hc,.hmx .hm.scrolling .tt{transition:none!important}
+.hmx .hm.scrolling .hc::before,.hmx .hm.scrolling .hc.fresh{animation:none!important}
 .hmx table.hmt{border-collapse:separate;border-spacing:0;font:500 11.5px/1 var(--mono);font-variant-numeric:tabular-nums;--cw:94px;--kw:168px;isolation:isolate}
 .hmx table.hmt.wide{--cw:184px}
 .hmx .hmt th,.hmx .hmt td{height:52px;min-width:var(--cw);padding:0 6px;text-align:center;white-space:nowrap;border-bottom:1px solid var(--line2);border-right:0;background:var(--surface)}
@@ -227,7 +234,9 @@ const CSS = `
 .hmx .radar-t{display:flex;align-items:center;gap:10px;font-weight:650;font-size:13.5px}
 .hmx .radar-t small{display:block;font-weight:400;color:var(--muted);font-size:12px}
 .hmx .radar-ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;flex:none;color:var(--on-solid);background:linear-gradient(140deg,var(--amber),color-mix(in srgb,var(--amber) 70%,var(--call)));box-shadow:0 4px 12px -4px var(--amber)}
-.hmx .radar-list{display:flex;gap:10px;overflow-x:auto;padding:9px 2px 6px;align-items:center}
+.hmx .radar-list{display:flex;gap:10px;overflow-x:auto;padding:9px 2px 6px;align-items:center;overscroll-behavior-x:contain;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
+.hmx .radar-list>*{scroll-snap-align:start}
+.hmx .radar-list.panning{cursor:grabbing;user-select:none}
 .hmx .spk{--rgb:var(--ink-rgb);--tc:var(--ink);flex:none;position:relative;display:grid;grid-template-columns:1fr auto;gap:1px 14px;align-items:center;text-align:left;border:1px solid rgba(var(--rgb),.45);background:linear-gradient(140deg,rgba(var(--rgb),.17),rgba(var(--rgb),.04));border-radius:11px;padding:8px 12px;min-width:170px;cursor:pointer;transition:transform .12s,box-shadow .12s,border-color .12s}
 .hmx .spk:hover{transform:translateY(-1px);border-color:rgba(var(--rgb),.95);box-shadow:0 6px 16px -8px rgba(var(--rgb),.8)}
 .hmx .spk.cr{--rgb:var(--call-rgb);--tc:var(--call)}
@@ -264,6 +273,7 @@ const CSS = `
 .hmx .tt.b{background:rgba(var(--rgb),.08)}
 .hmx .hmt tfoot td:hover .tt{box-shadow:0 0 0 1.5px rgba(var(--rgb),.6),0 1px 2px rgba(0,0,0,.07)}
 @media(max-width:700px){
+  .hmx .hm{max-height:min(560px,70vh)}
   .hmx table.hmt{--kw:112px;--cw:88px}
   .hmx table.hmt.wide{--cw:170px}
   .hmx .hmt th.base,.hmx .hmt td.base{position:static;box-shadow:none}
@@ -277,6 +287,7 @@ const CSS = `
 
 export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
   const containerRef = useRef(null);
+  const radarRef = useRef(null);
   const pinned = useRef(true);
   const flashTimer = useRef(null);
   const [activeCol, setActiveCol] = useState(null);
@@ -383,6 +394,20 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     const el = containerRef.current;
     if (el && pinned.current) el.scrollLeft = el.scrollWidth;
   }, [D, t, S.bn, S.range, S.side, S.metric, view]);
+  // Smooth scrolling for the grid and the spike rail: hand the wheel back to
+  // the page when the box is at its limit, allow drag-panning sideways, and
+  // keep hover tooltips from floating while the box moves.
+  useEffect(() => {
+    const quiet = { onActive: () => hideTip && hideTip() };
+    const offGrid = attachScrollFix(containerRef.current, quiet);
+    const offRadar = attachScrollFix(radarRef.current, quiet);
+    return () => {
+      offGrid();
+      offRadar();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ok, view]);
+
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 
   if (!ok) return null;
@@ -733,7 +758,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
           </div>
         </div>
         {shown.length ? (
-          <div className="radar-list">
+          <div className="radar-list" ref={radarRef}>
             {shown.map((s) => {
               const c = cols[s.j];
               return (
@@ -773,7 +798,16 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
         )}
       </div>
 
-      <div className="hm" id="hm" ref={containerRef} onScroll={onScroll} onMouseLeave={handleTableMouseLeave}>
+      <div
+        className="hm"
+        id="hm"
+        ref={containerRef}
+        onScroll={onScroll}
+        onMouseLeave={handleTableMouseLeave}
+        tabIndex={0}
+        role="group"
+        aria-label="Build-up by time and strike grid, scrollable"
+      >
         <table className={`hmt ${wide ? 'wide' : ''}`}>
           <thead>
             <tr>
