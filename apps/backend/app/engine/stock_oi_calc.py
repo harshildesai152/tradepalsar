@@ -150,6 +150,31 @@ def _t(row: dict) -> time:
     return row["bucket"].astimezone(IST).time()
 
 
+def buckets_needing_strikes(rows: list[dict], t_from: time, t_to: time) -> list:
+    """Buckets whose per-strike blob range_summary() will actually read.
+
+    range_summary() compares ONE end snapshot against ONE start snapshot, and
+    resolve_baseline() may fall back to the day's first snapshot, so at most
+    three of the day's rows are ever parsed. Callers load only these blobs
+    instead of the whole day's. Keep this in step with range_summary() below.
+    """
+    if not rows:
+        return []
+    need = [rows[0]["bucket"]]  # resolve_baseline's "first_snapshot" fallback
+    window = [r for r in rows if t_from <= _t(r) <= min(t_to, SESSION_CLOSE)]
+    if window:
+        need.append(window[-1]["bucket"])
+        if t_from > SESSION_OPEN:
+            before = [r for r in rows if _t(r) < t_from]
+            if before:
+                need.append(before[-1]["bucket"])
+    out = []
+    for b in need:
+        if b not in out:
+            out.append(b)
+    return out
+
+
 def range_summary(rows: list[dict], baseline: dict | None, t_from: time, t_to: time) -> dict | None:
     """Per-side totals, build-up, unwinding and net for [t_from, t_to].
 

@@ -1679,6 +1679,86 @@ def _stock_oi_select():
     return select(models.StockOptionOI).where(models.StockOptionOI.strikes.is_not(None))
 
 
+# The Stock OI page needs every snapshot of the day, but it needs the per-strike
+# JSON blob for at most two of them (range start + range end). Selecting the ORM
+# entity pulled -- and JSON-decoded -- EVERY row's blob on EVERY one-minute poll,
+# which on the free instance's CPU share is what made /api/stock-oi take tens of
+# seconds and the page look dead on open. These two helpers split that: scalar
+# columns for the whole day, blobs only for the buckets that are actually read.
+
+def _stock_oi_light_select():
+    m = models.StockOptionOI
+    return select(
+        m.bucket, m.call_oi, m.put_oi, m.call_val, m.put_val, m.expiry,
+        m.spot, m.spot_prev, m.fut, m.fut_prev,
+    ).where(m.strikes.is_not(None))
+
+
+def _stock_oi_light_row(r) -> dict:
+    """Same shape as _stock_oi_row, with `strikes` left unloaded (None).
+
+    Callers that need the blob ask for it by bucket via
+    load_stock_option_oi_strikes() and fill it in.
+    """
+    return {
+        "bucket": to_ist(r.bucket),
+        "call_oi": float(r.call_oi or 0),
+        "put_oi": float(r.put_oi or 0),
+        "call_val": float(r.call_val or 0),
+        "put_val": float(r.put_val or 0),
+        "expiry": r.expiry,
+        "strikes": None,
+        "spot": float(r.spot or 0),
+        "spot_prev": float(r.spot_prev or 0),
+        "fut": float(r.fut or 0),
+        "fut_prev": float(r.fut_prev or 0),
+    }
+
+
+async def load_stock_option_oi_day_light(
+    symbol: str, trade_date: date, expiries: list[date] | None = None
+) -> list[dict]:
+    """load_stock_option_oi_day() without the per-strike blobs.
+
+    Same row order and same expiry-filter fallback (a stale expiry list must
+    never blank the page), so it is a drop-in for callers that either do not
+    read `strikes` at all or hydrate the few buckets they need.
+    """
+    sm = get_sessionmaker()
+    async with sm() as session:
+        def _q(use_expiry: bool):
+            stmt = _stock_oi_light_select().where(
+                models.StockOptionOI.symbol == symbol,
+                models.StockOptionOI.trade_date == trade_date,
+            )
+            if use_expiry and expiries:
+                stmt = stmt.where(models.StockOptionOI.expiry.in_(expiries))
+            return stmt.order_by(models.StockOptionOI.bucket)
+
+        rows = (await session.execute(_q(True))).all()
+        if not rows and expiries:
+            rows = (await session.execute(_q(False))).all()
+    return [_stock_oi_light_row(r) for r in rows]
+
+
+async def load_stock_option_oi_strikes(
+    symbol: str, trade_date: date, buckets: list[datetime]
+) -> dict[datetime, object]:
+    """Per-strike blobs for specific buckets only -> {IST bucket: raw strikes}."""
+    if not buckets:
+        return {}
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (await session.execute(
+            select(models.StockOptionOI.bucket, models.StockOptionOI.strikes).where(
+                models.StockOptionOI.symbol == symbol,
+                models.StockOptionOI.trade_date == trade_date,
+                models.StockOptionOI.bucket.in_(buckets),
+            )
+        )).all()
+    return {to_ist(r.bucket): r.strikes for r in rows}
+
+
 async def load_stock_option_oi_day(
     symbol: str, trade_date: date, expiries: list[date] | None = None
 ) -> list[dict]:

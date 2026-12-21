@@ -1,7 +1,16 @@
 """Stock-level OI math: per strike vs ONE reference, never summed bucket by bucket."""
 from datetime import date, datetime, time
 
-from app.engine.stock_oi_calc import IST, previous_session, range_summary, resolve_baseline, strike_changes
+from app.engine.stock_oi_calc import (
+    IST,
+    SESSION_CLOSE,
+    SESSION_OPEN,
+    buckets_needing_strikes,
+    previous_session,
+    range_summary,
+    resolve_baseline,
+    strike_changes,
+)
 from app.services.stock_oi_ingest import strikes_json
 
 EXP = date(2026, 12, 29)
@@ -89,3 +98,51 @@ def test_stale_close_two_sessions_old_is_not_used():
     assert s["baseline_source"] == "first_snapshot"
     assert s["call"]["totalOI"] == 110            # totals unaffected
     assert s["call"]["prevTotalOI"] == 110        # first snapshot (70 + 40) is the base
+
+
+# --- Partial strike loading (the page loads blobs only where they are read) ---
+
+def _oi_row(h, m, strikes):
+    return {
+        "bucket": datetime(2026, 12, 21, h, m, tzinfo=IST),
+        "call_oi": 0.0, "put_oi": 0.0, "call_val": 0.0, "put_val": 0.0,
+        "expiry": None, "strikes": strikes,
+        "spot": 100.0, "spot_prev": 99.0, "fut": 100.0, "fut_prev": 99.0,
+    }
+
+
+def _day_rows():
+    return [
+        _oi_row(9, 15, {"100": [5, 5, 1, 1]}),
+        _oi_row(10, 0, {"100": [6, 4, 1, 1]}),
+        _oi_row(11, 0, {"100": [7, 3, 1, 1]}),
+    ]
+
+
+def _without_blobs_except(rows, keep):
+    keep = set(keep)
+    out = []
+    for r in rows:
+        r = dict(r)
+        if r["bucket"] not in keep:
+            r["strikes"] = None
+        out.append(r)
+    return out
+
+
+def test_buckets_needing_strikes_is_only_the_rows_the_math_reads():
+    rows = _day_rows()
+    assert buckets_needing_strikes([], SESSION_OPEN, SESSION_CLOSE) == []
+    full = buckets_needing_strikes(rows, SESSION_OPEN, SESSION_CLOSE)
+    # first snapshot (baseline fallback) + range end; never the whole day
+    assert full == [rows[0]["bucket"], rows[-1]["bucket"]]
+    assert len(buckets_needing_strikes(rows, time(10, 0), time(11, 0))) <= 3
+
+
+def test_range_summary_identical_when_only_needed_blobs_are_loaded():
+    """A row left with strikes=None must never change a number on the page."""
+    rows = _day_rows()
+    for t_from, t_to in ((SESSION_OPEN, SESSION_CLOSE), (time(10, 0), time(11, 0))):
+        need = buckets_needing_strikes(rows, t_from, t_to)
+        partial = _without_blobs_except(rows, need)
+        assert range_summary(partial, None, t_from, t_to) == range_summary(rows, None, t_from, t_to)

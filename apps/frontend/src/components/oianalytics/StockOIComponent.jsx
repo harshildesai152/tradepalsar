@@ -1466,6 +1466,7 @@ export default function StockOI() {
   const [sel, setSel] = useState(getInitialMarketRange);        // what the timeline shows
   const [applied, setApplied] = useState(getInitialMarketRange); // what the data uses (debounced while dragging)
   const [busy, setBusy] = useState(false);
+  const firstLoadRef = useRef(null); // symbol whose cards have already been requested once
   const [date, setDate] = useState(latestTradingDate);
   const live = date === istISO(); // only today's data changes and is polled
   const symRef = useRef(null);
@@ -1546,7 +1547,20 @@ export default function StockOI() {
     };
     // No timer of its own: it re-runs when the series brings a new snapshot (range.to moves with dataEnd),
     // so the cards are always cut at the same bucket as the charts.
-    if (dataEnd != null || !live || series.status === "na") run();
+    //
+    // Exception on the FIRST load of a stock: waiting for dataEnd meant the two
+    // slow requests ran one after the other and the page showed nothing but
+    // "Fetching OI data..." for as long as both took together. Fire the cards
+    // request immediately instead, cut at the current clock bucket; the normal
+    // dataEnd-driven run replaces it moments later and from then on the cards
+    // stay cut at exactly the same bucket as the charts.
+    if (dataEnd != null || !live || series.status === "na") {
+      firstLoadRef.current = req.symbol;
+      run();
+    } else if (firstLoadRef.current !== req.symbol) {
+      firstLoadRef.current = req.symbol;
+      run();
+    }
     return () => { alive = false; ac.abort(); };
   }, [req, range.from, range.to, expKey, date, live, dataEnd != null || series.status === "na"]);
 

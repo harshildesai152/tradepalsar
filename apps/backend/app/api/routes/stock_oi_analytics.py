@@ -19,13 +19,15 @@ from sqlalchemy import select
 from app.db.session import get_sessionmaker
 from app.core.config import get_settings
 from app.db.repository import (
-    load_stock_option_oi_day,
+    load_stock_option_oi_day_light,
+    load_stock_option_oi_strikes,
     load_stock_option_oi_baseline,
     latest_stock_option_oi_date,
 )
 from app.engine.stock_oi_calc import (
     SESSION_CLOSE,
     SESSION_OPEN,
+    buckets_needing_strikes,
     range_summary,
     resolve_baseline,
     side_total,
@@ -106,13 +108,31 @@ def _parse_date(val: Optional[str]) -> _date:
 
 
 async def _rows_for(sym: str, trade_date: _date, expiries: list[_date]) -> tuple[_date, list[dict]]:
-    rows = await load_stock_option_oi_day(sym, trade_date, expiries)
+    """The day's snapshots WITHOUT their per-strike blobs (see _hydrate)."""
+    rows = await load_stock_option_oi_day_light(sym, trade_date, expiries)
     if not rows:
         fallback = await latest_stock_option_oi_date(sym)
         if fallback and fallback != trade_date:
             trade_date = fallback
-            rows = await load_stock_option_oi_day(sym, trade_date, expiries)
+            rows = await load_stock_option_oi_day_light(sym, trade_date, expiries)
     return trade_date, rows
+
+
+async def _hydrate(sym: str, trade_date: _date, rows: list[dict], buckets: list) -> None:
+    """Load the per-strike blobs of `buckets` into `rows`, in place.
+
+    Everything else the page shows (totals, prices, the whole chart) comes from
+    scalar columns, so only the one or two snapshots the per-strike math reads
+    are fetched. Rows left with strikes=None are never parsed.
+    """
+    if not buckets:
+        return
+    blobs = await load_stock_option_oi_strikes(sym, trade_date, buckets)
+    if not blobs:
+        return
+    for r in rows:
+        if r["bucket"] in blobs:
+            r["strikes"] = blobs[r["bucket"]]
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -190,6 +210,7 @@ async def get_stock_oi(
     try:
         trade_date, rows = await _rows_for(sym, trade_date, exp_list)
         baseline = await load_stock_option_oi_baseline(sym, before=trade_date) if rows else None
+        await _hydrate(sym, trade_date, rows, buckets_needing_strikes(rows, t_from, t_to))
         summ = range_summary(rows, baseline, t_from, t_to)
     except HTTPException:
         raise
@@ -246,6 +267,9 @@ async def get_stock_series(
     try:
         trade_date, rows = await _rows_for(sym, trade_date, exp_list)
         baseline = await load_stock_option_oi_baseline(sym, before=trade_date) if rows else None
+        # The series itself is all scalar columns; only resolve_baseline()'s
+        # "first_snapshot" fallback reads a blob, so load that one row's.
+        await _hydrate(sym, trade_date, rows, [rows[0]["bucket"]] if rows else [])
     except HTTPException:
         raise
     except Exception as e:
@@ -328,6 +352,8 @@ async def get_stock_oi_strikes(
     t_at = _parse_t(at, SESSION_CLOSE)
     row = [r for r in rows if _t(r) <= t_at][-1:] or rows[:1]
     row = row[0]
+    # _rows_for() leaves blobs unloaded; this dump is all about them.
+    await _hydrate(sym, trade_date, rows, [row["bucket"], rows[0]["bucket"]])
     baseline = await load_stock_option_oi_baseline(sym, before=trade_date)
     prev, source = resolve_baseline(baseline, rows)
     cur = parse_strikes(row["strikes"])
