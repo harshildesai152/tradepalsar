@@ -801,16 +801,11 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
         )}
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-5 py-3 text-[10px] font-black uppercase tracking-wider text-muted-foreground">
-          <div className="flex flex-wrap gap-x-5 gap-y-1">
-            <span>SP: Strength Percentage (1H candle, 09:15–10:15)</span>
-            <span>Range: 09:15–10:15 low → high %</span>
-            <span>Window: 10:15–11:15 AM</span>
-            <span>Rank: order of appearance (ties: smaller range % first)</span>
-            <span>Click a row to open its chart</span>
+        {updated && (
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3 text-[10px] font-black uppercase tracking-wider text-muted-foreground">
+            <span className="font-mono normal-case">Updated {updated} IST</span>
           </div>
-          {updated && <span className="font-mono normal-case">Updated {updated} IST</span>}
-        </div>
+        )}
       </div>
     </div>
   );
