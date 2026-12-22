@@ -167,6 +167,11 @@ else the page keeps (settings, `day:DATE` entries, `review:week:/month:` reviews
 `note:ID` / `trade:ID` extras) is per-user JSON in `journal_store`, and journal
 images in `journal_image`. Both tables are additive, so `create_all` adds them.
 
+**Trade Sharing** (`api/routes/trade_sharing.py`, Trade Chat page → `components/tradesharing/`):
+private groups and one-to-one chats, updated by short polling (no WebSocket). Rooms are
+`chat_rooms` rows with a `ts_` id prefix, messages are `chat_messages` rows, and access is
+decided only by `chat_room_members`; `/api/chat` refuses `ts_` rooms.
+
 **Persistence:** async SQLAlchemy; SQLite locally, Neon Postgres in prod.
 `candle_1m` is the only TTL table (`CANDLE_RETENTION_DAYS`, default 4) — signal
 tables (CZ / breakout / SP / sector) are never auto-deleted. Optional Redis

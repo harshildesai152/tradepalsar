@@ -15,6 +15,19 @@ from app.db.session import get_sessionmaker
 router = APIRouter(prefix="/api/chat", tags=["Chat"])
 
 
+# Trade Sharing rooms live in the same table but are private to their members;
+# they are only reachable through /api/trade-sharing, which checks membership.
+PRIVATE_ROOM_PREFIX = "ts_"
+
+
+def _reject_private_room(room_id: str) -> None:
+    if room_id.startswith(PRIVATE_ROOM_PREFIX):
+        raise HTTPException(403, detail={
+            "error": True, "code": "PRIVATE_ROOM",
+            "message": "This is a private trade sharing chat"
+        })
+
+
 def _fmt(row: models.ChatMessage) -> dict[str, Any]:
     return {
         "id": row.id,
@@ -49,6 +62,7 @@ async def list_messages(
     before: str | None = None,
     _user: models.User = Depends(get_current_user),
 ):
+    _reject_private_room(room_id)
     if limit > 200:
         limit = 200
     sm = get_sessionmaker()
@@ -77,6 +91,7 @@ async def send_message(
     body: MessageCreate,
     user: models.User = Depends(get_current_user),
 ):
+    _reject_private_room(body.room_id)
     if body.type not in ("text", "signal_tip"):
         raise HTTPException(400, detail={
             "error": True, "code": "INVALID_TYPE",

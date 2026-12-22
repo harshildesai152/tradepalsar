@@ -28,6 +28,7 @@ from app.api.routes.journal import router as journal_router
 from app.api.routes.mpi import router as mpi_router
 from app.api.routes.news import router as news_router
 from app.api.routes.signals import router as signals_router
+from app.api.routes.trade_sharing import router as trade_sharing_router
 from app.api.routes.watchlist import router as watchlist_router
 from app.api.routes.sectorial_oi import router as sectorial_oi_router
 from app.api.routes.stock_oi_analytics import router as stock_oi_analytics_router
@@ -2169,6 +2170,7 @@ app.include_router(journal_router, prefix="/api")
 app.include_router(signals_router)  # auth handled per-route inside signals.py
 app.include_router(watchlist_router)  # auth handled per-route inside watchlist.py
 app.include_router(chat_router)  # auth handled per-route inside chat.py
+app.include_router(trade_sharing_router)  # auth + membership checked per-route
 app.include_router(news_router)  # auth handled per-route inside news.py
 # Static files (locally downloaded logos etc.)
 import os as _os  # noqa: E402

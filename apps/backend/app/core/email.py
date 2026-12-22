@@ -5,6 +5,7 @@ whole flow still works in dev. Never raises into the request path.
 """
 from __future__ import annotations
 
+import html
 import logging
 
 import httpx
@@ -62,4 +63,44 @@ async def send_otp_email(to_email: str, to_name: str, code: str, purpose: str = 
         return True
     except Exception:
         logger.exception("Brevo send failed for %s", to_email)
+        return False
+
+
+async def send_group_invite_email(
+    to_email: str, inviter: str, group: str, link: str, code: str, days: int
+) -> bool:
+    """Email a Trade Sharing group invitation. Returns True only if Brevo took it."""
+    cfg = get_settings()
+    if not cfg.brevo_api_key:
+        logger.warning("EMAIL DISABLED (no BREVO_API_KEY). Group invite not emailed.")
+        return False
+
+    who, grp = html.escape(inviter), html.escape(group)
+    payload = {
+        "sender": {"email": cfg.email_from, "name": cfg.email_from_name},
+        "to": [{"email": to_email, "name": to_email}],
+        "subject": " ".join(f"{inviter} invited you to {group} on TradePulsar".split()),
+        "htmlContent": (
+            f"<div style='font-family:sans-serif'>"
+            f"<h2>Join {grp}</h2>"
+            f"<p>{who} invited you to a private trade sharing group on TradePulsar.</p>"
+            f"<p><a href='{html.escape(link)}'>Open the invitation</a></p>"
+            f"<p>Sign in or register with this email address first. If the group does not "
+            f"open after signing in, click the link again, or go to Trade Chat &gt; Trade "
+            f"Sharing &gt; Join with code and enter:</p>"
+            f"<p style='font-size:18px;font-weight:bold'>{html.escape(code)}</p>"
+            f"<p>The invitation expires in {days} days. "
+            f"If you don't know {who}, ignore this email.</p>"
+            f"</div>"
+        ),
+    }
+    headers = {"api-key": cfg.brevo_api_key, "content-type": "application/json"}
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.post(BREVO_URL, json=payload, headers=headers)
+            resp.raise_for_status()
+        logger.info("Group invite email handed to Brevo")
+        return True
+    except Exception:
+        logger.exception("Brevo group invite send failed")
         return False

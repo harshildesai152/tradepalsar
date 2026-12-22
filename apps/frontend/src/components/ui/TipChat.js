@@ -1,11 +1,91 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { apiGet, apiPost } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { TradeSharing } from "@/components/tradesharing/TradeSharing";
+import { API as TRADE_SHARING_API, usePolling } from "@/components/tradesharing/shared";
 
+const VIEW_KEY = "tradeChatView";
+
+// An emailed invitation opens this page with "#invite=<code>".
+const inviteFromUrl = () =>
+  typeof window === "undefined" ? "" : new URLSearchParams(window.location.hash.slice(1)).get("invite") || "";
+
+const savedView = () => {
+  try {
+    return window.localStorage.getItem(VIEW_KEY) === "sharing" ? "sharing" : "chat";
+  } catch {
+    return "chat";
+  }
+};
+
+/** Trade Chat page: the existing Tip Chat plus the Trade Sharing tab. */
 export function TipChat() {
+  const [inviteCode, setInviteCode] = useState(inviteFromUrl);
+  const [view, setView] = useState(() => (inviteCode ? "sharing" : savedView()));
+  const [overview, setOverview] = useState(null);
+  const [failed, setFailed] = useState(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      setOverview(await apiGet(`${TRADE_SHARING_API}/overview`));
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    }
+  }, []);
+  usePolling(refresh, view === "sharing" ? 10000 : 30000);
+
+  const show = (next) => {
+    setView(next);
+    try {
+      window.localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // storage blocked: the choice just isn't remembered
+    }
+  };
+  const inviteUsed = () => {
+    if (!inviteCode) return;
+    setInviteCode("");
+    window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+  };
+
+  const waiting = (overview?.unread_total || 0) + (overview?.invites.length || 0);
+  return (
+    <div className="space-y-3">
+      <div role="group" aria-label="Trade chat view" className="inline-flex gap-1 p-1 rounded-xl bg-secondary border border-border">
+        {[["chat", "Tip Chat"], ["sharing", "Trade Sharing"]].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={view === id}
+            onClick={() => show(id)}
+            className={cn(
+              "rounded-lg px-4 py-1.5 text-xs font-bold cursor-pointer flex items-center gap-1.5",
+              view === id ? "bg-card text-foreground! shadow-sm" : "text-muted-foreground! hover:text-foreground!"
+            )}
+          >
+            {label}
+            {id === "sharing" && waiting > 0 && (
+              <span aria-label={`${waiting} new`} className="min-w-4.5 h-4.5 px-1 rounded-full bg-indigo-600 text-white text-[10px] flex items-center justify-center">
+                {waiting > 99 ? "99+" : waiting}
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+      {view === "sharing" ? (
+        <TradeSharing overview={overview} failed={failed} refresh={refresh} inviteCode={inviteCode} onInviteUsed={inviteUsed} />
+      ) : (
+        <TipChatThreads />
+      )}
+    </div>
+  );
+}
+
+function TipChatThreads() {
   const router = useRouter();
   const [chatInput, setChatInput] = useState("");
   const [activeProfileId, setActiveProfileId] = useState(null);

@@ -596,12 +596,57 @@ class WatchlistEntry(Base):
 # --- Chat --------------------------------------------------------------------
 
 class ChatRoom(Base):
-    """Chat room (e.g. 'general', 'signals-room')."""
+    """Chat room (e.g. 'general', 'signals-room').
+
+    Trade Sharing rooms (ids prefixed "ts_") also use the nullable columns
+    below; who may read or post is decided by `ChatRoomMember`.
+    """
     __tablename__ = "chat_rooms"
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    kind: Mapped[str | None] = mapped_column(String(16), nullable=True)  # group | direct
+    owner_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # "<low user id>:<high user id>" so two people only ever get one private room.
+    direct_key: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (Index("uq_chat_rooms_direct_key", "direct_key", unique=True),)
+
+
+class ChatRoomMember(Base):
+    """Membership of a Trade Sharing room. No row = no access."""
+    __tablename__ = "chat_room_members"
+
+    room_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("chat_rooms.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    role: Mapped[str] = mapped_column(String(16))  # owner | admin | member | viewer
+    last_read_id: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ChatRoomInvite(Base):
+    """Email invitation to a Trade Sharing group. One row per (group, email)."""
+    __tablename__ = "chat_room_invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    room_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("chat_rooms.id", ondelete="CASCADE")
+    )
+    email: Mapped[str] = mapped_column(String(255), index=True)
+    role: Mapped[str] = mapped_column(String(16))
+    code_hash: Mapped[str] = mapped_column(String(64), index=True)  # sha256; code never stored
+    invited_by: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(16))  # pending | accepted | declined | revoked
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (UniqueConstraint("room_id", "email", name="uq_chat_invite_room_email"),)
 
 
 class ChatMessage(Base):

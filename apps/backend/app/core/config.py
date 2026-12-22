@@ -433,6 +433,8 @@ class Settings(BaseSettings):
     # deliver. Verify a domain in Brevo to use a branded no-reply@ later.
     email_from: str = "rikenjasoliya19@gmail.com"
     email_from_name: str = "Trade Palsar"
+    # Public web address used in links inside emails (group invitations).
+    app_public_url: str = "https://tradepalsar-theta.vercel.app"
 
 
 @lru_cache

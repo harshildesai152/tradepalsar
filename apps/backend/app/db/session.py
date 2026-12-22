@@ -135,6 +135,12 @@ async def init_models() -> None:
                 "ALTER TABLE watchlist DROP CONSTRAINT IF EXISTS uq_watchlist_user_symbol",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_watchlist_entry "
                 "ON watchlist(watchlist_id, symbol) WHERE watchlist_id IS NOT NULL",
+                # Trade Sharing groups / private chats (nullable, so old rooms are untouched)
+                "ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS kind VARCHAR(16)",
+                "ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS owner_id INTEGER",
+                "ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS direct_key VARCHAR(48)",
+                "ALTER TABLE chat_rooms ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_chat_rooms_direct_key ON chat_rooms(direct_key)",
             ]
             for stmt in additive:
                 await conn.execute(text(stmt))
