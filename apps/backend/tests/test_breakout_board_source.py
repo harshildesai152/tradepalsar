@@ -9,15 +9,18 @@ Three production symptoms are pinned here:
 2. A break the live scan has just found must be on the board on that scan,
    without waiting for the DB write that follows it.
 3. A stock the engine has NOT judged yet (its book still has no candles for
-   today, normal while ~200 symbols rehydrate after a restart) must keep its
-   stored row -- a retraction and "not looked at yet" are different things.
+   today, or its 09:15-10:15 zone is not exact yet -- both normal for a while
+   after a restart) must keep its stored row -- a retraction and "not looked at
+   yet" are different things.
 """
 from datetime import date, datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.api.payloads import _breakout_maps
+from app.engine.orchestrator import Orchestrator
 
 IST = ZoneInfo("Asia/Kolkata")
 TODAY = date(2026, 12, 21)
@@ -30,23 +33,25 @@ def _t(h, m, day=TODAY):
 class _Entry:
     """Stand-in for engine.breakout_filter's BreakoutEntry."""
 
-    def __init__(self, symbol, direction, t, high=102.0, low=100.0):
+    def __init__(self, symbol, direction, t, high=102.0, low=100.0, sp=80.0):
         self.symbol = symbol
         self.direction = direction
         self.breakout_time = t
         self.one_hour_high = high
         self.one_hour_low = low
+        self.one_hour_sp = sp
 
 
 class _Row:
     """Stand-in for a BreakoutEvent DB row."""
 
-    def __init__(self, symbol, direction, t, high=102.0, low=100.0):
+    def __init__(self, symbol, direction, t, high=102.0, low=100.0, sp=80.0):
         self.symbol = symbol
         self.direction = direction
         self.breakout_time = t
         self.one_hour_high = high
         self.one_hour_low = low
+        self.one_hour_sp = sp
 
 
 class _Book:
@@ -61,9 +66,15 @@ class _State:
 
 
 class _Orch:
-    def __init__(self, entries, scan_date, books=None):
+    """``zones``: stocks whose 09:15-10:15 zone is exact (default: all with a book)."""
+
+    def __init__(self, entries, scan_date, books=None, zones=None):
         self.state = _State(entries, scan_date)
         self.books = books or {}
+        self.instruments = [SimpleNamespace(symbol=s) for s in self.books]
+        self._breakout_zones = {s: (TODAY, 102.0, 100.0, 101.0) for s in (self.books if zones is None else zones)}
+
+    breakout_judged = Orchestrator.breakout_judged
 
 
 @pytest.fixture
@@ -142,6 +153,22 @@ async def test_unrehydrated_symbol_keeps_its_stored_row(db_rows):
 
     assert bo == {"WIPRO": "10:40 AM"}
     assert panel["WIPRO"]["sp_panel_eligible"] is True
+
+
+@pytest.mark.asyncio
+async def test_restart_does_not_blank_the_board_while_zones_are_unknown(db_rows):
+    """23 Dec 2026: after every restart the books were back within seconds but no
+    zone was exact until the stock's next tick, so the scan skipped all 209 stocks
+    and the page said "0 breakouts" for up to two minutes, with 83 on file."""
+    db_rows.append(_Row("WIPRO", "BREAKDOWN", _t(11, 3), sp=95.0))
+    db_rows.append(_Row("TCS", "BREAKOUT", _t(10, 16)))
+    books = {"WIPRO": _Book(TODAY), "TCS": _Book(TODAY)}
+    orch = _Orch([], TODAY, books=books, zones=["TCS"])   # TCS judged: no break
+
+    bo, bd, panel = await _breakout_maps(orch, TODAY)
+
+    assert bd == {"WIPRO": "11:03 AM"} and bo == {}
+    assert panel["WIPRO"]["one_hour_sp"] == 95.0
 
 
 @pytest.mark.asyncio

@@ -29,6 +29,7 @@ async def persist_for(event: str, orch) -> None:
         elif event == "sp_1h_final":
             await _persist_sp(orch, phase="FINAL")
         elif event == "breakout_filter":
+            await save_breakout_zones(orch)
             # Runs every 15s now. save_breakouts skips rows it already wrote, so
             # an unchanged scan touches the DB zero times -- and must not write
             # an app-log row either, or the quiet scans alone would add ~1200
@@ -49,6 +50,29 @@ async def persist_for(event: str, orch) -> None:
     except Exception:
         # Persistence must never take down the live engine.
         logger.exception("persist_for(%s) failed", event)
+
+
+BREAKOUT_ZONES_KEY = "bozones:"      # + ISO date; one small JSON row in system_settings per day
+
+
+async def save_breakout_zones(orch) -> None:
+    """Keep the day's exact 09:15-10:15 zones, so a restart judges the same stocks
+    against the same levels at once instead of waiting for their next tick."""
+    found = orch.dump_breakout_zones()
+    if found is None:
+        return
+    day, raw = found
+    try:
+        await repo.set_system_setting(f"{BREAKOUT_ZONES_KEY}{day.isoformat()}", raw)
+        await repo.prune_system_settings(BREAKOUT_ZONES_KEY, days=8)
+    except Exception:
+        orch._zones_unsaved = True       # the next scan tries again
+        logger.exception("saving breakout zones failed")
+
+
+async def load_breakout_zones(orch, day) -> int:
+    raw = await repo.get_system_setting(f"{BREAKOUT_ZONES_KEY}{day.isoformat()}")
+    return orch.load_breakout_zones(day, raw) if raw else 0
 
 
 async def _persist_sp(orch, phase: str) -> None:

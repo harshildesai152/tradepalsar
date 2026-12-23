@@ -14,6 +14,9 @@ import { buildWebSocketUrl } from "./useWebSocket";
  *   cz_update     -> the /api/cz event array
  *   sp_update     -> SP headline {finalized, active_timeframe, updated_at}
  *   oi_update     -> the /api/oi stocks array
+ *   board_prices  -> newest prices of the stocks on the Sector Scope board,
+ *                    every few seconds; read with useBoardPrices() so that
+ *                    pages without that board do not re-render for it
  *
  * Frames only fire when the engine state actually changes, so a flat market
  * sends nothing and consumers keep their last good values. The store is shared
@@ -32,6 +35,8 @@ const EMPTY = Object.freeze({
   feedSource: null,
   stocks: null,
   stocksUpdatedAt: null,
+  stocksBoard: null, // how fresh / complete the breakout board is (see /api/stocks "board")
+  stocksReceivedAt: 0, // Date.now() of the last stocks_update
   spFinalized: false,
   activeTimeframe: "1H", // from stocks_update or sp_update frames
   cz: null,
@@ -85,6 +90,8 @@ function handleMessage(event) {
       if (Array.isArray(data.stocks)) {
         snapshot.stocks = data.stocks;
         snapshot.stocksUpdatedAt = data.updated_at || snapshot.stocksUpdatedAt;
+        snapshot.stocksBoard = data.board || null;
+        snapshot.stocksReceivedAt = now.getTime();
         if (typeof data.sp_finalized === "boolean") snapshot.spFinalized = data.sp_finalized;
         if (typeof data.active_timeframe === "string") snapshot.activeTimeframe = data.active_timeframe;
         snapshot.lastUpdated = now;
@@ -112,9 +119,24 @@ function handleMessage(event) {
         emit();
       }
       break;
+    case "board_prices":
+      boardPrices = { ...data, receivedAt: now.getTime() };
+      priceListeners.forEach((cb) => cb());
+      break;
     default:
       break;
   }
+}
+
+// Latest board_prices frame. Kept apart from the snapshot: it changes every few
+// seconds and only the breakout board reads it. The socket itself is opened by
+// useFullStateWebSocket, which that page uses as well.
+let boardPrices = null;
+const priceListeners = new Set();
+
+function subscribePrices(cb) {
+  priceListeners.add(cb);
+  return () => priceListeners.delete(cb);
 }
 
 function ensureConnected() {
@@ -179,4 +201,8 @@ function subscribe(cb) {
 
 export function useFullStateWebSocket() {
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+}
+
+export function useBoardPrices() {
+  return useSyncExternalStore(subscribePrices, () => boardPrices, () => null);
 }

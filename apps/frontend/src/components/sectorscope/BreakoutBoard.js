@@ -4,9 +4,10 @@
 //
 // Shows every stock that has a REAL 1H-zone breakout (or breakdown) event
 // today. All numbers come from the backend /api/stocks payload (REST or the
-// /ws full-state push): breakout_time / breakdown_time are read from the
-// BreakoutEvent table, sp["1H"] from the SP engine, pct_change from the live
-// feed. Nothing is computed or invented here beyond sorting and counting.
+// /ws full-state push) and the small price frames between two pushes: break
+// times, 1H SP and zone range from the live scan, price and day % from the
+// feed. Nothing is computed or invented here beyond sorting and counting; a
+// value the backend does not know is a dash, never a zero.
 //
 // Rank and order: RANK is the order of appearance within the ACTIVE TAB --
 // earliest event is 1, and when several land in the same minute the one with
@@ -54,9 +55,41 @@ function timeToMinutes(t) {
 }
 
 function sp1h(stock) {
-  const v = stock?.sp?.["1H"];
+  const v = stock?.one_hour_sp;
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
+
+// What to say when the active tab has no rows: "no breakouts" is an answer the
+// board may only give once the server has really looked.
+function emptyBoard(board, { tracked, failed, now, plural }) {
+  const minutes = Math.floor(now / 60000 + 330) % 1440; // IST time of day
+  if (!tracked) {
+    return failed
+      ? { title: "The board could not be loaded", text: "The server is not answering. Trying again every few seconds." }
+      : { title: "Loading today's board", text: "Waiting for the first data from the server." };
+  }
+  if (board && board.phase !== "closed") {
+    if (board.phase === "pre" || (minutes < 616 && board.as_of)) {
+      return { title: "Today's board opens at 10:16 AM", text: "The first hour is still forming. Stocks appear here as they break out of it." };
+    }
+    if (!board.as_of) {
+      return { title: "No prices received today", text: "The market may be closed for a holiday. The board fills as soon as prices arrive." };
+    }
+    if (board.judged < board.tracked) {
+      return { title: `Checking stocks: ${board.judged} of ${board.tracked} done`, text: "Breaks appear here as soon as each stock's first hour is confirmed." };
+    }
+  }
+  return {
+    title: `No ${plural} in the 10:15–11:15 window`,
+    text: "Stocks appear here when a 1-minute candle closes beyond the 09:15–10:15 zone between 10:15 and 11:15 AM IST. No new stocks are added after 11:15.",
+  };
+}
+
+const CHIP_TONE = {
+  live: ["border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400", "bg-emerald-500 animate-pulse"],
+  warn: ["border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400", "bg-amber-500 animate-pulse"],
+  idle: ["border-border bg-secondary text-muted-foreground", "bg-muted-foreground/50"],
+};
 
 function fmtPrice(v) {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "—";
@@ -195,17 +228,17 @@ function StatBody({ badge, value, valueClass, meta, onClick, title }) {
   );
 }
 
-function StatEmpty() {
+function StatEmpty({ text }) {
   return (
     <StatBody
       badge={<div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground/60">—</div>}
       value={<span className="text-muted-foreground">—</span>}
-      meta={<span className="truncate text-[11px] font-semibold text-muted-foreground">None yet today</span>}
+      meta={<span className="truncate text-[11px] font-semibold text-muted-foreground">{text}</span>}
     />
   );
 }
 
-export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false }) {
+export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone: "idle", label: "Loading" }, now = 0, failed = false }) {
   const [mode, setMode] = useState("BO"); // "BO" | "BD" | "ALL"
   // Sectors are multi-select: [] means "all". Clicking a chip toggles it, so
   // PHARMA + IT + BANK can be watched together instead of one at a time.
@@ -273,13 +306,16 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
   // payload that actually carries the universe -- `tracked` > 0 -- and treat
   // whatever is on the board at that moment as history.
   const seenRef = useRef(null);
+  const seenDay = useRef(null);
   const freshTimer = useRef(null);
   const [freshKey, setFreshKey] = useState(null);
+  const tradeDate = sectors.board?.trade_date ?? null;
   useEffect(() => {
     const keys = events.map(eventKey);
-    if (seenRef.current === null) {
+    if (seenRef.current === null || seenDay.current !== tradeDate) {
       if (!tracked) return; // no universe yet -- nothing is "already seen"
       seenRef.current = new Set(keys);
+      seenDay.current = tradeDate; // a page left open overnight starts afresh
       return;
     }
     const added = keys.filter((k) => !seenRef.current.has(k));
@@ -296,7 +332,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
     setFreshKey(eventKey(latest));
     clearTimeout(freshTimer.current);
     freshTimer.current = setTimeout(() => setFreshKey(null), FRESH_MS);
-  }, [events, tracked]);
+  }, [events, tracked, tradeDate]);
   useEffect(() => () => clearTimeout(freshTimer.current), []);
 
   // Sector chips with counts for the active tab.
@@ -370,7 +406,12 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
       ? "text-emerald-600 dark:text-emerald-400"
       : "text-rose-600 dark:text-rose-400";
   const modeTint = isAll ? "bg-indigo-500/10" : mode === "BO" ? "bg-emerald-500/10" : "bg-rose-500/10";
-  const updated = fmtUpdated(sectors.updated_at);
+  // The time of the prices themselves, not of the server's last calculation.
+  const updated = fmtUpdated(sectors.board ? sectors.board.as_of : sectors.updated_at);
+  const [chipClass, dotClass] = CHIP_TONE[status.tone];
+  const empty = emptyBoard(sectors.board, {
+    tracked, failed, now, plural: isAll ? "events" : `${label.toLowerCase()}s`,
+  });
   const openChart = (e) =>
     window.open(`/sectorscope/charts?symbols=${encodeURIComponent(e.symbol)}&sector=${encodeURIComponent(e.sector)}`, "_blank");
 
@@ -383,11 +424,11 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
           <span
             className={cn(
               "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-black uppercase tracking-wider",
-              isLive ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "border-border bg-secondary text-muted-foreground"
+              chipClass
             )}
           >
-            <span className={cn("h-1.5 w-1.5 rounded-full", isLive ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground/50")} />
-            {isLive ? "Live" : "Snapshot"}
+            <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
+            {status.label}
           </span>
         </div>
         <p className="mt-1 text-xs font-medium text-muted-foreground">
@@ -435,7 +476,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               }
             />
           ) : (
-            <StatEmpty />
+            <StatEmpty text={tracked ? "None yet today" : "Waiting for data"} />
           )}
         </StatShell>
 
@@ -456,7 +497,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               }
             />
           ) : (
-            <StatEmpty />
+            <StatEmpty text={tracked ? "None yet today" : "Waiting for data"} />
           )}
         </StatShell>
 
@@ -479,7 +520,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               }
             />
           ) : (
-            <StatEmpty />
+            <StatEmpty text={tracked ? "None yet today" : "Waiting for data"} />
           )}
         </StatShell>
       </div>
@@ -621,14 +662,10 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
               </svg>
             </div>
             <p className="text-sm font-bold text-foreground">
-              {modeEvents.length
-                ? `No ${isAll ? "events" : `${label.toLowerCase()}s`} match this filter`
-                : `No ${isAll ? "events" : `${label.toLowerCase()}s`} in the 10:15–11:15 window`}
+              {modeEvents.length ? `No ${isAll ? "events" : `${label.toLowerCase()}s`} match this filter` : empty.title}
             </p>
             <p className="max-w-sm text-xs text-muted-foreground">
-              {modeEvents.length
-                ? "Clear the search or pick another sector."
-                : "Stocks appear here when a 1-minute candle closes beyond the 09:15–10:15 zone between 10:15 and 11:15 AM IST. No new stocks are added after 11:15."}
+              {modeEvents.length ? "Clear the search or pick another sector." : empty.text}
             </p>
           </div>
         ) : (
@@ -642,9 +679,9 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
                     <th className="px-3 py-3">Stock</th>
                     <th className="px-3 py-3">Sector</th>
                     <th className="px-3 py-3">{label} Time</th>
-                    <th className="px-3 py-3 text-right">LTP</th>
+                    <th className="px-3 py-3 text-right" title="Last traded price and the day's change against the previous close.">LTP</th>
                     <th className="px-3 py-3 text-right" title="09:15–10:15 zone: (High − Low) ÷ Low. Bar is relative to the widest zone in this tab.">Range %</th>
-                    <th className="py-3 pl-3 pr-5 text-right">1H SP</th>
+                    <th className="py-3 pl-3 pr-5 text-right" title="Strength of the first hour in the direction of the break: higher is stronger, for breakouts and breakdowns alike.">1H SP</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
@@ -803,7 +840,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, isLive = false 
         {/* Footer */}
         {updated && (
           <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3 text-[10px] font-black uppercase tracking-wider text-muted-foreground">
-            <span className="font-mono normal-case">Updated {updated} IST</span>
+            <span className="font-mono normal-case">Prices as of {updated} IST</span>
           </div>
         )}
       </div>

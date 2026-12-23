@@ -15,15 +15,17 @@ the user's instruction that they are separate subsystems.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
-from app.core.timeframes import CZ_START, IST, Timeframe
+from app.core.timeframes import CZ_START, IST, MARKET_CLOSE, Timeframe
 from app.engine.aggregator import SymbolCandleBook
 from app.engine.breakout_filter import build_breakout_filter
 from app.engine.sp_live import TF_SLOT, SpTracker, resolve_slots
 from app.engine.cz_engine import evaluate_symbol_cz, latest_cz_per_number, same_cz_zone
+from app.engine.prev_close import PrevCloses
 from app.engine.sector_scope import (
     compute_sector_strength,
     determine_market_direction,
@@ -143,6 +145,8 @@ class Orchestrator:
         self._oi_lock = threading.Lock()
         # Exact first-hour SP candles from the exchange's day OHLC (live ticks).
         self.sp_tracker = SpTracker()
+        # Previous closes behind the Sector Scope board's day %.
+        self.prev_closes = PrevCloses()
 
     # --- ingestion ------------------------------------------------------------
 
@@ -379,11 +383,16 @@ class Orchestrator:
                 # this stock's own ticks have moved past 10:15. Until then ticks
                 # of 10:10-10:15 may still be on the way and the high / low can
                 # still widen; freezing early kept the narrower zone all day.
+                # After the session no tick will come: a restart in the evening
+                # takes the slot saved in the morning if the feed reached 10:15.
                 live = self.sp_tracker.live(sym)
-                if live is None or live[4] < slot_close(today, i):
+                passed = live is not None and live[4] >= slot_close(today, i)
+                over = now.astimezone(IST).time() > MARKET_CLOSE and not (r.get("stale") or [True])[-1]
+                if not passed and not over:
                     continue
             zone = (slot[1], slot[2], slot[3])  # (o, h, l, c) -> high, low, close
             self._breakout_zones[sym] = (today, *zone)
+            self._zones_unsaved = True
             out[sym] = zone
 
         total = len(self.instruments)
@@ -398,6 +407,69 @@ class Orchestrator:
             else:
                 logger.info("breakout zones: all %d exact", total)
         return out
+
+    # Zones added since the last save (see dump_breakout_zones).
+    _zones_unsaved = False
+
+    def dump_breakout_zones(self) -> tuple[date, str] | None:
+        """(day, JSON) of today's exact zones when there are new ones to save."""
+        if not self._zones_unsaved:
+            return None
+        self._zones_unsaved = False
+        zones = dict(self._breakout_zones)
+        day = max(z[0] for z in zones.values())
+        return day, json.dumps({s: z[1:] for s, z in zones.items() if z[0] == day}, separators=(",", ":"))
+
+    def load_breakout_zones(self, day: date, raw: str) -> int:
+        """Restore zones saved earlier in `day`. Without them a restart left every
+        stock unjudged until its next tick, and the board stayed empty."""
+        n = 0
+        for sym, v in json.loads(raw or "{}").items():
+            high, low, close = (float(x) for x in v)
+            if high >= low > 0:
+                self._breakout_zones.setdefault(sym, (day, high, low, close))
+                n += 1
+        return n
+
+    def breakout_judged(self, symbol: str, day: date) -> bool:
+        """Did the scan really look at this stock on `day`? It skips a stock whose
+        09:15-10:15 zone is not exact yet or whose book is still on another day;
+        "skipped" must not be shown as "no break"."""
+        zone, book = self._breakout_zones.get(symbol), self.books.get(symbol)
+        return zone is not None and zone[0] == day and book is not None and book.trading_date == day
+
+    # Ticks are folded into minutes in exchange order, but a minute is closed by
+    # the clock. A stock's minute is complete once we have processed one of its
+    # trades from after it; a stock that rarely trades is complete once the whole
+    # feed is past it by more than the 5s cycle that stores leftover ticks.
+    OWN_TICK_MARGIN = timedelta(seconds=2)
+    FEED_MARGIN = timedelta(seconds=6)
+    FEED_SILENT = timedelta(seconds=60)
+    _feed_mark: tuple = (None, None)     # (newest trade seen by the last scan, when it last moved)
+
+    def _settled(self, now: datetime):
+        """symbol -> (complete up to, newest trade) for ``detect_breakout``; None when
+        there is no live feed today yet (just restarted, replay)."""
+        tracker = getattr(self, "sp_tracker", None)
+        newest = getattr(tracker, "feed_last", None)
+        if newest is None or newest.astimezone(IST).date() != now.date():
+            return None
+        if newest != self._feed_mark[0]:
+            self._feed_mark = (newest, now)
+        # Feed down (REST prices take over), or the session is over: nothing more is
+        # on its way, so no margin. Only the minute it stopped in stays unfinished.
+        down = self.feed_source == "rest_fallback" or now - self._feed_mark[1] > self.FEED_SILENT
+        whole_feed = newest if down else newest - self.FEED_MARGIN
+
+        def reach(symbol: str) -> tuple[datetime, datetime]:
+            own = tracker.live(symbol)
+            upto = max(whole_feed, own[4] - self.OWN_TICK_MARGIN) if own is not None else whole_feed
+            return upto, newest
+
+        return reach
+
+    # Breaks found by the last scan: (symbol, direction) -> time.
+    _last_breaks: dict = {}
 
     # The regular 15s scan and the quick one can fire together, and both write
     # the breakout caches.
@@ -419,7 +491,7 @@ class Orchestrator:
 
     def _scan_breakouts(self) -> bool:
         """Refresh state.breakout_filter; True when the set of breaks moved."""
-        before = {(e.symbol, e.direction): e.breakout_time for e in self.state.breakout_filter}
+        before = self._last_breaks
         first_today = self.state.breakout_scan_date != datetime.now(IST).date()
         triples = [
             (inst.symbol, inst.sector, self._sector_is_bearish.get(inst.sector, False))
@@ -434,6 +506,7 @@ class Orchestrator:
             trading_date=today,
             zones=self._exact_first_hour_zones(now),
             require_exact_zone=True,
+            settled=self._settled(now),
         )
         # Record that the engine has now judged today, even when the scan found
         # nothing: "no breaks yet" is a real answer and the payload builder must
@@ -441,7 +514,12 @@ class Orchestrator:
         self.state.breakout_scan_date = today
 
         after = {(e.symbol, e.direction): e.breakout_time for e in self.state.breakout_filter}
+        self._last_breaks = after
         if not first_today:
+            gone = [k for k in before if k not in after]
+            if gone:
+                logger.info("breakout board: %d withdrawn (candle or zone corrected): %s", len(gone),
+                            ", ".join(f"{s} {before[(s, d)].astimezone(IST):%H:%M}" for s, d in gone[:15]))
             # One line per new break with the delay a trader would feel.
             new = [k for k in after if k not in before]
             if len(new) > 15:       # books just reloaded after a restart
@@ -453,6 +531,29 @@ class Orchestrator:
                             sym, direction, t.astimezone(IST).strftime("%H:%M"),
                             (datetime.now(IST) - t).total_seconds())
         return after != before
+
+    # --- live prices for the Sector Scope board -------------------------------
+
+    def newest_price(self, symbol: str) -> tuple[float | None, datetime | None]:
+        """(price, trade time) of the last trade we know for a stock.
+
+        ``last_prices`` is the close of the last finished minute, so it runs up to
+        a minute behind the day % (which reads every tick). The tracker has each
+        stock's newest trade. While prices come from REST it is the older one."""
+        lv = self.sp_tracker.live(symbol)
+        price = self.last_prices.get(symbol) or None
+        if lv is not None and (self.feed_source != "rest_fallback" or not price):
+            return lv[3], lv[4]
+        return price, None
+
+    def day_open(self, symbol: str, day: date) -> float | None:
+        """Today's opening price: the exchange's, else that of our first candle."""
+        if self.sp_tracker.trade_date == day:
+            known = self.sp_tracker.live(symbol) or next((c for c in self.sp_tracker.slots(symbol) if c), None)
+            if known:
+                return known[0]
+        book = self.books.get(symbol)
+        return book.day_open(day) if book is not None else None
 
     # --- Part 4: Consolidation Zone (independent) -----------------------------
 

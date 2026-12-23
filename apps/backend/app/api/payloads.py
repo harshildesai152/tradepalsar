@@ -8,6 +8,7 @@ carries is exactly what ``GET /api/*`` would return for the same state.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,7 @@ from app.db.models import BreakoutEvent
 from app.db.session import get_sessionmaker
 
 _IST = ZoneInfo("Asia/Kolkata")
+logger = logging.getLogger(__name__)
 
 # Maps the uppercase sector strings stored in instruments to the short sector_id
 # keys expected by the frontend.
@@ -54,10 +56,14 @@ def event_belongs_to_day(event_time_ist: datetime | None, day) -> bool:
 
 
 def breakout_panel_fields(
-    high: float | None, low: float | None, event_time_ist: datetime | None
+    high: float | None, low: float | None, event_time_ist: datetime | None, sp: float | None = None
 ) -> dict:
     """1H SP Breakout Panel fields for one BreakoutEvent row.
 
+    - ``one_hour_sp``: 1H SP in the direction of the break -- LONG for a breakout,
+      SHORT for a breakdown. (``sp["1H"]`` of the row is the SP Structure value: it
+      follows the stock's first 5M candle, so a stock that opened red and then broke
+      out read 5 there when its breakout SP is 95.)
     - ``one_hour_range_pct``: size of the 09:15-10:15 zone as a % of its low,
       ``(high - low) / low * 100`` rounded to 2 dp. ``None`` if unusable.
     - ``sp_panel_eligible``: the event's candle closed after 10:15 and no later
@@ -83,6 +89,7 @@ def breakout_panel_fields(
         "one_hour_high": high,
         "one_hour_low": low,
         "one_hour_range_pct": range_pct,
+        "one_hour_sp": sp,
         "sp_panel_eligible": eligible,
     }
 
@@ -116,12 +123,13 @@ async def _breakout_maps(orch, today) -> tuple[dict, dict, dict]:
     reaches the screen on the scan that found it instead of a write later.
 
     The DB is still the fallback, per symbol, for the one case the live scan
-    cannot answer: a restart. Its books rehydrate over several minutes through a
-    rate-limited broker API, and a symbol whose book does not yet hold today's
-    candles has not been judged at all -- dropping its row would blank real
-    events off the board. So a DB row survives only while the engine has no
-    today-book for that symbol; once it has one, the engine's verdict wins,
-    including a verdict of "no break".
+    cannot answer: a restart. A symbol whose book does not hold today's candles
+    yet, or whose 09:15-10:15 zone is not exact yet, is SKIPPED by the scan --
+    it has not been judged at all, and dropping its row would blank real events
+    off the board (23 Dec 2026: "0 breakouts" for up to two minutes after every
+    restart, with 83 on file). So a DB row survives until the engine has judged
+    that symbol (``Orchestrator.breakout_judged``); from then on the engine's
+    verdict wins, including a verdict of "no break".
     """
     breakout_by_sym: dict[str, str] = {}
     breakdown_by_sym: dict[str, str] = {}
@@ -141,17 +149,14 @@ async def _breakout_maps(orch, today) -> tuple[dict, dict, dict]:
             else:
                 breakdown_by_sym[e.symbol] = _fmt_event_time(t_ist)
             panel_by_sym[e.symbol] = breakout_panel_fields(
-                e.one_hour_high, e.one_hour_low, t_ist
+                e.one_hour_high, e.one_hour_low, t_ist, e.one_hour_sp
             )
 
-    # Once every tracked stock's book holds today's candles, the engine has
-    # judged them all and each stored row would be ignored below. Skip the read,
-    # so a new break does not wait on a database round-trip to reach the screen.
+    # Once the engine has judged every tracked stock, each stored row would be
+    # ignored below. Skip the read, so a new break does not wait on a database
+    # round-trip to reach the screen.
     insts = getattr(orch, "instruments", None) or []
-    all_books = getattr(orch, "books", {}) or {}
-    if scanned_today and insts and all(
-        (b := all_books.get(i.symbol)) is not None and b.trading_date == today for i in insts
-    ):
+    if scanned_today and insts and all(orch.breakout_judged(i.symbol, today) for i in insts):
         return breakout_by_sym, breakdown_by_sym, panel_by_sym
 
     try:
@@ -162,32 +167,85 @@ async def _breakout_maps(orch, today) -> tuple[dict, dict, dict]:
                 .scalars()
                 .all()
             )
-        books = getattr(orch, "books", {}) or {}
         for ev in rows:
             if ev.symbol in live_symbols:
                 continue  # live scan already answered for this stock
             if not event_belongs_to_day(ev.breakout_time, today):
                 continue
-            if scanned_today:
-                book = books.get(ev.symbol)
-                if book is not None and book.trading_date == today:
-                    # The engine looked at today's candles for this stock and
-                    # reported no break: the row is a retraction, not news.
-                    continue
+            if scanned_today and orch.breakout_judged(ev.symbol, today):
+                # The engine looked at today's candles for this stock and
+                # reported no break: the row is a retraction, not news.
+                continue
             t_ist = ev.breakout_time.astimezone(_IST)
             if ev.direction == "BREAKOUT":
                 breakout_by_sym[ev.symbol] = _fmt_event_time(t_ist)
             else:
                 breakdown_by_sym[ev.symbol] = _fmt_event_time(t_ist)
             panel_by_sym[ev.symbol] = breakout_panel_fields(
-                ev.one_hour_high, ev.one_hour_low, t_ist
+                ev.one_hour_high, ev.one_hour_low, t_ist, ev.one_hour_sp
             )
     except Exception:
         # Non-fatal: a DB blip must not blank the board. The live scan's own
         # rows (already collected above) still go out.
-        pass
+        logger.warning("breakout board: stored breaks unreadable, showing the live scan only", exc_info=True)
 
     return breakout_by_sym, breakdown_by_sym, panel_by_sym
+
+
+# --- Sector Scope board: how fresh, how complete, and its prices --------------
+
+
+def _board_price(orch, symbol: str, today) -> tuple[float | None, float | None]:
+    """(newest price, day % against the previous close); None where unknown."""
+    price, _at = orch.newest_price(symbol)
+    if not price:
+        return None, None
+    return round(price, 2), orch.prev_closes.change_pct(symbol, price, orch.day_open(symbol, today), today)
+
+
+def board_status(orch, now: datetime) -> dict:
+    """What the page needs to say honestly how live it is.
+
+    - ``phase``    pre | open | auction | closed (exchange session, IST)
+    - ``as_of``    time of the newest price in the engine, today; None before the first
+    - ``delay_s``  how far that is behind the clock; only while trading runs
+    - ``judged``   stocks the scan has really looked at, of ``tracked``
+    """
+    from app.engine.sector_flux import session_phase
+
+    now = now.astimezone(_IST)
+    today = now.date()
+    phase = session_phase(now) if now.weekday() < 5 else "closed"
+    as_of = orch.last_candle_at if orch.feed_source == "rest_fallback" else orch.sp_tracker.feed_last
+    if as_of is None or as_of.astimezone(_IST).date() != today:
+        # nothing live yet (just restarted): the newest stored minute
+        ends = [b.latest_minute_end() for b in list(orch.books.values()) if b.trading_date == today]
+        as_of = datetime.combine(today, max(ends), tzinfo=_IST) if ends else None
+    return {
+        "trade_date": today.isoformat(),
+        "phase": phase,
+        "as_of": as_of.astimezone(_IST).isoformat(timespec="seconds") if as_of else None,
+        "delay_s": max(0, int((now - as_of).total_seconds())) if as_of and phase == "open" else None,
+        "judged": sum(1 for i in orch.instruments if orch.breakout_judged(i.symbol, today)),
+        "tracked": len(orch.instruments),
+    }
+
+
+def build_board_prices(orch, now: datetime) -> dict:
+    """The small frame between two full pushes: newest price and day % of the
+    stocks on the board, as {symbol: [price, day %]}."""
+    now = now.astimezone(_IST)
+    today = now.date()
+    prices = {}
+    for e in list(orch.state.breakout_filter):
+        t = e.breakout_time.astimezone(_IST)
+        if t.date() == today and SP_PANEL_WINDOW_START < t.time() <= SP_PANEL_WINDOW_END:
+            price, pct = _board_price(orch, e.symbol, today)
+            if price is not None:
+                prices[e.symbol] = [price, pct]
+    status = board_status(orch, now)
+    return {"event": "board_prices", "as_of": status["as_of"], "delay_s": status["delay_s"],
+            "phase": status["phase"], "prices": prices}
 
 
 async def build_stocks_payload(orch, sector: str | None = None) -> dict:
@@ -195,6 +253,8 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
 
     ``sector`` is the raw query value (case-insensitive); ``None`` returns the
     full universe. Never raises -- an empty ``stocks`` list means "none match".
+    Plain JSON types only (times are IST ISO strings), so callers can send it
+    without the generic datetime walk, which cost four times the build itself.
     """
     # Per-stock SP values from the latest SP snapshot, keyed by symbol.
     sp_by_symbol: dict[str, dict] = {}
@@ -207,7 +267,8 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
 
     # Today's breakout / breakdown events, live engine first (see
     # _breakout_maps for why the DB alone is not enough).
-    today = datetime.now(_IST).date()
+    now = datetime.now(_IST)
+    today = now.date()
     breakout_by_sym, breakdown_by_sym, panel_by_sym = await _breakout_maps(orch, today)
 
     wanted = sector.upper() if sector else None
@@ -225,6 +286,7 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
         sp = sp_by_symbol.get(inst.symbol, {})
         ltp = orch.last_prices.get(inst.symbol, 0.0)
         chg = round(orch.pct_changes.get(inst.symbol, 0.0), 2)
+        live_price, day_change = _board_price(orch, inst.symbol, today)
 
         stock_rows.append(
             {
@@ -240,6 +302,11 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
                 # aliases consumed by Watchlist / Sector Scope / SP Breakout Panel
                 "ltp": ltp,
                 "chg": chg,
+                # Sector Scope board: the newest trade and its change against the
+                # previous close. (pct_change above runs from the 09:15 open and
+                # feeds the engine; it is not the day % a broker shows.)
+                "live_price": live_price,
+                "day_change_pct": day_change,
                 "sp": sp,
                 "sector_rank": rank_by_symbol.get(inst.symbol),
                 "breakout_time": breakout_by_sym.get(inst.symbol),
@@ -260,7 +327,8 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
         "sector": wanted,
         "sp_finalized": orch.state.sp_finalized,
         "active_timeframe": orch.state.sp_view.get("active_timeframe"),
-        "updated_at": orch.state.updated_at,
+        "updated_at": to_ist(orch.state.updated_at).isoformat() if orch.state.updated_at else None,
+        "board": board_status(orch, now),
         "stocks": stock_rows,
     }
 

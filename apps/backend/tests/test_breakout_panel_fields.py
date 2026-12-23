@@ -57,6 +57,7 @@ def test_no_event_defaults():
         "one_hour_high": None,
         "one_hour_low": None,
         "one_hour_range_pct": None,
+        "one_hour_sp": None,
         "sp_panel_eligible": False,
     }
 

@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.api.payloads import (
@@ -60,13 +61,16 @@ async def all_stocks(request: Request, sector: str | None = None):
 
     Each row includes: symbol, name, sector, sector_id, is_nifty, is_liquid,
     category, last_price, pct_change, ltp, chg, sp, sector_rank,
-    breakout_time, breakdown_time, m5, m10, m15, m30, m60.
+    breakout_time, breakdown_time, m5, m10, m15, m30, m60, and for the Sector
+    Scope board: live_price, day_change_pct (against the previous close),
+    one_hour_high / low / range_pct, one_hour_sp, sp_panel_eligible.
+    ``board`` says how fresh and how complete the board is (payloads.board_status).
     """
     orch = _orch(request)
     payload = await build_stocks_payload(orch, sector=sector)
     if payload["sector"] and not payload["stocks"]:
         raise HTTPException(404, f"No stocks for sector '{sector}'")
-    return payload
+    return JSONResponse(payload)        # plain types: skips the generic encoder
 
 
 @router.get("/indices", tags=["Market"])

@@ -2489,6 +2489,32 @@ async def load_candle_price_range(
     return out
 
 
+async def load_prev_session_closes(before: date) -> dict[str, float]:
+    """{symbol: closing price} of the last stored session before `before`.
+
+    Reads that session's last half hour only (a few thousand rows, no ORM objects)."""
+    from app.engine.sector_flux import closing_prices
+
+    sm = get_sessionmaker()
+    async with sm() as session:
+        prev = (
+            await session.execute(
+                select(func.max(models.Candle1m.trade_date)).where(models.Candle1m.trade_date < before)
+            )
+        ).scalar_one_or_none()
+        if prev is None:
+            return {}
+        rows = (
+            await session.execute(
+                select(models.Candle1m.symbol, models.Candle1m.start, models.Candle1m.close).where(
+                    models.Candle1m.trade_date == prev,
+                    models.Candle1m.start >= to_ist(datetime.combine(prev, time(15, 0))),
+                )
+            )
+        ).all()
+    return closing_prices(rows)
+
+
 async def load_latest_session_candles() -> tuple[date | None, list[Candle]]:
     """Candles for the most recent trade_date that HAS candles (today if it has
     them, else the last session -- e.g. Friday's on a weekend), bounded to the

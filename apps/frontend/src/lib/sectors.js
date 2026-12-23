@@ -40,8 +40,10 @@ export function buildSectorsFromStocks(stocks, meta = {}) {
       rank: stock.sector_rank || map[key].stocks.length + 1,
       symbol: stock.symbol,
       name: stock.name,
-      ltp: stock.last_price,
-      chg: stock.pct_change,
+      // The newest trade and its change against the previous close; null = unknown, shown as a dash.
+      // (undefined only while a backend from before Dec 2026 answers, i.e. during a deploy.)
+      ltp: stock.live_price !== undefined ? stock.live_price : stock.last_price,
+      chg: stock.day_change_pct !== undefined ? stock.day_change_pct : stock.pct_change,
       sp: stock.sp,
       category: stock.category,
       bias: stock.bias,
@@ -51,6 +53,8 @@ export function buildSectorsFromStocks(stocks, meta = {}) {
       one_hour_high: stock.one_hour_high ?? null,
       one_hour_low: stock.one_hour_low ?? null,
       one_hour_range_pct: stock.one_hour_range_pct ?? null,
+      // 1H SP in the direction of the break (LONG for a breakout, SHORT for a breakdown)
+      one_hour_sp: stock.one_hour_sp !== undefined ? stock.one_hour_sp : stock.sp?.["1H"] ?? null,
       sp_panel_eligible: stock.sp_panel_eligible === true,
       initials: stock.symbol.slice(0, 2).toUpperCase(),
       logoBg: getLogoBg(stock.symbol)
@@ -70,5 +74,41 @@ export function buildSectorsFromStocks(stocks, meta = {}) {
     sp_finalized: meta.sp_finalized,
     updated_at: meta.updated_at,
     count: meta.count,
+    board: meta.board ?? null,
   });
+}
+
+// The chip beside the board's title. It never says "Live" when the newest price is old.
+export function boardState(board, { reachable, now }) {
+  if (!reachable) return { tone: "warn", label: "Reconnecting" };
+  if (!board) return { tone: "idle", label: "Loading" };
+  if (board.phase === "closed") return { tone: "idle", label: "Market closed" };
+  if (board.phase === "pre") return { tone: "idle", label: "Pre-open" };
+  if (board.phase === "auction") return { tone: "idle", label: "Closing auction" };
+  if (board.delay_s == null) return { tone: "warn", label: "No live prices" };
+  const behind = board.delay_s + Math.max(0, now - board.receivedAt) / 1000;
+  if (behind > 60) return { tone: "warn", label: `Delayed ${Math.round(behind / 60)} min` };
+  return { tone: "live", label: "Live" };
+}
+
+// Put a small price frame ({ as_of, prices: { SYMBOL: [price, day %] } }, pushed every few
+// seconds) on the last full payload. The newer message wins, also for the status chip.
+export function withBoardPrices(sectors, frame) {
+  const board = sectors.board;
+  if (!board || !frame?.prices || frame.receivedAt <= board.receivedAt) return sectors;
+  const out = {
+    ...sectors,
+    board: { ...board, as_of: frame.as_of, delay_s: frame.delay_s, phase: frame.phase, receivedAt: frame.receivedAt },
+  };
+  Object.entries(sectors).forEach(([key, sec]) => {
+    if (!Array.isArray(sec?.stocks) || !sec.stocks.some((s) => frame.prices[s.symbol])) return;
+    out[key] = {
+      ...sec,
+      stocks: sec.stocks.map((s) => {
+        const p = frame.prices[s.symbol];
+        return p ? { ...s, ltp: p[0], chg: p[1] } : s;
+      }),
+    };
+  });
+  return out;
 }

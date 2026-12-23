@@ -21,7 +21,7 @@ order and fold them into whatever interval is asked for.
 from __future__ import annotations
 
 import threading
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from app.core.timeframes import HOUR_CANDLES, IST, MARKET_OPEN, TIMEFRAME_MINUTES, Timeframe
 from app.models.domain import Candle
@@ -298,6 +298,23 @@ class SymbolCandleBook:
                 return minutes[i:]
         return [c for c in self._current_day_minutes() if _ist_time(c.end) > t]
 
+    def is_exact(self, start: datetime) -> bool:
+        """Did the broker (getCandleData) write this minute, rather than our ticks?"""
+        with self._lock:
+            return start in self._exact
+
+    def unsettled(self, upto: datetime) -> int:
+        """How many of the newest minutes may still change: they end after `upto`
+        (the time our tick processing has reached) and are not the broker's own."""
+        n = 0
+        with self._lock:
+            for c in reversed(self._minutes):
+                if c.end <= upto:
+                    break
+                if c.start not in self._exact:
+                    n += 1
+        return n
+
     def latest_minute_end(self) -> time | None:
         """IST end time of the newest 1-min candle (the book's data clock).
 
@@ -307,6 +324,16 @@ class SymbolCandleBook:
         with self._lock:
             last = self._minutes[-1] if self._minutes else None
         return _ist_time(last.end) if last else None
+
+    def day_open(self, day: date) -> float | None:
+        """Open of `day`'s first stored minute; None when it does not start at 09:15."""
+        import bisect
+
+        start = IST.localize(datetime.combine(day, MARKET_OPEN))
+        with self._lock:
+            i = bisect.bisect_left(self._minutes, start, key=lambda c: c.start)
+            first = self._minutes[i] if i < len(self._minutes) else None
+        return first.open if first is not None and first.start < start + timedelta(minutes=5) else None
 
     def day_high_low(self) -> tuple[float, float] | None:
         """(high, low) across all stored minutes -- the book's view of the day.

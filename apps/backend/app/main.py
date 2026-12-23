@@ -119,6 +119,13 @@ async def _consume_feed(app: FastAPI) -> None:
         except Exception:
             logger.exception("replay full-universe load failed (keeping sample)")
 
+    # Sector Scope board: previous closes, and its prices every few seconds.
+    # Started before the recompute below, which takes 1-2 min on the small instance.
+    from app.services.breakout_board import BoardFeed
+
+    app.state.tasks.append(asyncio.create_task(
+        BoardFeed(orch, source, manager, settings.persistence_enabled).run()))
+
     if settings.persistence_enabled:
         from app.db import persistence, repository
 
@@ -299,22 +306,32 @@ async def _consume_feed(app: FastAPI) -> None:
                     logger.info("CZ merged/ratcheted from DB for %d symbols", added)
         except Exception:
             logger.exception("CZ DB restore failed (continuing with empty CZ)")
-        # Breakout filter DB restore: past the 10:15-11:00 window the list is
-        # frozen and recomputing with a flipped sector direction is unreliable.
-        # DB rows recorded the correct direction at detection time.
+        # Breakout filter DB restore, only for stocks the recompute above could not
+        # judge (no exact 09:15-10:15 zone yet). For the others its answer stands:
+        # the table is never cleaned, so it also holds breaks that were withdrawn
+        # when a candle or zone was corrected, and they used to come back here.
         try:
             from datetime import datetime as _dt4
             from app.core.timeframes import IST as _IST4, BREAKOUT_WINDOW_END as _BWE4
+            from app.engine.breakout_filter import rank_breakouts as _rank4
 
-            if _dt4.now(_IST4).time() >= _BWE4:
+            _now4 = _dt4.now(_IST4)
+            if _now4.time() >= _BWE4:
                 db_bf = await repository.load_breakouts()
-                if db_bf:
-                    for _bfe in db_bf:
-                        _lp = orch.last_prices.get(_bfe.symbol)
-                        if _lp:
-                            _bfe.current_price = _lp
-                    orch.state.breakout_filter = db_bf
-                    logger.info("Breakout filter restored from DB (%d entries)", len(db_bf))
+                _found = {e.symbol for e in orch.state.breakout_filter}
+                _kept = [e for e in db_bf if e.symbol not in _found
+                         and not orch.breakout_judged(e.symbol, _now4.date())]
+                _gone = [e.symbol for e in db_bf if e.symbol not in _found
+                         and orch.breakout_judged(e.symbol, _now4.date())]
+                for _bfe in _kept:
+                    _bfe.current_price = orch.last_prices.get(_bfe.symbol) or _bfe.current_price
+                if _kept:
+                    orch.state.breakout_filter = _rank4([*orch.state.breakout_filter, *_kept])
+                logger.info(
+                    "Breakout filter after restart: %d from the stored candles, %d kept from the "
+                    "DB (not judged yet), %d withdrawn rows left out: %s",
+                    len(_found), len(_kept), len(_gone), ", ".join(_gone[:15]) or "-",
+                )
         except Exception:
             logger.exception("breakout filter DB restore failed (continuing with recomputed)")
 
@@ -718,18 +735,17 @@ async def _consume_feed(app: FastAPI) -> None:
                 from app.core.jsonresponse import to_ist_jsonable
 
                 if state_changed:
-                    stocks = await build_stocks_payload(orch)
+                    stocks = await build_stocks_payload(orch)      # plain JSON types already
                     await manager.broadcast(
-                        to_ist_jsonable(
-                            {
-                                "event": "stocks_update",
-                                "updated_at": state_ts,
-                                "count": stocks["count"],
-                                "sp_finalized": stocks["sp_finalized"],
-                                "active_timeframe": stocks["active_timeframe"],
-                                "stocks": stocks["stocks"],
-                            }
-                        )
+                        {
+                            "event": "stocks_update",
+                            "updated_at": stocks["updated_at"],
+                            "count": stocks["count"],
+                            "sp_finalized": stocks["sp_finalized"],
+                            "active_timeframe": stocks["active_timeframe"],
+                            "board": stocks["board"],
+                            "stocks": stocks["stocks"],
+                        }
                     )
                     # The CZ rows hold datetimes; the broadcaster's json.dumps
                     # rejected them ("payload not serializable (cz_update)"), so
@@ -2063,6 +2079,14 @@ async def lifespan(app: FastAPI):
                 _day -= _td_sp(days=1)
         except Exception:
             logger.exception("SP slots restore failed (continuing)")
+        try:
+            from app.db.persistence import load_breakout_zones
+
+            _n = await load_breakout_zones(orch, _dt_sp.now(_IST_SP).date())
+            if _n:
+                logger.info("Breakout zones restored from DB: %d", _n)
+        except Exception:
+            logger.exception("breakout zones restore failed (continuing)")
 
     # The scheduler runs jobs in a worker THREAD (no event loop there), so the
     # broadcast must be marshalled onto the main loop via call_soon_threadsafe --
