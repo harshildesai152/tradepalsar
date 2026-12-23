@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
-import { num, fmt, timeOf, atmIdx } from '../utils/buildupEngine';
+import React, { memo, useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
+import { num, fmt, timeOf, pctTxt, clamp } from '../utils/buildupEngine';
 import { attachScrollFix } from '../utils/scrollFix';
 
 const SIDES = [
@@ -11,6 +11,8 @@ const SIDES = [
   ['net', 'Net', 'Net = Put − Call (green: put build-up leads, red: call build-up leads)'],
   ['total', 'Total', 'Total = Put + Call (overall OI added or cut, no direction)'],
 ];
+// Which figures a cell shows: c = call, p = put, n = put − call, t = put + call.
+const SIDE_KEYS = { call: ['c'], put: ['p'], split: ['c', 'p'], net: ['n'], total: ['t'] };
 const BUCKETS = [
   [1, '3M'],
   [5, '15M'],
@@ -22,7 +24,7 @@ const RANGES = [
   [5, '±5'],
   [10, '±10'],
   [15, '±15'],
-  [22, 'All'],
+  [22, '±22'],
 ];
 
 /* ---------- Spike highlighting (display only) ----------
@@ -48,89 +50,106 @@ const SENS_OPTS = [
 ];
 const TIER_NAME = ['Normal', 'Active', 'Strong', 'Spike'];
 
+/** Longer columns need a bigger jump: the thresholds above are for 15 minutes. */
+const scaleOf = (minutes) => clamp(Math.sqrt(minutes / 15), 0.6, 3);
+
 const median = (a) => {
   if (!a.length) return 0;
   const s = [...a].sort((x, y) => x - y);
   const m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
-const clampN = (x, a, b) => Math.max(a, Math.min(b, x));
+const combine = (sd, c, p) => (sd === 'c' ? c : sd === 'p' ? p : sd === 't' ? p + c : p - c);
 
-function scoreGrid({ D, cols, rows, cumM, minutes, sens, val, missing, afterGap, full }) {
-  const cfg = SENS[sens] || SENS.med;
-  const cells = { c: {}, p: {}, n: {}, t: {} };
-  const meta = [];
-  const sides = ['c', 'p', 'n', 't'];
-  rows.forEach((i) => sides.forEach((sd) => (cells[sd][i] = [])));
-  const o0C = D.oiC?.[0] || [];
-  const o0P = D.oiP?.[0] || [];
-  let maxC = 0,
-    maxP = 0;
-  for (let i = 0; i < (D.n || 0); i++) {
-    if ((o0C[i] || 0) > maxC) maxC = o0C[i] || 0;
-    if ((o0P[i] || 0) > maxP) maxP = o0P[i] || 0;
+/** Change of strike i's call / put OI over column c. */
+const callIn = (D, i, c) => D.oiC[c.b][i] - D.oiC[c.from][i];
+const putIn = (D, i, c) => D.oiP[c.b][i] - D.oiP[c.from][i];
+
+/**
+ * The 09:15 column, then one column per `n` slots up to slot `t`.
+ * `hole`: no bucket was stored in it. `gone`: nothing can be shown for it, which
+ * is also so while the 09:15 OI it would be measured from is unknown.
+ * `gapFrom`: the column also holds the change of the "no data" columns before it.
+ */
+function buildColumns(D, t, n, cumM) {
+  const out = [{ base: true, a: 0, b: 0, from: 0 }];
+  for (let a = 1; a <= t; a += n) {
+    const b = Math.min(a + n - 1, t);
+    let hole = true;
+    for (let s = a; s <= b && hole; s++) hole = !D.real[s];
+    const from = cumM ? 0 : a - 1;
+    out.push({ a, b, from, hole, gone: hole || (!D.openKnown && from === 0), full: b - a + 1 === n && b !== D.liveSlot });
   }
-  const open = D.openKnown;
+  if (!cumM)
+    for (let j = 2; j < out.length; j++) {
+      if (out[j].hole || !out[j - 1].hole) continue;
+      let k = j - 1;
+      while (k > 1 && out[k - 1].hole) k--;
+      out[j].gapFrom = out[k].a - 1;
+    }
+  return out;
+}
+
+function scoreGrid({ D, cols, rows, sides, cumM, minutes, sens }) {
+  const cfg = SENS[sens] || SENS.med;
+  const cells = Object.fromEntries(sides.map((sd) => [sd, {}]));
+  sides.forEach((sd) => rows.forEach((i) => (cells[sd][i] = [])));
+  const o0C = D.oiC[0];
+  const o0P = D.oiP[0];
+  const max = { c: Math.max(0, ...o0C), p: Math.max(0, ...o0P) };
+  const meta = [];
 
   for (let j = 1; j < cols.length; j++) {
     const c = cols[j];
-    const gone = missing(c);
     const absV = [];
-    const absP = { c: [], p: [], n: [], t: [] };
+    const absP = Object.fromEntries(sides.map((sd) => [sd, []]));
     rows.forEach((i) => {
-      const cv = val('c', i, c),
-        pv = val('p', i, c);
-      const bc = o0C[i] || 0,
-        bp = o0P[i] || 0;
-      const mk = (v, base, max) => ({ v, base, max, gone, pct: open && base > 0 ? (v / base) * 100 : null });
-      const o = {
-        c: mk(cv, bc, maxC),
-        p: mk(pv, bp, maxP),
-        n: mk(pv - cv, bc + bp, maxC + maxP),
-        t: mk(pv + cv, bc + bp, maxC + maxP),
-      };
+      const cv = callIn(D, i, c),
+        pv = putIn(D, i, c);
       sides.forEach((sd) => {
-        cells[sd][i][j] = o[sd];
-        if (!gone && o[sd].pct != null) absP[sd].push(Math.abs(o[sd].pct));
+        const base = sd === 'c' ? o0C[i] : sd === 'p' ? o0P[i] : o0C[i] + o0P[i];
+        const v = combine(sd, cv, pv);
+        const pct = D.openKnown && base > 0 ? (v / base) * 100 : null;
+        cells[sd][i][j] = { v, base, max: sd === 'c' ? max.c : sd === 'p' ? max.p : max.c + max.p, pct };
+        if (!c.gone && pct != null) absP[sd].push(Math.abs(pct));
       });
-      if (!gone) absV.push(Math.abs(cv), Math.abs(pv));
+      if (!c.gone) absV.push(Math.abs(cv), Math.abs(pv));
     });
-    const mins = cumM ? Math.max(3, 3 * c.b) : minutes;
+    // After a "no data" stretch the column holds the change of all that time, which is
+    // no jump of one bucket: it is measured against as many usual moves.
+    const times = cumM || c.gapFrom === undefined ? 1 : Math.max(1, (3 * (c.b - c.gapFrom)) / minutes);
     meta[j] = {
+      times,
       gm: Math.max(median(absV), 1),
-      mp: { c: median(absP.c), p: median(absP.p), n: median(absP.n), t: median(absP.t) },
-      sc: clampN(Math.sqrt(mins / 15), 0.6, 3),
+      mp: Object.fromEntries(sides.map((sd) => [sd, median(absP[sd])])),
+      sc: scaleOf(cumM ? Math.max(3, 3 * c.b) : minutes * times),
     };
   }
 
   // The strike's usual jump: median over complete, real, gap-free columns.
-  const typ = { c: {}, p: {}, n: {}, t: {} };
-  if (!cumM)
-    sides.forEach((sd) =>
-      rows.forEach((i) => {
-        const a = [];
-        for (let j = 1; j < cols.length; j++) {
-          const o = cells[sd][i][j];
-          if (full(cols[j]) && !o.gone && !afterGap(j) && o.pct != null) a.push(Math.abs(o.pct));
-        }
-        typ[sd][i] = a.length >= 3 ? median(a) : null;
-      })
-    );
+  const usualOf = (sd, i) => {
+    if (cumM) return null;
+    const a = [];
+    for (let j = 1; j < cols.length; j++) {
+      const o = cells[sd][i][j];
+      if (cols[j].full && !cols[j].gone && cols[j].gapFrom === undefined && o.pct != null) a.push(Math.abs(o.pct));
+    }
+    return a.length >= 3 ? median(a) : null;
+  };
 
   const [P1, P2, P3] = cfg.P;
   const [R1, R2, R3] = cfg.R.map((x) => (cumM ? x * 1.5 : x));
   const [S2, S3] = cfg.S;
   sides.forEach((sd) =>
     rows.forEach((i) => {
+      const own = usualOf(sd, i);
       for (let j = 1; j < cols.length; j++) {
         const o = cells[sd][i][j];
         const m = meta[j];
-        if (o.gone || !o.v) {
-          o.tier = 0;
-          o.r = 0;
-          continue;
-        }
-        const usual = Math.max((cumM ? null : typ[sd][i]) ?? m.mp[sd], 0.25);
+        o.tier = 0;
+        o.r = 0;
+        if (cols[j].gone || !o.v) continue;
+        const usual = Math.max(own == null ? m.mp[sd] : own * m.times, 0.25);
         const a = o.pct == null ? 0 : Math.abs(o.pct);
         const s = Math.abs(o.v) / m.gm;
         o.r = a / usual;
@@ -144,7 +163,7 @@ function scoreGrid({ D, cols, rows, cumM, minutes, sens, val, missing, afterGap,
   );
   return {
     get: (sd, i, j) => cells[sd]?.[i]?.[j],
-    thr: (j) => cfg.P.map((x) => x * (meta[j] ? meta[j].sc : 1)),
+    thr: (j) => cfg.P.map((x) => x * (meta[j]?.sc ?? scaleOf(minutes))),
     R: [R1, R2, R3],
   };
 }
@@ -153,6 +172,41 @@ const Bolt = ({ s = 10 }) => (
   <svg viewBox="0 0 12 12" width={s} height={s} aria-hidden="true" className="bolt">
     <path d="M7 .8 2 7h3.2L4.6 11.2 10 4.8H6.6L7 .8z" fill="currentColor" />
   </svg>
+);
+
+/* One value: {cls, icon: '▲' | '▼' | 'bolt', text, pct, meter (0-100), alpha} */
+const Tile = ({ x }) => (
+  <span className={x.cls} style={x.alpha ? { '--a': x.alpha } : undefined}>
+    <span className="pv">
+      {x.icon === 'bolt' ? <Bolt s={9} /> : x.icon ? <span className="ar" aria-hidden="true">{x.icon}</span> : null}
+      {x.text}
+    </span>
+    {x.pct ? <span className="pp">{x.pct}</span> : null}
+    {x.meter ? (
+      <span className="mt" aria-hidden="true">
+        <i style={{ width: `${x.meter}%` }} />
+      </span>
+    ) : null}
+  </span>
+);
+
+/* A poll changes the newest column only: the other cells (up to 5,000) are skipped. */
+const TILE_FIELDS = ['cls', 'icon', 'text', 'pct', 'meter', 'alpha'];
+const Cell = memo(
+  function Cell({ r, c, cls, tiles }) {
+    const shown = tiles.map((x, q) => <Tile key={q} x={x} />);
+    return (
+      <td className={cls || undefined} data-r={r} data-c={c}>
+        {tiles.length > 1 ? <div className="two">{shown}</div> : shown}
+      </td>
+    );
+  },
+  (a, b) =>
+    a.r === b.r &&
+    a.c === b.c &&
+    a.cls === b.cls &&
+    a.tiles.length === b.tiles.length &&
+    a.tiles.every((x, q) => TILE_FIELDS.every((f) => x[f] === b.tiles[q][f]))
 );
 
 const CSS = `
@@ -284,80 +338,50 @@ const CSS = `
 @media (prefers-reduced-motion: reduce){.hmx .hc,.hmx .spk{animation:none!important;transition:none!important}.hmx .hc::before{animation:none!important}}
 `;
 
-export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
+const tone = (v, sd) =>
+  v === 0 ? 'z' : sd === 't' ? (v > 0 ? 'ca' : 'cu') : sd === 'c' ? (v > 0 ? 'cr' : 'cg') : v > 0 ? 'cg' : 'cr';
+const sdName = (sd) => (sd === 'c' ? 'CE' : sd === 'p' ? 'PE' : sd === 't' ? 'Total' : 'Net');
+const arrow = (v) => (v > 0 ? '▲' : v < 0 ? '▼' : null);
+const line = (label, value, extra = '') => `<div class="r"><span>${label}</span><span class="m">${value}</span>${extra}</div>`;
+
+export const HeatmapSection = memo(function HeatmapSection({
+  D,
+  t,
+  side,
+  metric,
+  bn: n,
+  range,
+  legs,
+  setS,
+  showTip,
+  hideTip,
+  onToggleLeg,
+}) {
   const containerRef = useRef(null);
   const radarRef = useRef(null);
   const pinned = useRef(true);
   const flashTimer = useRef(null);
-  const [activeCol, setActiveCol] = useState(null);
-  const [activeRow, setActiveRow] = useState(null);
+  const hover = useRef({}); // {r, c}: the highlighted row and column
   const [view, setView] = useState('spikes');
   const [sens, setSens] = useState('med');
   const [flash, setFlash] = useState(null);
 
-  const ok = !!(D && D.NB);
-  const t = ok ? Math.max(0, Math.min(S.t ?? 0, D.NB - 1)) : 0;
-  const n = S.bn || 5;
-  const cumM = S.metric === 'cum';
-  const range = S.range || 10;
+  const cumM = metric === 'cum';
+  const wide = side === 'split';
+  const sds = SIDE_KEYS[side] || SIDE_KEYS.call;
+  const at = (s) => timeOf(s, D.timestamps);
 
-  const cols = useMemo(() => {
-    const out = [{ base: true, a: 0, b: 0 }];
-    if (!ok) return out;
-    for (let s = 1; s <= t; s += n) out.push({ a: s, b: Math.min(s + n - 1, t) });
-    return out;
-  }, [ok, t, n]);
-
-  const ai = ok ? atmIdx(D, t) : 0;
-  const lo = Math.max(0, ai - range);
-  const hi = ok ? Math.min((D.n || 1) - 1, ai + range) : -1;
-  const rows = useMemo(() => {
-    const r = [];
-    for (let i = hi; i >= lo; i--) r.push(i);
-    return r;
-  }, [hi, lo]);
-
-  // A column with no stored bucket is "no data", not "no change".
-  const missing = (c) => !c.base && !!D?.real && !D.real.slice(c.a, c.b + 1).some(Boolean);
-  // A per-bucket column right after a "no data" column also holds the change
-  // that happened during that gap (it is measured from the last stored value).
-  const afterGap = (j) => S.metric !== 'cum' && j > 1 && !missing(cols[j]) && missing(cols[j - 1]);
-  const gapStart = (j) => {
-    let k = j - 1;
-    while (k > 1 && missing(cols[k - 1])) k--;
-    return cols[k];
-  };
-  const full = (c) => c.b - c.a + 1 === n && c.b !== D?.liveSlot;
-
-  const val = (side, i, c) => {
-    if (!D || !c) return 0;
-    const cc = side === 'c' ? D.cC : D.cP;
-    if (!cc || !cc.length) return 0;
-    const safeB = Math.max(0, Math.min(c.b ?? 0, (D.NB || 1) - 1));
-    const safeA = Math.max(0, Math.min(Math.max(0, (c.a ?? 1) - 1), (D.NB || 1) - 1));
-    const safeI = Math.max(0, Math.min(i ?? 0, (D.n || 1) - 1));
-    const valB = cc[safeB]?.[safeI] ?? 0;
-    const valA = c.a > 0 && cc[safeA] ? cc[safeA][safeI] ?? 0 : 0;
-    return S.metric === 'cum' ? valB : valB - valA;
-  };
-
-  const grid = useMemo(
-    () => (ok ? scoreGrid({ D, cols, rows, cumM, minutes: n * 3, sens, val, missing, afterGap, full }) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [D, cols, rows, cumM, n, sens, ok]
-  );
-
-  const wide = S.side === 'split';
-  const sdList = wide
-    ? ['c', 'p']
-    : S.side === 'call'
-    ? ['c']
-    : S.side === 'put'
-    ? ['p']
-    : S.side === 'total'
-    ? ['t']
-    : ['n'];
+  /* ---------- the grid as data ---------- */
+  const cols = useMemo(() => buildColumns(D, t, n, cumM), [D, t, n, cumM]);
   const lastJ = cols.length - 1;
+  const ai = D.atm[t];
+  const lo = Math.max(0, ai - range);
+  const hi = Math.min(D.n - 1, ai + range);
+  const rows = useMemo(() => Array.from({ length: hi - lo + 1 }, (_, x) => hi - x), [hi, lo]);
+  const grid = useMemo(
+    () => scoreGrid({ D, cols, rows, sides: sds, cumM, minutes: n * 3, sens }),
+    [D, cols, rows, sds, cumM, n, sens]
+  );
 
   // Spikes in view: newest first, then by size of the jump.
   const spk = useMemo(() => {
@@ -365,25 +389,25 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     const colN = {};
     const rowN = {};
     let strong = 0;
-    if (grid)
-      rows.forEach((i) => {
-        for (let j = 1; j < cols.length; j++)
-          sdList.forEach((sd) => {
-            const o = grid.get(sd, i, j);
-            if (!o) return;
-            if (o.tier === 2) strong++;
-            if (o.tier === 3) {
-              list.push({ i, j, sd, o });
-              colN[j] = (colN[j] || 0) + 1;
-              rowN[i] = (rowN[i] || 0) + 1;
-            }
-          });
-      });
+    rows.forEach((i) => {
+      for (let j = 1; j < cols.length; j++)
+        sds.forEach((sd) => {
+          const o = grid.get(sd, i, j);
+          if (o.tier === 2) strong++;
+          if (o.tier === 3) {
+            list.push({ i, j, sd, o });
+            colN[j] = (colN[j] || 0) + 1;
+            rowN[i] = (rowN[i] || 0) + 1;
+          }
+        });
+    });
     list.sort((a, b) => b.j - a.j || Math.abs(b.o.pct) - Math.abs(a.o.pct));
     return { list, strong, colN, rowN };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [grid, rows, cols, S.side]);
+  }, [grid, rows, cols, sds]);
+  const shown = spk.list.slice(0, 14);
+  const hasRadar = shown.length > 0;
 
+  /* ---------- scrolling ---------- */
   // Keep the newest column in view, but only while the user hasn't scrolled away from it.
   const onScroll = () => {
     const el = containerRef.current;
@@ -392,24 +416,19 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (el && pinned.current) el.scrollLeft = el.scrollWidth;
-  }, [D, t, S.bn, S.range, S.side, S.metric, view]);
-  // Smooth scrolling for the grid and the spike rail: hand the wheel back to
-  // the page when the box is at its limit, allow drag-panning sideways, and
-  // keep hover tooltips from floating while the box moves.
+  }, [D, t, n, range, side, metric, view]);
+  // Drag-panning sideways, and no hover tooltip floating while a box moves.
   useEffect(() => {
-    const quiet = { onActive: () => hideTip && hideTip() };
+    const quiet = { onActive: hideTip };
     const offGrid = attachScrollFix(containerRef.current, quiet);
     const offRadar = attachScrollFix(radarRef.current, quiet);
     return () => {
       offGrid();
       offRadar();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ok, view]);
+  }, [hasRadar, hideTip]);
 
   useEffect(() => () => clearTimeout(flashTimer.current), []);
-
-  if (!ok) return null;
 
   const focusCell = (i, j) => {
     const box = containerRef.current;
@@ -428,132 +447,45 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
     flashTimer.current = setTimeout(() => setFlash(null), 1600);
   };
 
-  const cell = (i, c) => {
-    if (c.base) {
-      const C = D.oiC?.[0]?.[i] ?? 0;
-      const P = D.oiP?.[0]?.[i] ?? 0;
-      return S.side === 'call'
-        ? [C]
-        : S.side === 'put'
-        ? [P]
-        : S.side === 'split'
-        ? [C, P]
-        : S.side === 'total'
-        ? [P + C]
-        : [P - C];
-    }
-    if (S.side === 'call') return [val('c', i, c)];
-    if (S.side === 'put') return [val('p', i, c)];
-    if (S.side === 'split') return [val('c', i, c), val('p', i, c)];
-    if (S.side === 'total') return [val('p', i, c) + val('c', i, c)];
-    return [val('p', i, c) - val('c', i, c)];
-  };
-
-  // Percentage change vs 9:15 open for a given OI series at bucket b, strike i
-  const pctChange = (oiArr, b, i) => {
-    if (!oiArr || !oiArr[0] || !D.openKnown) return null;
-    const safeI = Math.max(0, Math.min(i ?? 0, (D.n || 1) - 1));
-    const safeB = Math.max(0, Math.min(b ?? 0, (D.NB || 1) - 1));
-    const base = oiArr[0]?.[safeI];
-    const cur = oiArr[safeB]?.[safeI];
-    if (!base || base === 0 || cur === undefined) return null;
-    return ((cur - base) / base) * 100;
-  };
-  // Whole-number % everywhere on this page (no decimals): +163.5% -> +164%.
-  const pctTxt = (p) => {
-    if (p == null || isNaN(p)) return '';
-    const r = Math.round(p);
-    return r === 0 ? '0%' : `${r > 0 ? '+' : '−'}${Math.abs(r)}%`;
-  };
-
   /* ---------- column totals (sum of the strikes shown) ---------- */
-  const sumRows = (list, f) => list.reduce((acc, i) => acc + (f(i) || 0), 0);
-  const allRows = Array.from({ length: D.n || 0 }, (_, i) => i);
-  const sideTotals = (c, list = rows) => {
-    if (c.base) {
-      return { C: sumRows(list, (i) => D.oiC?.[0]?.[i]), P: sumRows(list, (i) => D.oiP?.[0]?.[i]) };
-    }
-    return { C: sumRows(list, (i) => val('c', i, c)), P: sumRows(list, (i) => val('p', i, c)) };
+  const totalsOf = (c, list) => {
+    let C = 0,
+      P = 0;
+    list.forEach((i) => {
+      C += c.base ? D.oiC[0][i] : callIn(D, i, c);
+      P += c.base ? D.oiP[0][i] : putIn(D, i, c);
+    });
+    return { C, P };
   };
-  const pick = ({ C, P }, sd) => (sd === 'c' ? C : sd === 'p' ? P : sd === 't' ? P + C : P - C);
   // Same meaning as the % under each cell: change of the summed OI since 09:15.
   const totalPct = (c, sd) => {
     if (!D.openKnown || (sd !== 'c' && sd !== 'p')) return null;
-    const arr = sd === 'c' ? D.oiC : D.oiP;
-    const b = Math.max(0, Math.min(c.b ?? 0, (D.NB || 1) - 1));
-    const base = sumRows(rows, (i) => arr?.[0]?.[i]);
-    const cur = sumRows(rows, (i) => arr?.[b]?.[i]);
+    const oi = sd === 'c' ? D.oiC : D.oiP;
+    let base = 0,
+      cur = 0;
+    rows.forEach((i) => {
+      base += oi[0][i];
+      cur += oi[c.b][i];
+    });
     return base ? ((cur - base) / base) * 100 : null;
   };
-  const handleTotalMouseMove = (c, e) => {
-    const span = c.base
-      ? `OI at ${timeOf(0, D.timestamps)}`
-      : S.metric === 'cum'
-      ? `${timeOf(0, D.timestamps)} to ${timeOf(c.b, D.timestamps)}`
-      : `${timeOf(Math.max(0, (c.a ?? 1) - 1), D.timestamps)} to ${timeOf(c.b, D.timestamps)}`;
-    if (!c.base && missing(c)) {
-      showTip(`<b>Total</b> · ${span}<div>No bucket stored for this time</div>`, e);
-      return;
-    }
-    const v = sideTotals(c);
-    const a = sideTotals(c, allRows);
-    const f = (x) => (c.base ? fmt(x) : x === 0 ? '0' : fmt(x, true));
-    const r = (lbl, x) => `<div class="r"><span>${lbl}</span><span class="m">${f(x)}</span></div>`;
-    showTip(
-      `<b>Total of ${rows.length} strikes shown</b> · ${span}${r('Call', v.C)}${r('Put', v.P)}${r('Net (Put − Call)', v.P - v.C)}${
-        rows.length < allRows.length
-          ? `<div style="margin-top:4px;opacity:.75">All ${allRows.length} strikes</div>${r('Call', a.C)}${r('Put', a.P)}`
-          : ''
-      }`,
-      e
-    );
-  };
+  /** % change since 09:15 of one strike's call or put OI. */
+  const sinceOpen = (oi, b, i) => (D.openKnown && oi[0][i] ? ((oi[b][i] - oi[0][i]) / oi[0][i]) * 100 : null);
 
-  const sLo = cumM ? 1e5 : 1e4;
-  const sHi = cumM ? 1e7 : 1e6;
-  const al = (v) => {
-    const a = Math.abs(v);
-    return a < sLo ? 0.06 : 0.12 + 0.78 * Math.min(1, Math.log(a / sLo) / Math.log(sHi / sLo));
-  };
-  const tone = (v, sd) =>
-    v === 0 ? 'z' : sd === 't' ? (v > 0 ? 'ca' : 'cu') : sd === 'c' ? (v > 0 ? 'cr' : 'cg') : v > 0 ? 'cg' : 'cr';
-  const sdName = (sd) => (sd === 'c' ? 'CE' : sd === 'p' ? 'PE' : sd === 't' ? 'Total' : 'Net');
-  const cpLabel =
-    S.side === 'call' ? 'Call' : S.side === 'put' ? 'Put' : S.side === 'total' ? 'Put + Call' : 'Put − Call';
+  /* ---------- hover: one listener for the whole grid, no re-render ---------- */
+  const spanOf = (c) => (c.base ? `OI at ${at(0)}` : `${at(c.gapFrom ?? c.from)} to ${at(c.b)}`);
+  const signed = (v) => (v === 0 ? '0' : fmt(v, true));
 
-  /* ---------- tooltips ---------- */
-  const handleCellMouseMove = (rIdx, c, e, j) => {
-    const strikePrice = D.K?.[rIdx];
-    if (strikePrice === undefined) return;
-    const safeB = Math.max(0, Math.min(c.b ?? 0, (D.NB || 1) - 1));
-    const safeAPrev = Math.max(0, Math.min(Math.max(0, (c.a ?? 1) - 1), (D.NB || 1) - 1));
-    const safeI = Math.max(0, Math.min(rIdx, (D.n || 1) - 1));
-    const pctSpan = (p) => (p != null ? `<span class="pct">${pctTxt(p)}</span>` : '');
-
-    if (c.base) {
-      showTip(
-        `<b>${num(strikePrice)}</b> at ${timeOf(0, D.timestamps)}<div class="r"><span>Call OI</span><span class="m">${fmt(
-          D.oiC?.[0]?.[safeI] ?? 0
-        )}</span></div><div class="r"><span>Put OI</span><span class="m">${fmt(D.oiP?.[0]?.[safeI] ?? 0)}</span></div>`,
-        e
-      );
-      return;
-    }
-
-    const cv = val('c', safeI, c);
-    const pv = val('p', safeI, c);
-    const callOI = D.oiC?.[safeB]?.[safeI] ?? 0;
-    const putOI = D.oiP?.[safeB]?.[safeI] ?? 0;
-    const sp = (v) => `<span class="m">${v === 0 ? '0' : fmt(v, true)}</span>`;
-    const fromB = j !== undefined && afterGap(j) ? Math.max(0, gapStart(j).a - 1) : safeAPrev;
-    const span =
-      S.metric === 'cum'
-        ? `${timeOf(0, D.timestamps)} to ${timeOf(safeB, D.timestamps)}`
-        : `${timeOf(fromB, D.timestamps)} to ${timeOf(safeB, D.timestamps)}${
-            fromB !== safeAPrev ? ' (includes a no-data gap)' : ''
-          }`;
-    const flags = sdList
-      .map((sd) => [sd, grid.get(sd, safeI, j)])
+  const cellTip = (i, j) => {
+    const c = cols[j];
+    if (c.base)
+      return `<b>${num(D.K[i])}</b> at ${at(0)}${line('Call OI', D.openKnown ? fmt(D.oiC[0][i]) : '—')}${line('Put OI', D.openKnown ? fmt(D.oiP[0][i]) : '—')}`;
+    const pct = (oi) => {
+      const p = sinceOpen(oi, c.b, i);
+      return p == null ? '' : `<span class="pct">${pctTxt(p)}</span>`;
+    };
+    const flags = sds
+      .map((sd) => [sd, grid.get(sd, i, j)])
       .filter(([, o]) => o && o.tier >= 2)
       .map(
         ([sd, o]) =>
@@ -562,116 +494,135 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
           )}× ${cumM ? 'the typical strike' : 'its usual move'}</div>`
       )
       .join('');
-
-    showTip(
-      `<b>${num(strikePrice)}</b> · ${span}${missing(c) ? '<div>No bucket stored for this time</div>' : ''}<div class="r"><span>Call change</span>${sp(
-        cv
-      )}${pctSpan(pctChange(D.oiC, safeB, safeI))}</div><div class="r"><span>Put change</span>${sp(pv)}${pctSpan(
-        pctChange(D.oiP, safeB, safeI)
-      )}</div><div class="r"><span>Call OI</span><span class="m">${fmt(callOI)}</span></div><div class="r"><span>Put OI</span><span class="m">${fmt(
-        putOI
-      )}</span></div>${flags}`,
-      e
-    );
+    return `<b>${num(D.K[i])}</b> · ${spanOf(c)}${c.gapFrom !== undefined ? ' (includes a no-data gap)' : ''}${
+      c.hole ? '<div>No bucket stored for this time</div>' : c.gone ? '<div>09:15 OI unavailable</div>' : ''
+    }${
+      c.gone ? '' : line('Call change', signed(callIn(D, i, c)), pct(D.oiC)) + line('Put change', signed(putIn(D, i, c)), pct(D.oiP))
+    }${line('Call OI', fmt(D.oiC[c.b][i]))}${line('Put OI', fmt(D.oiP[c.b][i]))}${flags}`;
   };
-
-  const handleHeaderMouseMove = (c, e, j) => {
-    const timeStr = c.base
-      ? `at ${timeOf(0, D.timestamps)}`
-      : S.metric === 'cum'
-      ? `${timeOf(0, D.timestamps)} to ${timeOf(c.b, D.timestamps)}`
-      : `${timeOf(Math.max(0, (c.a ?? 1) - 1), D.timestamps)} to ${timeOf(c.b, D.timestamps)}`;
+  const headTip = (j) => {
+    const c = cols[j];
     const nSpk = spk.colN[j] || 0;
-    showTip(
-      `<b>Time: ${timeStr}</b><div class="r"><span>Spot Price</span><span class="m">${num(D.spot?.[c.b] ?? 0, 1)}</span></div>${
-        nSpk ? `<div class="r"><span>Spikes</span><span class="m">${nSpk}</span></div>` : ''
-      }`,
-      e
-    );
+    return `<b>Time: ${c.base ? `at ${at(0)}` : spanOf(c)}</b>${line('Spot price', c.hole || D.spot[c.b] == null ? '—' : num(D.spot[c.b], 1))}${
+      nSpk ? line('Spikes', nSpk) : ''
+    }`;
   };
-
-  const handleStrikeMouseMove = (strikePrice, e, i) => {
-    const diff = strikePrice - (D.spot?.[t] ?? 0);
+  const strikeTip = (i) => {
+    const diff = D.spot[t] == null ? null : D.K[i] - D.spot[t];
     const nSpk = spk.rowN[i] || 0;
-    showTip(
-      `<b>Strike ${num(strikePrice)}</b><div class="r"><span>Distance to Spot</span><span class="m">${
-        diff >= 0 ? `+${num(diff, 1)}` : num(diff, 1)
-      }</span></div>${nSpk ? `<div class="r"><span>Spikes today</span><span class="m">${nSpk}</span></div>` : ''}`,
-      e
-    );
+    return `<b>Strike ${num(D.K[i])}</b>${line('Distance to spot', diff == null ? '—' : `${diff >= 0 ? '+' : ''}${num(diff, 1)}`)}${
+      nSpk ? line('Spikes today', nSpk) : ''
+    }`;
+  };
+  const totalTip = (j) => {
+    const c = cols[j];
+    if (c.gone) return `<b>Total</b> · ${spanOf(c)}<div>${c.hole ? 'No bucket stored for this time' : '09:15 OI unavailable'}</div>`;
+    const f = (x) => (c.base ? fmt(x) : signed(x));
+    const v = totalsOf(c, rows);
+    const all = totalsOf(c, D.K.map((_, i) => i));
+    return `<b>Total of ${rows.length} strikes shown</b> · ${spanOf(c)}${line('Call', f(v.C))}${line('Put', f(v.P))}${line(
+      'Net (Put − Call)',
+      f(v.P - v.C)
+    )}${
+      rows.length < D.n
+        ? `<div style="margin-top:4px;opacity:.75">All ${D.n} strikes</div>${line('Call', f(all.C))}${line('Put', f(all.P))}`
+        : ''
+    }`;
   };
 
-  const handleTableMouseLeave = () => {
-    setActiveCol(null);
-    setActiveRow(null);
+  const highlight = (r, c) => {
+    const h = hover.current;
+    if (h.r === r && h.c === c) return;
+    hover.current = { r, c };
+    const box = containerRef.current;
+    if (!box) return;
+    box.querySelectorAll('th.hl').forEach((el) => el.classList.remove('hl'));
+    if (c !== undefined) box.querySelectorAll(`thead th[data-c="${c}"]`).forEach((el) => el.classList.add('hl'));
+    if (r !== undefined) box.querySelector(`tbody th[data-i="${r}"]`)?.classList.add('hl');
+  };
+  const onMouseMove = (e) => {
+    const cell = e.target.closest('td,th');
+    if (!cell) return;
+    const { r, c, i, tc } = cell.dataset;
+    highlight(r ?? i, c ?? tc);
+    if (r !== undefined) showTip(cellTip(+r, +c), e);
+    else if (i !== undefined) showTip(strikeTip(+i), e);
+    else if (tc !== undefined) showTip(totalTip(+tc), e);
+    else if (c !== undefined) showTip(headTip(+c), e);
+    else hideTip();
+  };
+  const onMouseLeave = () => {
+    highlight(undefined, undefined);
     hideTip();
   };
 
   /* ---------- cells ---------- */
-  const renderTile = (i, c, j, v, sd, q) => {
+  const sLo = cumM ? 1e5 : 1e4;
+  const sHi = cumM ? 1e7 : 1e6;
+  const al = (v) => {
+    const a = Math.abs(v);
+    return a < sLo ? 0.06 : 0.12 + 0.78 * Math.min(1, Math.log(a / sLo) / Math.log(sHi / sLo));
+  };
+  const baseTile = (i, sd) => {
+    const v = combine(sd, D.oiC[0][i], D.oiP[0][i]);
+    return { cls: `hc b0 ${tone(v, sd)}`, text: !D.openKnown ? '—' : v === 0 ? '·' : fmt(v, sd === 'n') };
+  };
+  const tile = (i, c, j, sd) => {
+    if (c.gone) return { cls: 'hc miss', text: '—' };
     const fl = flash === `${i}-${j}` ? ' flash' : '';
-    if (missing(c))
-      return (
-        <span key={q} className="hc miss">
-          <span className="pv">—</span>
-        </span>
-      );
-    const pct = sd === 'c' ? pctChange(D.oiC, c.b, i) : sd === 'p' ? pctChange(D.oiP, c.b, i) : null;
-    const o = grid.get(sd, i, j) || { tier: 0 };
-    const tn = tone(v, sd);
-    const spike = view === 'spikes' && o.tier === 3 && v !== 0;
-    const body = (
-      <>
-        <span className="pv">
-          {v === 0 ? (
-            '·'
-          ) : (
-            <>
-              {spike ? <Bolt s={9} /> : <span className="ar" aria-hidden="true">{v > 0 ? '▲' : '▼'}</span>}
-              {fmt(Math.abs(v))}
-            </>
-          )}
-        </span>
-        {pct != null && v !== 0 && <span className="pp">{pctTxt(pct)}</span>}
-      </>
-    );
+    const o = grid.get(sd, i, j);
+    const v = o.v;
+    const spike = view === 'spikes' && o.tier === 3;
+    const x = { text: v === 0 ? '·' : fmt(Math.abs(v)), icon: spike ? 'bolt' : arrow(v) };
+    if (v !== 0 && (sd === 'c' || sd === 'p')) x.pct = pctTxt(sinceOpen(sd === 'c' ? D.oiC : D.oiP, c.b, i));
     if (view === 'classic') {
       const a = al(v);
-      return (
-        <span key={q} className={`hc classic ${tn}${v !== 0 && a > 0.62 ? ' hi' : ''}${fl}`} style={{ '--a': a.toFixed(2) }}>
-          {body}
-        </span>
-      );
+      x.cls = `hc classic ${tone(v, sd)}${v !== 0 && a > 0.62 ? ' hi' : ''}${fl}`;
+      x.alpha = a.toFixed(2);
+    } else {
+      x.cls = `hc ${tone(v, sd)} t${o.tier}${spike && j >= lastJ - 1 ? ' fresh' : ''}${fl}`;
+      if ((o.tier === 1 || o.tier === 2) && o.pct != null)
+        x.meter = Math.max(1, Math.round(Math.min(100, (Math.abs(o.pct) / grid.thr(j)[2]) * 100)));
     }
-    const fresh = spike && j >= lastJ - 1 ? ' fresh' : '';
-    const meter = (o.tier === 1 || o.tier === 2) && o.pct != null;
-    const p3 = grid.thr(j)[2];
-    return (
-      <span key={q} className={`hc ${tn} t${v === 0 ? 0 : o.tier}${fresh}${fl}`}>
-        {body}
-        {meter && (
-          <span className="mt" aria-hidden="true">
-            <i style={{ width: `${Math.min(100, (Math.abs(o.pct) / p3) * 100)}%` }} />
-          </span>
-        )}
-      </span>
-    );
+    return x;
   };
-  const renderBase = (v, sd, q) => (
-    <span key={q} className={`hc b0 ${tone(v, sd)}`}>
-      <span className="pv">{!D.openKnown ? '—' : v === 0 ? '·' : fmt(v, sd === 'n')}</span>
-    </span>
-  );
+  const totalTile = (c, sd) => {
+    if (c.gone) return { cls: 'tt z', text: '—' };
+    const { C, P } = totalsOf(c, rows);
+    const v = combine(sd, C, P);
+    if (c.base) return { cls: `tt ${tone(v, sd)} b`, text: D.openKnown ? fmt(v, sd === 'n') : '—' };
+    return {
+      cls: `tt ${tone(v, sd)}`,
+      icon: arrow(v),
+      text: v === 0 ? '·' : fmt(v, true),
+      pct: v === 0 ? '' : pctTxt(totalPct(c, sd)),
+    };
+  };
 
   const red = 'linear-gradient(90deg,rgba(var(--call-rgb),.12),rgba(var(--call-rgb),.9))';
   const grn = 'linear-gradient(90deg,rgba(var(--put-rgb),.12),rgba(var(--put-rgb),.9))';
-  const thr = grid.thr(lastJ).map((x) => Math.round(x));
-  const shown = spk.list.slice(0, 14);
+  const thr = grid.thr(cumM ? lastJ : undefined).map((x) => Math.round(x));
   const bucketLbl = (BUCKETS.find((b) => b[0] === n) || [0, `${n * 3}M`])[1];
-  const cwI = D.callWall?.[t] ?? -1;
-  const pwI = D.putWall?.[t] ?? -1;
+  const cpLabel = { call: 'Call', put: 'Put', total: 'Put + Call' }[side] || 'Put − Call';
+  const cwK = D.callWall.strike[t];
+  const pwK = D.putWall.strike[t];
   const thCls = (c, j, extra = '') =>
-    [c.base ? 'base' : '', j === lastJ && !c.base ? 'last' : '', activeCol === j ? 'hl' : '', extra].filter(Boolean).join(' ');
+    [c.base ? 'base' : '', j === lastJ && !c.base ? 'last' : '', extra].filter(Boolean).join(' ') || undefined;
+  const pickOf = (field, options, label, id) => (
+    <div className="seg" id={id} role="group" aria-label={label}>
+      {options.map(([v, l, tip]) => (
+        <button
+          key={v}
+          data-v={v}
+          title={tip}
+          aria-pressed={{ side, metric, bn: n, range }[field] === v}
+          onClick={() => setS((prev) => ({ ...prev, [field]: v }))}
+        >
+          {l}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <section className="panel c12 hmx">
@@ -685,37 +636,10 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
           </p>
         </div>
         <div className="ctl">
-          <div className="seg" id="sSide" role="group" aria-label="Side">
-            {SIDES.map(([v, l, tip]) => (
-              <button key={v} data-v={v} title={tip} aria-pressed={S.side === v} onClick={() => setS((prev) => ({ ...prev, side: v }))}>
-                {l}
-              </button>
-            ))}
-          </div>
-          <div className="seg" id="sMetric" role="group" aria-label="Measure">
-            {[
-              ['bucket', 'Per bucket'],
-              ['cum', 'Since open'],
-            ].map(([v, l]) => (
-              <button key={v} data-v={v} aria-pressed={S.metric === v} onClick={() => setS((prev) => ({ ...prev, metric: v }))}>
-                {l}
-              </button>
-            ))}
-          </div>
-          <div className="seg" id="sBucket" role="group" aria-label="Bucket size">
-            {BUCKETS.map(([v, l]) => (
-              <button key={v} data-v={v} aria-pressed={S.bn === v} onClick={() => setS((prev) => ({ ...prev, bn: v }))}>
-                {l}
-              </button>
-            ))}
-          </div>
-          <div className="seg" id="sRange" role="group" aria-label="Strike range">
-            {RANGES.map(([v, l]) => (
-              <button key={v} data-v={v} aria-pressed={S.range === v} onClick={() => setS((prev) => ({ ...prev, range: v }))}>
-                {l}
-              </button>
-            ))}
-          </div>
+          {pickOf('side', SIDES, 'Side', 'sSide')}
+          {pickOf('metric', [['bucket', 'Per bucket'], ['cum', 'Since open']], 'Measure', 'sMetric')}
+          {pickOf('bn', BUCKETS, 'Bucket size', 'sBucket')}
+          {pickOf('range', RANGES, 'Strikes each side of ATM', 'sRange')}
         </div>
       </div>
 
@@ -731,7 +655,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                 {!D.openKnown
                   ? '09:15 baseline unavailable, spikes need it'
                   : `${spk.list.length} spike${spk.list.length === 1 ? '' : 's'} · ${spk.strong} strong in view${
-                      spk.list.length ? ` · latest ${timeOf(cols[spk.list[0].j].b, D.timestamps)}` : ''
+                      spk.list.length ? ` · latest ${at(cols[spk.list[0].j].b)}` : ''
                     }`}
               </small>
             </div>
@@ -756,34 +680,30 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
             </div>
           </div>
         </div>
-        {shown.length ? (
+        {hasRadar ? (
           <div className="radar-list" ref={radarRef}>
-            {shown.map((s) => {
-              const c = cols[s.j];
-              return (
-                <button
-                  key={`${s.sd}${s.i}-${s.j}`}
-                  type="button"
-                  className={`spk ${tone(s.o.v, s.sd)}`}
-                  onClick={() => focusCell(s.i, s.j)}
-                  title="Show this cell in the grid"
-                >
-                  {s.j >= lastJ - 1 && <span className="nw">NEW</span>}
-                  <span className="k">
-                    {num(D.K[s.i])}
-                    <span className="sd">{sdName(s.sd)}</span>
-                  </span>
-                  <span className="pc">
-                    {pctTxt(s.o.pct)}
-                    <small>jump</small>
-                  </span>
-                  <span className="tm">
-                    {cumM ? `since ${timeOf(0, D.timestamps)}` : timeOf(c.b, D.timestamps)} · {fmt(s.o.v, true)} ·{' '}
-                    {s.o.r.toFixed(1)}× usual
-                  </span>
-                </button>
-              );
-            })}
+            {shown.map((s) => (
+              <button
+                key={`${s.sd}${s.i}-${s.j}`}
+                type="button"
+                className={`spk ${tone(s.o.v, s.sd)}`}
+                onClick={() => focusCell(s.i, s.j)}
+                title="Show this cell in the grid"
+              >
+                {s.j >= lastJ - 1 && <span className="nw">NEW</span>}
+                <span className="k">
+                  {num(D.K[s.i])}
+                  <span className="sd">{sdName(s.sd)}</span>
+                </span>
+                <span className="pc">
+                  {pctTxt(s.o.pct)}
+                  <small>jump</small>
+                </span>
+                <span className="tm">
+                  {cumM ? `since ${at(0)}` : at(cols[s.j].b)} · {fmt(s.o.v, true)} · {s.o.r.toFixed(1)}× usual
+                </span>
+              </button>
+            ))}
             {spk.list.length > shown.length && <span className="radar-more">+{spk.list.length - shown.length} more in the grid</span>}
           </div>
         ) : (
@@ -802,7 +722,8 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
         id="hm"
         ref={containerRef}
         onScroll={onScroll}
-        onMouseLeave={handleTableMouseLeave}
+        onMouseMove={onMouseMove}
+        onMouseLeave={onMouseLeave}
         tabIndex={0}
         role="group"
         aria-label="Build-up by time and strike grid, scrollable"
@@ -812,25 +733,19 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
             <tr>
               <th className="k">Strike</th>
               {cols.map((c, j) => (
-                <th
-                  key={j}
-                  data-c={j}
-                  className={thCls(c, j)}
-                  onMouseEnter={() => setActiveCol(j)}
-                  onMouseMove={(e) => handleHeaderMouseMove(c, e, j)}
-                >
-                  {timeOf(c.b, D.timestamps)}
+                <th key={j} data-c={j} className={thCls(c, j)}>
+                  {at(c.b)}
                   {c.base && <span className="bh">OI</span>}
                   {!c.base && c.b === D.liveSlot && <span className="bh">live</span>}
-                  {missing(c) && (
+                  {c.hole && (
                     <span className="bh" title="No bucket stored for this time (collector gap)">
                       no data
                     </span>
                   )}
-                  {afterGap(j) && (
+                  {c.gapFrom !== undefined && (
                     <span
                       className="bh"
-                      title={`Includes the change from ${timeOf(Math.max(0, gapStart(j).a - 1), D.timestamps)}, because the previous column has no data`}
+                      title={`Includes the change from ${at(c.gapFrom)}, because the previous column has no data`}
                     >
                       +gap
                     </span>
@@ -847,109 +762,74 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
             <tr className="sp">
               <th className="k">Spot</th>
               {cols.map((c, j) => (
-                <th
-                  key={j}
-                  data-c={j}
-                  className={thCls(c, j)}
-                  onMouseEnter={() => setActiveCol(j)}
-                  onMouseMove={(e) => handleHeaderMouseMove(c, e, j)}
-                >
-                  {Math.round(D.spot?.[c.b] ?? 0)}
+                <th key={j} data-c={j} className={thCls(c, j)}>
+                  {c.hole || D.spot[c.b] == null ? '—' : Math.round(D.spot[c.b])}
                 </th>
               ))}
             </tr>
             <tr className="cp">
               <th className="k">{wide ? 'Call · Put' : ''}</th>
-              {cols.map((c, j) =>
-                wide ? (
-                  <th
-                    key={j}
-                    data-c={j}
-                    className={thCls(c, j, 'sp2')}
-                    onMouseEnter={() => setActiveCol(j)}
-                    onMouseMove={(e) => handleHeaderMouseMove(c, e, j)}
-                  >
+              {cols.map((c, j) => (
+                <th
+                  key={j}
+                  data-c={j}
+                  className={thCls(c, j, wide ? 'sp2' : side === 'call' ? 'lc' : side === 'put' ? 'lp' : '')}
+                >
+                  {wide ? (
                     <div>
                       <span className="lc">Call</span>
                       <span className="lp">Put</span>
                     </div>
-                  </th>
-                ) : (
-                  <th
-                    key={j}
-                    data-c={j}
-                    className={thCls(c, j, S.side === 'call' ? 'lc' : S.side === 'put' ? 'lp' : '')}
-                    onMouseEnter={() => setActiveCol(j)}
-                    onMouseMove={(e) => handleHeaderMouseMove(c, e, j)}
-                  >
-                    {cpLabel}
-                  </th>
-                )
-              )}
+                  ) : (
+                    cpLabel
+                  )}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
-            {rows.map((i) => {
-              const isAtm = i === ai;
-              const isSel = S.legs?.some((l) => l.k === D.K[i]);
-              return (
-                <tr key={i} className={isAtm ? 'atmrow' : ''}>
-                  <th
-                    className={`k${isSel ? ' sel' : ''}${activeRow === i ? ' hl' : ''}`}
-                    data-k={D.K[i]}
-                    title={`Add or remove ${num(D.K[i])} in the comparison`}
-                    onClick={() => onToggleLeg && onToggleLeg(D.K[i])}
-                    onMouseEnter={() => setActiveRow(i)}
-                    onMouseMove={(e) => handleStrikeMouseMove(D.K[i], e, i)}
-                  >
-                    <div className="kc">
-                      {num(D.K[i])}
-                      {isAtm && <span className="wt atm">ATM</span>}
-                      {i === cwI && (
-                        <span className="wt cw">
-                          <span className="l">Call wall</span>
-                          <span className="s">CW</span>
-                        </span>
-                      )}
-                      {i === pwI && (
-                        <span className="wt pw">
-                          <span className="l">Put wall</span>
-                          <span className="s">PW</span>
-                        </span>
-                      )}
-                      {spk.rowN[i] > 0 && (
-                        <span className="sr">
-                          <Bolt s={8} />
-                          {spk.rowN[i]}
-                        </span>
-                      )}
-                    </div>
-                  </th>
-                  {cols.map((c, j) => {
-                    const vs = cell(i, c);
-                    const cls = [c.base ? 'base' : '', atmIdx(D, c.b) === i ? 'atc' : ''].filter(Boolean).join(' ');
-                    const tiles = c.base
-                      ? vs.map((v, q) => renderBase(v, sdList[q], q))
-                      : vs.map((v, q) => renderTile(i, c, j, v, sdList[q], q));
-                    return (
-                      <td
-                        key={j}
-                        className={cls || undefined}
-                        data-r={i}
-                        data-c={j}
-                        onMouseEnter={() => {
-                          setActiveCol(j);
-                          setActiveRow(i);
-                        }}
-                        onMouseMove={(e) => handleCellMouseMove(i, c, e, j)}
-                      >
-                        {tiles.length > 1 ? <div className="two">{tiles}</div> : tiles[0]}
-                      </td>
-                    );
-                  })}
-                </tr>
-              );
-            })}
+            {rows.map((i) => (
+              <tr key={i} className={i === ai ? 'atmrow' : ''}>
+                <th
+                  className={`k${legs.some((l) => l.k === D.K[i]) ? ' sel' : ''}`}
+                  data-i={i}
+                  title={`Add or remove ${num(D.K[i])} in the comparison`}
+                  onClick={() => onToggleLeg(D.K[i])}
+                >
+                  <div className="kc">
+                    {num(D.K[i])}
+                    {i === ai && <span className="wt atm">ATM</span>}
+                    {D.K[i] === cwK && (
+                      <span className="wt cw">
+                        <span className="l">Call wall</span>
+                        <span className="s">CW</span>
+                      </span>
+                    )}
+                    {D.K[i] === pwK && (
+                      <span className="wt pw">
+                        <span className="l">Put wall</span>
+                        <span className="s">PW</span>
+                      </span>
+                    )}
+                    {spk.rowN[i] > 0 && (
+                      <span className="sr">
+                        <Bolt s={8} />
+                        {spk.rowN[i]}
+                      </span>
+                    )}
+                  </div>
+                </th>
+                {cols.map((c, j) => (
+                  <Cell
+                    key={j}
+                    r={i}
+                    c={j}
+                    cls={`${c.base ? 'base ' : ''}${D.atm[c.b] === i ? 'atc' : ''}`}
+                    tiles={sds.map((sd) => (c.base ? baseTile(i, sd) : tile(i, c, j, sd)))}
+                  />
+                ))}
+              </tr>
+            ))}
           </tbody>
           <tfoot>
             <tr className="tot">
@@ -960,44 +840,10 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
                 </div>
               </th>
               {cols.map((c, j) => {
-                const tot = sideTotals(c);
-                const tiles = sdList.map((sd, q) => {
-                  if (!c.base && missing(c))
-                    return (
-                      <span key={q} className="tt z">
-                        <span className="pv">—</span>
-                      </span>
-                    );
-                  const v = pick(tot, sd);
-                  const p = c.base ? null : totalPct(c, sd);
-                  return (
-                    <span key={q} className={`tt ${tone(v, sd)}${c.base ? ' b' : ''}`}>
-                      <span className="pv">
-                        {c.base ? (
-                          !D.openKnown ? '—' : fmt(v, sd === 'n')
-                        ) : v === 0 ? (
-                          '·'
-                        ) : (
-                          <>
-                            <span className="ar" aria-hidden="true">{v > 0 ? '▲' : '▼'}</span>
-                            {v < 0 ? '−' : '+'}
-                            {fmt(Math.abs(v))}
-                          </>
-                        )}
-                      </span>
-                      {p != null && v !== 0 && <span className="pp">{pctTxt(p)}</span>}
-                    </span>
-                  );
-                });
+                const tiles = sds.map((sd) => <Tile key={sd} x={totalTile(c, sd)} />);
                 return (
-                  <td
-                    key={j}
-                    className={c.base ? 'base' : undefined}
-                    data-tc={j}
-                    onMouseEnter={() => setActiveCol(j)}
-                    onMouseMove={(e) => handleTotalMouseMove(c, e)}
-                  >
-                    {tiles.length > 1 ? <div className="two">{tiles}</div> : tiles[0]}
+                  <td key={j} className={c.base ? 'base' : undefined} data-tc={j}>
+                    {tiles.length > 1 ? <div className="two">{tiles}</div> : tiles}
                   </td>
                 );
               })}
@@ -1043,7 +889,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
             </span>
           </>
         ) : null}
-        {S.side === 'total' ? (
+        {side === 'total' ? (
           <>
             <span>
               <i style={{ background: 'linear-gradient(90deg,rgba(var(--acc-rgb),.12),rgba(var(--acc-rgb),.9))' }}></i>OI added (put + call)
@@ -1052,7 +898,7 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
               <i style={{ background: 'linear-gradient(90deg,rgba(var(--unw-rgb),.12),rgba(var(--unw-rgb),.9))' }}></i>OI cut (put + call)
             </span>
           </>
-        ) : S.side === 'net' ? (
+        ) : side === 'net' ? (
           <>
             <span>
               <i style={{ background: grn }}></i>Put build-up leads
@@ -1080,4 +926,4 @@ export function HeatmapSection({ D, S, setS, showTip, hideTip, onToggleLeg }) {
       </div>
     </section>
   );
-}
+});

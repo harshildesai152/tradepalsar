@@ -49,10 +49,10 @@ export function attachScrollFix(el, opts = {}) {
   let moved = false;
 
   const onDown = (e) => {
+    moved = false; // a drag that ended outside the box must not swallow this click
     if (!drag || e.button !== 0 || e.pointerType === 'touch') return;
     if (e.target.closest('button,a,input,select,textarea,[role="button"]')) return;
     from = { x: e.clientX, y: e.clientY, l: el.scrollLeft, t: el.scrollTop };
-    moved = false;
   };
 
   const onMove = (e) => {

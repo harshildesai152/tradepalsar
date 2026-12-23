@@ -9,17 +9,16 @@
  */
 
 const DB_NAME = 'oi-buildup';
-const STORE = 'raw';
+const DB_VERSION = 2; // 1 held the raw rows the page used to calculate from (5.5 MB a day)
+const STORE = 'answers';
 const EXP_KEY = 'oi-buildup-expiries';
 const IDB_WRITE_EVERY_MS = 60000;
 
-const mem = new Map(); // key -> { history, snapshot, futures, at }
+const mem = new Map(); // key -> { payload, day }
 const lastIdbWrite = new Map(); // key -> ms
 
-export const istDay = (ms = Date.now()) => {
-  const d = new Date(ms + (330 + new Date(ms).getTimezoneOffset()) * 60000);
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-};
+/** Calendar day in India, whatever the device's own time zone. */
+export const istDay = (ms = Date.now()) => new Date(ms + 330 * 60000).toISOString().slice(0, 10);
 
 let dbPromise = null;
 function openDb() {
@@ -27,8 +26,11 @@ function openDb() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve) => {
       try {
-        const req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          for (const name of [...req.result.objectStoreNames]) req.result.deleteObjectStore(name);
+          req.result.createObjectStore(STORE);
+        };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => resolve(null);
         req.onblocked = () => resolve(null);
@@ -41,10 +43,10 @@ function openDb() {
 }
 
 /** Same-day cached answer for `key`, or null. */
-export async function readRaw(key) {
+export async function readAnswer(key) {
   const today = istDay();
   const m = mem.get(key);
-  if (m) return m.day === today ? m : null;
+  if (m) return m.day === today ? m.payload : null;
   try {
     const db = await openDb();
     if (!db) return null;
@@ -59,15 +61,15 @@ export async function readRaw(key) {
     });
     if (!v || v.day !== today) return null;
     if (!mem.has(key)) mem.set(key, v);
-    return v;
+    return v.payload;
   } catch {
     return null;
   }
 }
 
 /** Remember the latest answer; written to IndexedDB at most once a minute per key. */
-export function writeRaw(key, value) {
-  const v = { ...value, day: istDay(value.at) };
+export function writeAnswer(key, payload) {
+  const v = { payload, day: istDay() };
   mem.set(key, v);
   const now = Date.now();
   if (now - (lastIdbWrite.get(key) || 0) < IDB_WRITE_EVERY_MS) return;

@@ -1,13 +1,12 @@
 "use client";
 
-import React from 'react';
-import { num, fmt, timeOf, REG } from '../utils/buildupEngine';
+import React, { memo } from 'react';
+import { num, fmt, timeOf, REG, SESSION_SLOTS } from '../utils/buildupEngine';
 
-// 09:15 -> 15:30 in 3-min slots. The strip always spans the whole session so
-// a block never moves: earlier it was cut at the selected time, every cell got
-// wider on click, and the mouse then sat on an older bucket (click 12:00 ->
-// tooltip / next click showed 11:33).
-const SESSION_SLOTS = 126;
+// The strip always spans the whole session (09:15 -> 15:40) so a block never
+// moves: earlier it was cut at the selected time, every cell got wider on
+// click, and the mouse then sat on an older bucket (click 12:00 -> tooltip /
+// next click showed 11:33).
 // The strip is drawn in 15-minute blocks (5 slots of 3 min). Every 3-min slot
 // is kept: each block shows its slots as small marks and lists them in the
 // tooltip. The block's main colour is the regime seen most often inside it.
@@ -36,16 +35,11 @@ const CSS = `
 @media(max-width:600px){.rgx .rg-axis span.ev{display:none}.rgx .rg-strip{gap:2px}.rgx .rg-slots{display:none}.rgx .rg-main{height:22px;border-radius:4px}}
 `;
 
-export function RegimeSection({ D, S, setS, showTip, hideTip }) {
-  if (!D) return null;
-
+export const RegimeSection = memo(function RegimeSection({ D, t, setTime, showTip, hideTip }) {
   const last = D.NB - 1;
-  const t = Math.max(0, Math.min(S.t ?? last, last));
-  const rg = D.regime[t] || { k: 'flat', d: 0, ds: 0 };
+  const rg = D.regime[t] || { k: null }; // null: first minutes, or nothing stored for this time
   const live = t >= last;
   const total = Math.max(SESSION_SLOTS, D.NB);
-
-  const goLive = () => setS((prev) => ({ ...prev, t: last }));
 
   // Group slots into 15-min blocks. A short leftover at the end (15:30) joins
   // the previous block so no block is a sliver.
@@ -57,7 +51,7 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
   }
   const maxSlots = Math.max(...blocks.map(([a, b]) => b - a + 1));
 
-  const slotOf = (b) => (b < 3 || b > last ? null : D.regime[b] || { k: 'flat', d: 0, ds: 0 });
+  const slotOf = (b) => D.regime[b] || null;
   const colorOf = (k) => (k === 'flat' ? 'var(--line)' : `var(${REG[k].v})`);
   const nameOf = (k) => (k === 'flat' ? 'Flat' : REG[k].n);
 
@@ -82,7 +76,6 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
     return { slots, k, cnt: best, have: have.length, count };
   };
 
-  const pick = (b) => setS((prev) => ({ ...prev, t: b }));
   const endOf = (b) => timeOf(b + 1 < total ? b + 1 : b, D.timestamps);
 
   const blockTip = (a, b, info, e) => {
@@ -128,7 +121,7 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
           <button
             type="button"
             className="pchip"
-            onClick={goLive}
+            onClick={() => setTime(last)}
             title="Stop viewing a past time and follow the live data again"
             style={{ cursor: 'pointer', border: 'none' }}
           >
@@ -160,7 +153,7 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
               <div className="n">{REG[k].n}</div>
               <div className="c">{REG[k].c}</div>
             </div>
-            {rg.k === k && <span className="now">{live ? 'Now' : timeOf(t, D.timestamps)}</span>}
+            {rg.k === k && <span className="now">{live && D.liveSlot >= 0 ? 'Now' : timeOf(t, D.timestamps)}</span>}
           </div>
         ))}
       </div>
@@ -191,11 +184,11 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
               data-b={a}
               onMouseMove={(e) => (off ? hideTip() : blockTip(a, b, info, e))}
               onMouseLeave={hideTip}
-              onClick={() => !off && pick(target)}
+              onClick={() => !off && setTime(target)}
               onKeyDown={(e) => {
                 if (!off && (e.key === 'Enter' || e.key === ' ')) {
                   e.preventDefault();
-                  pick(target);
+                  setTime(target);
                 }
               }}
             >
@@ -218,7 +211,7 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
                       // A slot mark picks that exact 3-min time.
                       if (!r) return;
                       e.stopPropagation();
-                      pick(s);
+                      setTime(s);
                     }}
                   />
                 ))}
@@ -231,7 +224,7 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
         {ticks.map(({ j, tm }) => (
           <span
             key={j}
-            className={j === 0 ? 's' : parseInt(tm, 10) % 2 === 0 ? 'ev' : undefined}
+            className={j === 0 ? 's' : parseInt(tm, 10) % 2 === 0 || j / blocks.length > 0.8 ? 'ev' : undefined}
             style={{ left: `${(j / blocks.length) * 100}%` }}
           >
             {tm}
@@ -247,4 +240,4 @@ export function RegimeSection({ D, S, setS, showTip, hideTip }) {
       </div>
     </section>
   );
-}
+});

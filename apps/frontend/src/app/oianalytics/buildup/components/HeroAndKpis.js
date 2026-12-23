@@ -1,53 +1,40 @@
 "use client";
 
-import React from 'react';
-import { num, fmt } from '../utils/buildupEngine';
+import React, { memo } from 'react';
+import { num, fmt, sg } from '../utils/buildupEngine';
 import { spark } from '../utils/svgHelpers';
 
-export function HeroAndKpis({ A, D, S }) {
-  if (!A || !D) return null;
+const Spark = ({ values, color }) => (
+  <div dangerouslySetInnerHTML={{ __html: spark(values, color, 130, 28) }} />
+);
+const upDown = (v) => (v == null ? '' : v >= 0 ? 'up' : 'dn');
 
-  const t = S.t;
-
-  /* ---------- ladder calculation ---------- */
-  const cwK = D.K[A.cw],
-    pwK = D.K[A.pw],
-    sp = A.sp,
-    mp = A.mp;
+export const HeroAndKpis = memo(function HeroAndKpis({ D, t }) {
+  /* ---------- ladder: where the markers go ---------- */
+  const cwK = D.callWall.strike[t],
+    pwK = D.putWall.strike[t],
+    mp = D.maxPain[t],
+    spotNow = D.spot[t],
+    sp = spotNow ?? D.K[D.atm[t]];
   const lo0 = Math.min(pwK, sp, mp),
     hi0 = Math.max(cwK, sp, mp),
-    pd = (hi0 - lo0) * 0.07,
+    pd = (hi0 - lo0) * 0.07 || 1,
     lo = lo0 - pd,
     hi = hi0 + pd;
   const P = (v) => ((v - lo) / (hi - lo)) * 100;
   const dPut = sp - pwK,
     dCall = cwK - sp;
 
-  /* ---------- KPIs calculation ---------- */
-  // "pts today" is vs each instrument's previous close; unknown -> null -> "—".
-  const spotNow = D.spot[t],
-    dS = D.spotPrev ? spotNow - D.spotPrev : null;
-  const pcrNow = D.pcr[t],
-    dP = pcrNow - D.pcr[0];
-  const fuNow = D.fut ? D.fut[t] : null,
-    dF = fuNow && D.futPrev ? fuNow - D.futPrev : null,
-    prem = fuNow ? fuNow - spotNow : null;
-  // Since 09:15 = now minus the opening (prev-day close) total; "—" without one.
-  const cD = D.openKnown ? D.totC[t] - D.totC[0] : null,
-    pD = D.openKnown ? D.totP[t] - D.totP[0] : null;
-  const cPct = cD !== null && D.totC[0] > 0 ? (cD / D.totC[0]) * 100 : null,
-    pPct = pD !== null && D.totP[0] > 0 ? (pD / D.totP[0]) * 100 : null;
-
+  /* ---------- KPIs: "today" is against the previous close, OI against 09:15 ---------- */
+  const fuNow = D.fut[t],
+    dS = D.spotChange[t],
+    dF = D.futChange[t],
+    dP = D.pcrChange[t],
+    cD = D.callChange[t],
+    pD = D.putChange[t];
   const upto = (arr) => arr.slice(0, t + 1);
-  const cv = [],
-    qv = [];
-  for (let b = 0; b <= t; b++) {
-    cv.push(D.totC[b] - D.totC[0]);
-    qv.push(D.totP[b] - D.totP[0]);
-  }
 
-  const sg = (v, d = 1) => (v === null ? '—' : (v >= 0 ? '+' : '−') + num(Math.abs(v), d));
-  const chip = (pc, side) => pc === null ? <span className="pchip">—</span> : (
+  const chip = (pc, side) => pc == null ? <span className="pchip">—</span> : (
     <span
       className="pchip"
       style={{
@@ -131,7 +118,7 @@ export function HeroAndKpis({ A, D, S }) {
               className="val"
               style={{ position: 'absolute', top: '20px', left: '-30px' }}
             >
-              {num(sp, 1)}
+              {spotNow == null ? '—' : num(spotNow, 1)}
             </div>
             <div
               className="lbl"
@@ -156,7 +143,9 @@ export function HeroAndKpis({ A, D, S }) {
           </div>
         </div>
         <div className="muted" style={{ fontSize: '12px', marginTop: '2px' }}>
-          {num(dPut)} pts above the put wall · {num(dCall)} pts below the call wall
+          {spotNow == null
+            ? 'Spot was not recorded for this time, so the marker is at the nearest strike'
+            : `${num(dPut)} pts above the put wall · ${num(dCall)} pts below the call wall`}
         </div>
       </section>
 
@@ -164,80 +153,57 @@ export function HeroAndKpis({ A, D, S }) {
       <section className="panel c12 kpis" id="kpis">
         <div className="kpi">
           <div className="k">Spot</div>
-          <div className="v">{num(spotNow, 1)}</div>
-          <div className={`d ${dS === null ? '' : dS >= 0 ? 'up' : 'dn'}`}>{sg(dS)} pts today</div>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: spark(upto(D.spot), 'var(--ink)', 130, 28),
-            }}
-          />
+          <div className="v">{spotNow == null ? '—' : num(spotNow, 1)}</div>
+          <div className="d">
+            <span className={upDown(dS)}>{sg(dS)} pts today</span>
+          </div>
+          <Spark values={upto(D.spot)} color="var(--ink)" />
         </div>
         <div className="kpi">
           <div className="k">Futures</div>
-          <div className="v">{fuNow ? num(fuNow, 1) : '—'}</div>
+          <div className="v">{fuNow == null ? '—' : num(fuNow, 1)}</div>
           <div className="d">
-            <span className={dF === null ? '' : dF >= 0 ? 'up' : 'dn'}>{sg(dF)} pts today</span> ·
-            premium {sg(prem)}
+            <span className={upDown(dF)}>{sg(dF)} pts today</span> · premium {sg(D.premium[t])}
           </div>
-          {D.fut && upto(D.fut).filter((v) => v != null).length > 1 && (
-            <div
-              dangerouslySetInnerHTML={{
-                __html: spark(upto(D.fut).filter((v) => v != null), 'var(--amber)', 130, 28),
-              }}
-            />
-          )}
+          <Spark values={upto(D.fut)} color="var(--amber)" />
         </div>
         <div className="kpi">
           <div className="k">PCR (OI)</div>
-          <div className="v">{pcrNow.toFixed(2)}</div>
-          <div className={`d ${dP >= 0 ? 'up' : 'dn'}`}>
-            {dP >= 0 ? '▲' : '▼'} {Math.abs(dP).toFixed(3)} today
+          <div className="v">{D.pcr[t] == null ? '—' : D.pcr[t].toFixed(2)}</div>
+          <div className="d">
+            <span className={upDown(dP)}>
+              {dP == null ? '—' : `${dP >= 0 ? '▲' : '▼'} ${Math.abs(dP).toFixed(3)}`} today
+            </span>
           </div>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: spark(upto(D.pcr), 'var(--accent)', 130, 28),
-            }}
-          />
+          <Spark values={upto(D.pcr)} color="var(--accent)" />
         </div>
         <div className="kpi">
           <div className="k">Max pain</div>
-          <div className="v">{num(A.mp)}</div>
-          <div className="d">{sg(A.mp - spotNow, 0)} pts from spot</div>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: spark(upto(D.maxPain), 'var(--faint)', 130, 28),
-            }}
-          />
+          <div className="v">{num(mp)}</div>
+          <div className="d">{sg(spotNow == null ? null : mp - spotNow, 0)} pts from spot</div>
+          <Spark values={upto(D.maxPain)} color="var(--faint)" />
         </div>
         <div className="kpi">
           <div className="k">ΔCall OI</div>
           <div className="v" style={{ color: 'var(--call)' }}>
-            {cD === null ? '—' : fmt(cD, true)}
+            {cD == null ? '—' : fmt(cD, true)}
           </div>
           <div className="d">
-            {chip(cPct, 'c')}vs 9:15
+            {chip(D.callChangePct[t], 'c')}vs 9:15
           </div>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: spark(cv, 'var(--call)', 130, 28),
-            }}
-          />
+          <Spark values={upto(D.callChange)} color="var(--call)" />
         </div>
         <div className="kpi">
           <div className="k">ΔPut OI</div>
           <div className="v" style={{ color: 'var(--put)' }}>
-            {pD === null ? '—' : fmt(pD, true)}
+            {pD == null ? '—' : fmt(pD, true)}
           </div>
           <div className="d">
-            {chip(pPct, 'p')}vs 9:15
+            {chip(D.putChangePct[t], 'p')}vs 9:15
           </div>
-          <div
-            dangerouslySetInnerHTML={{
-              __html: spark(qv, 'var(--put)', 130, 28),
-            }}
-          />
+          <Spark values={upto(D.putChange)} color="var(--put)" />
         </div>
       </section>
     </>
   );
-}
+});

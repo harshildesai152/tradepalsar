@@ -1,40 +1,44 @@
-import { num, timeOf, clamp } from './buildupEngine';
+import { num, timeOf, clamp, LAST_SLOT } from './buildupEngine';
 
-export function spark(vals, color, w = 120, h = 30, area = true) {
-  if (!vals || !vals.length) return '';
+export function spark(values, color, w = 120, h = 30, area = true) {
+  const vals = (values || []).filter((v) => Number.isFinite(v));
+  if (!vals.length) return '';
   const lo = Math.min(...vals),
     hi = Math.max(...vals),
-    r = hi - lo || 1;
+    r = hi - lo || 1,
+    last = vals.length - 1;
   const pts = vals.map((v, i) => [
-    (i / (vals.length - 1)) * w,
-    h - 2 - ((v - lo) / r) * (h - 4),
+    last ? (i / last) * w : w, // a single value: just the dot
+    hi === lo ? h / 2 : h - 2 - ((v - lo) / r) * (h - 4),
   ]);
   const d = pts
     .map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1))
     .join('');
-  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" aria-hidden="true">${
-    area ? `<path d="${d}L${w} ${h}L0 ${h}Z" fill="${color}" opacity=".12"/>` : ''
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="overflow:visible" aria-hidden="true">${
+    area ? `<path d="${d}L${w} ${h}L${pts[0][0].toFixed(1)} ${h}Z" fill="${color}" opacity=".12"/>` : ''
   }<path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/><circle cx="${
-    pts[pts.length - 1][0]
-  }" cy="${pts[pts.length - 1][1]}" r="2.6" fill="${color}"/></svg>`;
+    pts[last][0]
+  }" cy="${pts[last][1]}" r="2.6" fill="${color}"/></svg>`;
 }
 
-export function lineChart(host, o, D, S, showTip, hideTip) {
+/**
+ * Draws a chart of per-slot series into `host`.
+ * o = {h, series: [{name, v, color, ax, dash, step, w, tf}], ml, r1, f0, f1, label};
+ * null values are not drawn. `t` = the slot being viewed.
+ */
+export function lineChart(host, o, D, t, showTip, hideTip) {
   if (!host || !D) return;
   const W = host.clientWidth || 520,
     H = o.h || 220,
     m = { l: o.ml || 46, r: o.r1 ? 56 : 12, t: 10, b: 22 };
   const iw = W - m.l - m.r,
-    ih = H - m.t - m.b,
-    n = D.NB,
-    t = clamp(S.t ?? n - 1, 0, n - 1);
-  // Real time axis: the whole 09:15-15:30 session (3-min slots), not just the
+    ih = H - m.t - m.b;
+  // Real time axis: the whole 09:15-15:40 session (3-min slots), not just the
   // slots stored so far, so the live edge advances across the day.
-  const span = Math.max(n - 1, 125);
+  const span = LAST_SLOT;
   const X = (i) => m.l + (iw * i) / span;
   // Only stored slots are drawn; carried-forward gap slots are skipped.
-  const mask = (s) => s.mask || D.real || [];
-  const ok = (s, i) => mask(s)[i] !== false && Number.isFinite(s.v[i]);
+  const ok = (s, i) => D.real[i] && Number.isFinite(s.v[i]);
   const lastOk = (s, i) => {
     while (i > 0 && !ok(s, i)) i--;
     return i;
@@ -74,13 +78,11 @@ export function lineChart(host, o, D, S, showTip, hideTip) {
       }">${f(v)}</text>`;
     });
   }
-  // 15-min ticks when there is room, else 30-min; gridline on each.
-  const every = iw / (span / 5) >= 46 ? 5 : 10;
+  // A label every 15 minutes, or as many as fit without touching.
+  const every = [5, 10, 20, 40].find((n) => (iw * n) / span >= 42) || 40;
   for (let b = 0; b <= span; b += every) {
     g += `<line class="grid" x1="${X(b)}" x2="${X(b)}" y1="${m.t}" y2="${m.t + ih}" opacity=".5"/>`;
-    g += `<text x="${X(b)}" y="${H - 6}" text-anchor="${
-      b === 0 ? 'start' : 'middle'
-    }">${timeOf(b)}</text>`;
+    g += `<text x="${X(b)}" y="${H - 6}" text-anchor="middle">${timeOf(b, D.timestamps)}</text>`;
   }
 
   let paths = '';
@@ -88,16 +90,23 @@ export function lineChart(host, o, D, S, showTip, hideTip) {
   o.series.forEach((s) => {
     const ax = s.ax || 0;
     let d = '',
+      holes = '',
       prev = null;
     for (let i = 0; i <= t; i++) {
       if (!ok(s, i)) continue;
       const x = X(i),
         y = Y(ax, s.v[i]);
-      if (prev === null) d += `M${x} ${y}`;
-      else d += s.step ? `L${x} ${Y(ax, s.v[prev])}L${x} ${y}` : `L${x} ${y}`;
+      if (prev === null) d += `M${x} ${y}l0 0`;
+      else if (i - prev > 1) {
+        // Nothing was stored in between: dotted, so it does not read as data.
+        holes += `M${X(prev)} ${Y(ax, s.v[prev])}L${x} ${y}`;
+        d += `M${x} ${y}l0 0`;
+      } else d += s.step ? `L${x} ${Y(ax, s.v[prev])}L${x} ${y}` : `L${x} ${y}`;
       prev = i;
     }
     if (prev === null) return;
+    if (holes)
+      paths += `<path d="${holes}" fill="none" stroke="${s.color}" stroke-width="1.2" stroke-dasharray="1 5" stroke-linecap="round" opacity=".7"/>`;
     paths += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${
       s.w || 1.7
     }" ${
@@ -124,9 +133,9 @@ export function lineChart(host, o, D, S, showTip, hideTip) {
   }" stroke="var(--faint)" stroke-dasharray="2 3" opacity=".7"/>`;
   host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${
     o.label || 'chart'
-  }">${g}${cur}${paths}<line id="xh" y1="${m.t}" y2="${
+  }">${g}${cur}${paths}<line class="xh" y1="${m.t}" y2="${
     m.t + ih
-  }" stroke="var(--ink)" opacity="0"/><rect id="ov" x="${m.l}" y="${
+  }" stroke="var(--ink)" opacity="0"/><rect class="ov" x="${m.l}" y="${
     m.t
   }" width="${iw}" height="${ih}" fill="transparent"/></svg>${
     o.noLeg
@@ -144,36 +153,41 @@ export function lineChart(host, o, D, S, showTip, hideTip) {
           .join('')}</div>`
   }`;
   const svg = host.querySelector('svg'),
-    ov = svg?.querySelector('#ov'),
-    xh = svg?.querySelector('#xh');
+    ov = svg?.querySelector('.ov'),
+    xh = svg?.querySelector('.xh');
   if (!ov) return;
-  ov.addEventListener('mousemove', (e) => {
+  const point = (e) => {
+    host.pointer = { clientX: e.clientX, clientY: e.clientY };
     const r = svg.getBoundingClientRect(),
       mx = (e.clientX - r.left) * (W / r.width);
     const i = clamp(Math.round(((mx - m.l) / iw) * span), 0, t);
     xh.setAttribute('x1', X(i));
     xh.setAttribute('x2', X(i));
     xh.setAttribute('opacity', 0.35);
-    if (showTip) {
-      showTip(
-        `<b>${timeOf(i)}${i === D.liveSlot ? ' · forming' : ''}</b>` +
-          o.series
-            .filter((s) => s.name)
-            .map((s) => {
-              // A gap slot shows the last stored value, labelled with its time.
-              const j = lastOk(s, i);
-              const v = ok(s, j) ? (s.tf || ((x) => num(x)))(s.v[j]) : '—';
-              return `<div class="r"><span>${s.name}${
-                j !== i && ok(s, j) ? ` (${timeOf(j)})` : ''
-              }</span><span class="m">${v}</span></div>`;
-            })
-            .join(''),
-        e
-      );
-    }
-  });
-  ov.addEventListener('mouseleave', () => {
+    showTip(
+      `<b>${timeOf(i, D.timestamps)}${i === D.liveSlot ? ' · forming' : ''}</b>` +
+        o.series
+          .filter((s) => s.name)
+          .map((s) => {
+            // A gap slot shows the last stored value, labelled with its time.
+            const j = lastOk(s, i);
+            const v = ok(s, j) ? (s.tf || ((x) => num(x)))(s.v[j]) : '—';
+            return `<div class="r"><span>${s.name}${
+              j !== i && ok(s, j) ? ` (${timeOf(j, D.timestamps)})` : ''
+            }</span><span class="m">${v}</span></div>`;
+          })
+          .join(''),
+      e
+    );
+  };
+  const leave = () => {
+    host.pointer = null;
     xh.setAttribute('opacity', 0);
-    if (hideTip) hideTip();
-  });
+    hideTip();
+  };
+  // Mouse events also cover touch: a tap shows the values until the next tap elsewhere.
+  ov.addEventListener('mousemove', point);
+  ov.addEventListener('mouseleave', leave);
+  // Fresh data redraws the chart: keep an open readout under a resting pointer.
+  if (host.pointer && host.matches(':hover') && document.getElementById('tip')?.style.opacity === '1') point(host.pointer);
 }

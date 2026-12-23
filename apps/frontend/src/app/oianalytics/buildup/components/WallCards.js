@@ -1,26 +1,20 @@
 "use client";
 
-import React from 'react';
-import { num, fmt, wallState, sumWin } from '../utils/buildupEngine';
+import React, { memo } from 'react';
+import { num, fmt } from '../utils/buildupEngine';
 import { spark } from '../utils/svgHelpers';
 
-export function WallCards({ A, D, S }) {
-  if (!A || !D) return null;
-
+export const WallCards = memo(function WallCards({ D, t }) {
   const renderWallCard = (side) => {
-    const i = side === 'c' ? A.cw : A.pw,
-      t = S.t,
-      K = D.K[i],
-      oiA = side === 'c' ? D.oiC : D.oiP;
-    const oi = oiA[t][i],
-      st = wallState(side, i, D, t),
-      pts = K - D.spot[t];
-    // Since 09:15 = now minus this strike's opening (prev-day close) OI.
-    const oi0 = oiA[0][i],
-      dTot = D.openKnown ? oi - oi0 : null,
-      pct = dTot !== null && oi0 > 0 ? (dTot / oi0) * 100 : null;
-    const series = [];
-    for (let b = 0; b <= t; b++) series.push(oiA[b][i]);
+    const w = side === 'c' ? D.callWall : D.putWall,
+      K = w.strike[t],
+      oi = w.oi[t],
+      dTot = w.change[t], // since 09:15 (the previous session's close)
+      pct = w.change_pct[t],
+      st = w.state[t], // what it did in the last 15 minutes
+      pts = D.spot[t] == null ? null : K - D.spot[t];
+    const i = D.at.get(K),
+      series = (side === 'c' ? D.oiC : D.oiP).slice(0, t + 1).map((row) => row[i]);
     const col = side === 'c' ? 'var(--call)' : 'var(--put)';
     const stTxt = { build: '▲ Building', unwind: '▼ Unwinding', hold: '■ Holding' }[st];
 
@@ -28,7 +22,7 @@ export function WallCards({ A, D, S }) {
       <section className="panel c6" id={side === 'c' ? 'wallC' : 'wallP'}>
         <div className="ph" style={{ marginBottom: '10px' }}>
           <h3>{side === 'c' ? 'Resistance wall' : 'Support wall'}</h3>
-          <span className={`tag ${st}`}>{stTxt}</span>
+          <span className={`tag ${st}`} title="Its OI over the last 15 minutes">{stTxt}</span>
         </div>
         <div className="wall2">
           <div>
@@ -37,7 +31,7 @@ export function WallCards({ A, D, S }) {
               <small>{side === 'c' ? 'CE' : 'PE'}</small>
             </div>
             <div className="muted" style={{ marginTop: '4px' }}>
-              {num(Math.abs(pts))} pts {pts >= 0 ? 'above' : 'below'} spot
+              {pts == null ? '—' : `${num(Math.abs(pts))} pts ${pts >= 0 ? 'above' : 'below'} spot`}
             </div>
           </div>
           <div
@@ -54,15 +48,15 @@ export function WallCards({ A, D, S }) {
             <div>
               <div className="k">{side === 'c' ? 'ΔCall OI' : 'ΔPut OI'} since 9:15</div>
               <div className="v">
-                {dTot === null ? '—' : fmt(dTot, true)}
+                {dTot == null ? '—' : fmt(dTot, true)}
                 <span
                   className="pchip"
                   style={{
-                    '--pc': pct === null ? 'var(--faint)' : pct >= 0 ? col : side === 'c' ? 'var(--put)' : 'var(--call)',
+                    '--pc': pct == null ? 'var(--faint)' : pct >= 0 ? col : side === 'c' ? 'var(--put)' : 'var(--call)',
                   }}
                   title="Change against this strike's OI at 9:15"
                 >
-                  {pct === null ? '—' : Math.round(pct) === 0 ? '0%' : `${pct >= 0 ? '+' : '−'}${Math.abs(Math.round(pct))}%`}
+                  {pct == null ? '—' : Math.round(pct) === 0 ? '0%' : `${pct >= 0 ? '+' : '−'}${Math.abs(Math.round(pct))}%`}
                 </span>
               </div>
             </div>
@@ -78,4 +72,4 @@ export function WallCards({ A, D, S }) {
       {renderWallCard('p')}
     </>
   );
-}
+});
