@@ -1,4 +1,4 @@
-"""The previous-day price must never be today's close (RELIANCE 0.00 %, Dec 23 2026),
+"""The previous-day price must never be today's close (safeguard for post-close quotes),
 and the sector build may load per-strike blobs only for the rows it reads."""
 import copy
 from datetime import date, datetime, time
@@ -19,7 +19,7 @@ def _row(sym, h, m, call, put, spot, prev, val=1.0):
             "expiry": EXP, "spot": spot, "spot_prev": prev, "fut": spot, "call_val": val, "put_val": val}
 
 
-# 15:30 is written by the closing pass, after Angel rolled `close` to today's close.
+# 15:30 is written by the closing pass; here its quote already carries today's close.
 DAY = [
     _row("AAA", 9, 15, 1000, 500, 101, 100),
     _row("AAA", 12, 0, 1100, 700, 102, 100),

@@ -154,11 +154,11 @@ def _t(row: dict) -> time:
 def previous_close(rows: list[dict], key: str) -> float | None:
     """Previous-session close of the stock ("spot_prev") or its future ("fut_prev").
 
-    It is one constant for the whole day, sent with every quote as `close`. But
-    once the exchange has closed, Angel rolls that field to TODAY's close, and
-    the closing pass (15:45) stores it in the 15:30 row. Reading the newest row
-    then compared today's close with itself: every stock showed 0.00 % and every
-    sector's price move was 0, so no sector could be Long or Short (Dec 23 2026).
+    It is one constant for the whole day, sent with every quote as `close`. The
+    15:30 row is written by the closing pass (15:45), after the session, when a
+    broker feed may already have moved that field on to TODAY's close; today's
+    price would then be compared with itself (0.00 %). This is a safeguard: a
+    rollover has not been observed in our stored rows.
 
     So only rows from before the close are trusted, and the value most of them
     carry wins (one odd quote cannot change it). Rows rebuilt from OI history
