@@ -222,6 +222,8 @@ def test_day_change_is_against_the_previous_close():
     assert not p.note_quotes(at(10, 1), {"TCS": {"close": 98.0}})
     assert p.change_pct("BOSCHLTD", 3_270.0, 2_815.0, DAY) == 18.91  # split day: the adjusted close
     assert p.change_pct("NEWCO", 100.0, 99.0, DAY) is None           # unknown, never 0.00
+    p.official.pop("BOSCHLTD")                                       # split day, exchange's close not seen
+    assert p.change_pct("BOSCHLTD", 3_270.0, 2_815.0, DAY) is None   # not the change since the open
     assert p.change_pct("TCS", 102.9, 100.0, DAY + timedelta(days=1)) is None
 
 

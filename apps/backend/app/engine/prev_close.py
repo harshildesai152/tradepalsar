@@ -47,4 +47,6 @@ class PrevCloses:
         if not official and not stored:
             return None
         base = pick_base(day_open, official, stored) if day_open else official or stored
+        if base not in (official, stored):
+            return None      # neither is in today's scale (split day without the exchange's close)
         return round((price / base - 1) * 100, 2)
