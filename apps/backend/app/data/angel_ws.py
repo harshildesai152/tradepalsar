@@ -22,6 +22,7 @@ testable without smartapi-python installed.
 from __future__ import annotations
 
 import logging
+import struct
 import threading
 import time
 from dataclasses import dataclass, field
@@ -55,6 +56,9 @@ class SubGroup:
     exchange_type: int
     tokens: list[str]
     whole: bool = False
+    # Wants a connection of its own (see plan_ws_shards). Only honoured for the
+    # leading groups, i.e. the highest-priority ones.
+    isolated: bool = False
 
 
 @dataclass
@@ -75,6 +79,12 @@ def plan_ws_shards(groups: list[SubGroup], slots: int, per_conn: int) -> WsPlan:
     Deterministic for the same input, so every connection thread can recompute
     the plan on (re)connect and take its own shard without coordination.
     A (token, mode, exchange) pair is never subscribed twice.
+
+    Leading ``isolated`` groups (the stock price ticks) get connection 0 to
+    themselves whenever the rest still fits on the others. A socket is one FIFO:
+    with 500 option contracts sharing it, every stock tick waited behind them,
+    and on 2026-12-23 that queue was over five minutes long. When there is no
+    room to isolate, the packing is exactly what it was before.
     """
     plan = WsPlan()
     if slots <= 0 or per_conn <= 0:
@@ -85,6 +95,8 @@ def plan_ws_shards(groups: list[SubGroup], slots: int, per_conn: int) -> WsPlan:
     used = 0
     seen: set[tuple[int, int, str]] = set()
     flat: list[tuple[int, int, str]] = []
+    head = 0                # tokens of the leading isolated groups
+    leading = True
     for g in groups:
         fresh = []
         in_group: set[tuple[int, int, str]] = set()
@@ -107,13 +119,18 @@ def plan_ws_shards(groups: list[SubGroup], slots: int, per_conn: int) -> WsPlan:
         seen.update(take)
         flat.extend(take)
         used += len(take)
+        leading = leading and g.isolated
+        if leading:
+            head += len(take)
         if len(take) == len(fresh):
             plan.included.append(g.name)
 
     # Slice the flat list into connections, then regroup each connection's
     # slice by (mode, exchange) for the subscribe payload.
-    for start in range(0, len(flat), per_conn):
-        part = flat[start:start + per_conn]
+    isolate = 0 < head < min(len(flat), per_conn + 1) and len(flat) - head <= (slots - 1) * per_conn
+    parts = [flat[:head]] if isolate else []
+    parts += [flat[i:i + per_conn] for i in range(head if isolate else 0, len(flat), per_conn)]
+    for part in parts:
         grouped: dict[tuple[int, int], list[str]] = {}
         for mode, exch, tok in part:
             grouped.setdefault((mode, exch), []).append(tok)
@@ -156,6 +173,76 @@ def subscribe_frames(
                 payload.setdefault(exch, []).append(t)
             frames.append((mode, [{"exchangeType": e, "tokens": ts} for e, ts in payload.items()]))
     return frames
+
+
+# --- fast packet decoding -----------------------------------------------------
+#
+# The SDK decodes a 379-byte SNAP_QUOTE packet with ~45 separate struct.unpack
+# calls (every depth level included) and builds the token one chr() at a time.
+# Nothing in this app reads the depth, so one unpack of the leading fields gives
+# the same values ~15x cheaper. All integers little-endian, prices in paise.
+_BASE = struct.Struct("<BB25sqqq")                    # 51 bytes, every mode
+_QUOTE = struct.Struct("<BB25sqqqqqqddqqqq")          # 123 bytes, modes 2 and 3
+_SNAP = struct.Struct("<BB25sqqqqqqddqqqqqqq")        # 147 bytes, mode 3
+
+_BASE_KEYS = ("subscription_mode", "exchange_type", "token", "sequence_number",
+              "exchange_timestamp", "last_traded_price")
+_QUOTE_KEYS = _BASE_KEYS + (
+    "last_traded_quantity", "average_traded_price", "volume_trade_for_the_day",
+    "total_buy_quantity", "total_sell_quantity", "open_price_of_the_day",
+    "high_price_of_the_day", "low_price_of_the_day", "closed_price")
+_SNAP_KEYS = _QUOTE_KEYS + (
+    "last_traded_timestamp", "open_interest", "open_interest_change_percentage")
+
+
+def packet_key(data: bytes) -> tuple[int, bytes]:
+    """(exchange type, raw token) of a packet, without decoding the rest."""
+    return data[1], data[2:27].split(b"\0", 1)[0]
+
+
+def parse_packet(data: bytes) -> dict | None:
+    """Decode one Angel packet to the SDK's field names; None if it is not one.
+
+    Same values as SmartWebSocketV2._parse_binary_data for every field listed in
+    ``_SNAP_KEYS``; depth, circuit limits and 52-week prices are left out.
+    """
+    if len(data) < _BASE.size:
+        return None
+    mode = data[0]
+    if mode == MODE_SNAP and len(data) >= _SNAP.size:
+        out = dict(zip(_SNAP_KEYS, _SNAP.unpack_from(data)))
+    elif mode == MODE_QUOTE and len(data) >= _QUOTE.size:
+        out = dict(zip(_QUOTE_KEYS, _QUOTE.unpack_from(data)))
+    elif mode == MODE_LTP:
+        out = dict(zip(_BASE_KEYS, _BASE.unpack_from(data)))
+    else:
+        return None
+    out["token"] = out["token"].split(b"\0", 1)[0].decode("ascii", "replace")
+    return out
+
+
+class LatestPackets:
+    """Newest undecoded packet per (exchange, token), for the caches that only
+    ever want the latest value (option chains, stock-futures OI).
+
+    An option contract can send several packets between two reads of its cache;
+    decoding each of them bought nothing and used up the CPU the stock ticks
+    needed. ``put`` is a dict write; ``take`` hands over everything pending.
+    Nothing is lost: the last packet of a contract is always the one kept.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: dict[tuple[int, bytes], bytes] = {}
+
+    def put(self, key: tuple[int, bytes], data: bytes) -> None:
+        with self._lock:
+            self._pending[key] = data
+
+    def take(self) -> list[bytes]:
+        with self._lock:
+            pending, self._pending = self._pending, {}
+        return list(pending.values())
 
 
 class WsAccountSession:

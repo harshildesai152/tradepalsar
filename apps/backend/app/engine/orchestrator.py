@@ -345,7 +345,7 @@ class Orchestrator:
         symbols are left out and the scan skips them until the first-hour
         repair makes them exact.
         """
-        from app.engine.sp_live import SLOT_COUNT, SRC_BROKER, SRC_EXCHANGE
+        from app.engine.sp_live import SLOT_COUNT, SRC_BROKER, SRC_EXCHANGE, slot_close
 
         today = now.astimezone(IST).date()
         out: dict[str, tuple] = {}
@@ -365,6 +365,14 @@ class Orchestrator:
             slot, src = r["slots"][i], r["src"][i]
             if slot is None or src not in (SRC_BROKER, SRC_EXCHANGE):
                 continue
+            if src == SRC_EXCHANGE:
+                # The zone is frozen for the day below, so take it only once
+                # this stock's own ticks have moved past 10:15. Until then ticks
+                # of 10:10-10:15 may still be on the way and the high / low can
+                # still widen; freezing early kept the narrower zone all day.
+                live = self.sp_tracker.live(sym)
+                if live is None or live[4] < slot_close(today, i):
+                    continue
             zone = (slot[1], slot[2], slot[3])  # (o, h, l, c) -> high, low, close
             self._breakout_zones[sym] = (today, *zone)
             out[sym] = zone
@@ -382,7 +390,28 @@ class Orchestrator:
                 logger.info("breakout zones: all %d exact", total)
         return out
 
+    # The regular 15s scan and the quick one can fire together, and both write
+    # the breakout caches.
+    _breakout_lock = threading.Lock()
+
     def run_breakout_filter(self) -> None:
+        with self._breakout_lock:
+            self._scan_breakouts()
+        self._touch()
+
+    def run_breakout_quick(self) -> bool:
+        """Same scan, for the seconds in between: reports (and wakes the push)
+        only when a break appeared, changed or was withdrawn. Returns that."""
+        with self._breakout_lock:
+            changed = self._scan_breakouts()
+        if changed:
+            self._touch()
+        return changed
+
+    def _scan_breakouts(self) -> bool:
+        """Refresh state.breakout_filter; True when the set of breaks moved."""
+        before = {(e.symbol, e.direction): e.breakout_time for e in self.state.breakout_filter}
+        first_today = self.state.breakout_scan_date != datetime.now(IST).date()
         triples = [
             (inst.symbol, inst.sector, self._sector_is_bearish.get(inst.sector, False))
             for inst in self.instruments
@@ -401,7 +430,16 @@ class Orchestrator:
         # nothing: "no breaks yet" is a real answer and the payload builder must
         # be able to tell it apart from "the engine has not looked".
         self.state.breakout_scan_date = today
-        self._touch()
+
+        after = {(e.symbol, e.direction): e.breakout_time for e in self.state.breakout_filter}
+        if not first_today:
+            # One line per new break with the delay a trader would feel.
+            for (sym, direction), t in after.items():
+                if (sym, direction) not in before:
+                    logger.info("breakout board: %s %s closed %s, on the board %.0fs later",
+                                sym, direction, t.astimezone(IST).strftime("%H:%M"),
+                                (datetime.now(IST) - t).total_seconds())
+        return after != before
 
     # --- Part 4: Consolidation Zone (independent) -----------------------------
 

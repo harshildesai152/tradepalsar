@@ -264,7 +264,26 @@ class SymbolCandleBook:
         return [c for c in minutes if c.start.astimezone(IST).date() == trading_date]
 
     def minutes_after(self, t: time) -> list[Candle]:
-        """1-min candles closing strictly after IST time `t` (for breakout scans)."""
+        """1-min candles closing strictly after IST time `t` (for breakout scans),
+        latest trading date only.
+
+        Walks back from the newest candle and stops at `t`: the list is in time
+        order, so nothing earlier can qualify. Converting every stored minute of
+        every day to IST, for ~200 stocks, was most of the cost of a scan.
+        """
+        with self._lock:
+            minutes = self._minutes
+            if not minutes:
+                return []
+            last = minutes[-1].start
+            if last.tzinfo is None:
+                minutes = None      # naive replay data: compare field by field
+            else:
+                cutoff = IST.localize(datetime.combine(last.astimezone(IST).date(), t))
+                i = len(minutes)
+                while i and minutes[i - 1].end > cutoff:
+                    i -= 1
+                return minutes[i:]
         return [c for c in self._current_day_minutes() if _ist_time(c.end) > t]
 
     def latest_minute_end(self) -> time | None:

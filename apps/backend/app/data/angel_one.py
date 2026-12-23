@@ -43,6 +43,9 @@ from app.data.angel_ws import (
     SubGroup,
     WsAccountSession,
     make_ws,
+    LatestPackets,
+    packet_key,
+    parse_packet,
     plan_ws_shards,
     subscribe_frames,
     ws_shard_for_slot,
@@ -207,6 +210,11 @@ class AngelOneDataSource:
         # (gap start, gap end) windows with no stock price ticks; see _on_tick.
         self.ws_gaps: list[tuple] = []
         self._last_price_tick_at = None
+        # Option / futures-OI packets waiting to be decoded; see _on_packet.
+        self._latest_packets = LatestPackets()
+        self._priority_keys: dict = {}   # (exchange, token) -> is it a stock price?
+        # How late stock ticks are when we process them (now - exchange stamp).
+        self._feed_lag = {"last": None, "max": 0.0, "stock": 0, "other": 0}
         self._ws = None             # SmartWebSocketV2 client
         # "INDEX:EXPIRY" -> trading day the prev_day_oi baseline closed on.
         self.prev_oi_date: dict[str, object] = {}
@@ -396,6 +404,7 @@ class AngelOneDataSource:
             "tokens_planned": sig[2] if len(sig) > 2 else None,
             "last_price_tick_age_s": round((datetime.now(IST) - last).total_seconds(), 1) if last else None,
             "gaps_waiting_recovery": len(self.ws_gaps),
+            "stock_tick_lag_s": self._feed_lag["last"],
         }
 
     def drain_request_log(self) -> list[dict]:
@@ -684,6 +693,12 @@ class AngelOneDataSource:
         (~3/sec) with backoff on Angel's "exceeding access rate" so the SDK's
         blocking client + WS thread don't get starved. Returns total candles.
         """
+        if to_dt <= from_dt:
+            # Asked before the window opened (an 08:17 boot asking for 09:15
+            # onwards). Angel can only fail it, and each failure was queued for
+            # recovery again, so ~200 impossible fetches circled all session and
+            # kept every account throttled for the repairs that mattered.
+            return 0
         if not self._instruments:
             await self.load_instruments()
 
@@ -1662,6 +1677,94 @@ class AngelOneDataSource:
             return None
         return dt.replace(second=0, microsecond=0)
 
+    # How often waiting option / futures-OI packets are decoded into their caches.
+    LATEST_DRAIN_SECONDS = 3.0
+
+    def _set_priority_keys(self) -> None:
+        """Tokens whose every packet matters: stock prices (each tick shapes a
+        1-minute candle), index spots and index futures."""
+        from app.core.indices import INDICES
+
+        keys: dict[tuple[int, bytes], bool] = {}
+        if self.settings.use_futures_prices:
+            keys.update({(EXCH_NSE_FO, str(i.fut_token).encode()): True for i in self._instruments if i.fut_token})
+        else:
+            keys.update({(EXCH_NSE_CM, str(i.token).encode()): True for i in self._instruments if i.token})
+        for m in INDICES.values():
+            ex = EXCHANGE_TYPE.get(m.get("exchange"))
+            if ex is not None and m.get("token"):
+                keys.setdefault((ex, str(m["token"]).encode()), False)
+        for t, m in list(self._idx_fut_token_map.items()):
+            keys.setdefault((EXCHANGE_TYPE.get(m.get("exchange"), EXCH_NSE_FO), str(t).encode()), False)
+        self._priority_keys = keys
+
+    def _on_packet(self, data: bytes) -> None:
+        """One raw WebSocket packet: stock prices now, everything else shortly.
+
+        The instance has a fraction of a CPU and ~4,000 subscribed contracts, of
+        which ~200 are the stocks a breakout is judged on. Decoding every packet
+        in arrival order let stock ticks queue behind option quotes for minutes
+        (2026-12-23: a 10:21 breakdown reached the board at 10:29). Stock, index
+        and index-futures packets are handled immediately; for the rest only the
+        newest packet per contract is kept, and _drain_latest decodes those.
+        """
+        try:
+            key = packet_key(data)
+            is_stock = self._priority_keys.get(key)
+            if is_stock is None:
+                self._feed_lag["other"] += 1
+                self._latest_packets.put(key, data)
+                return
+            tick = parse_packet(data)
+            if tick is not None:
+                if is_stock:
+                    self._note_stock_lag(tick)
+                self._on_tick([tick])
+        except Exception:
+            # Never let one bad packet reach the SDK: it answers any callback
+            # error by closing the socket.
+            logger.exception("WS packet handling failed")
+
+    def _drain_latest(self) -> int:
+        """Decode the newest waiting packet of each option / futures contract."""
+        packets = self._latest_packets.take()
+        for data in packets:
+            try:
+                tick = parse_packet(data)
+                if tick is not None:
+                    self._on_tick([tick])
+            except Exception:
+                logger.exception("WS packet handling failed")
+        return len(packets)
+
+    def _run_latest_drain(self, gen: int) -> None:
+        """Background thread: drain every few seconds, report the feed's lag
+        once a minute (the one number that says whether the page is live)."""
+        next_report = time.monotonic() + 60
+        drained = 0
+        while not self._ws_stop and gen == self._ws_gen:
+            time.sleep(self.LATEST_DRAIN_SECONDS)
+            drained += self._drain_latest()
+            if time.monotonic() < next_report:
+                continue
+            next_report = time.monotonic() + 60
+            lag, self._feed_lag = self._feed_lag, {
+                "last": self._feed_lag["last"], "max": 0.0, "stock": 0, "other": 0}
+            if lag["stock"]:
+                logger.info(
+                    "stock feed lag: now %.1fs, worst %.1fs over %d stock ticks; "
+                    "other contracts: %d packets, %d decoded",
+                    lag["last"] or 0.0, lag["max"], lag["stock"], lag["other"], drained)
+            drained = 0
+
+    def _note_stock_lag(self, tick: dict) -> None:
+        lag = round(time.time() - tick["exchange_timestamp"] / 1000.0, 1)
+        f = self._feed_lag
+        f["last"] = lag
+        f["stock"] += 1
+        if lag > f["max"]:
+            f["max"] = lag
+
     def _on_tick(self, ticks: list[dict]) -> None:
         """SmartWebSocketV2 callback: fold ticks into 1-minute candles and update option chain RAM cache.
 
@@ -2274,16 +2377,16 @@ class AngelOneDataSource:
         groups: list[SubGroup] = []
         if s.use_futures_prices:
             groups.append(SubGroup("stocks(fut)", MODE_SNAP, EXCH_NSE_FO,
-                                   [i.fut_token for i in self._instruments if i.fut_token]))
+                                   [i.fut_token for i in self._instruments if i.fut_token], isolated=True))
         else:
             groups.append(SubGroup("stocks(cash)", MODE_SNAP, EXCH_NSE_CM,
-                                   [i.token for i in self._instruments if i.token]))
+                                   [i.token for i in self._instruments if i.token], isolated=True))
         if s.angel_ws_indices:
             from app.core.indices import INDICES
             nse = [m["token"] for m in INDICES.values() if m.get("exchange") == "NSE"]
             bse = [m["token"] for m in INDICES.values() if m.get("exchange") == "BSE"]
-            groups.append(SubGroup("indices(NSE)", MODE_QUOTE, EXCH_NSE_CM, nse))
-            groups.append(SubGroup("indices(BSE)", MODE_QUOTE, EXCH_BSE_CM, bse))
+            groups.append(SubGroup("indices(NSE)", MODE_QUOTE, EXCH_NSE_CM, nse, isolated=True))
+            groups.append(SubGroup("indices(BSE)", MODE_QUOTE, EXCH_BSE_CM, bse, isolated=True))
         if s.angel_ws_futures_oi and not s.use_futures_prices:
             groups.append(SubGroup("futures-oi", MODE_SNAP, EXCH_NSE_FO,
                                    [i.fut_token for i in self._instruments if i.fut_token]))
@@ -2418,6 +2521,8 @@ class AngelOneDataSource:
                     target=self._run_ws_slot, args=(slot, sess, gen), daemon=True,
                     name=f"angel-ws-{sess.name}-{c}",
                 ).start()
+        threading.Thread(target=self._run_latest_drain, args=(gen,), daemon=True,
+                         name="angel-ws-drain").start()
         self._ws_threads_started = True
 
     def _run_ws_forever(self) -> None:
@@ -2498,8 +2603,14 @@ class AngelOneDataSource:
                 logger.info("WS slot %d (%s): subscribed %d tokens in %d frame(s) [shard %d]",
                             _slot, session.name, n, len(frames), k_idx)
 
+            # The option / futures maps this reads are refreshed daily, so
+            # rebuild it on every connect, together with the plan.
+            self._set_priority_keys()
             ws.on_open = on_open
             ws.on_data = lambda _, msg: self._on_tick([msg])
+            # connect() hands self._on_data to websocket-client, so this takes
+            # the raw packet before the SDK decodes it (2 = binary frame).
+            ws._on_data = lambda _ws, data, kind, _cont: self._on_packet(data) if kind == 2 else None
             ws.on_error = lambda _, e, _slot=slot: logger.error("WS slot %d error: %s", _slot, e)
             ws.on_close = lambda _ws, *a, _slot=slot: logger.warning("WS slot %d closed; reconnecting", _slot)
 

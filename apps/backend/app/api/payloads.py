@@ -144,6 +144,16 @@ async def _breakout_maps(orch, today) -> tuple[dict, dict, dict]:
                 e.one_hour_high, e.one_hour_low, t_ist
             )
 
+    # Once every tracked stock's book holds today's candles, the engine has
+    # judged them all and each stored row would be ignored below. Skip the read,
+    # so a new break does not wait on a database round-trip to reach the screen.
+    insts = getattr(orch, "instruments", None) or []
+    all_books = getattr(orch, "books", {}) or {}
+    if scanned_today and insts and all(
+        (b := all_books.get(i.symbol)) is not None and b.trading_date == today for i in insts
+    ):
+        return breakout_by_sym, breakdown_by_sym, panel_by_sym
+
     try:
         sm = get_sessionmaker()
         async with sm() as db:

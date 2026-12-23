@@ -7,6 +7,7 @@ only has to reach that wrong level for the scan to report a breakout the market
 never printed. That is what put a long list of stocks that had not broken out on
 the Sector Scope board.
 """
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta
 
 import pytz
@@ -120,7 +121,11 @@ def test_a_repaired_zone_retracts_a_break_found_against_the_tick_zone():
 
 # --- the orchestrator's source gate -----------------------------------------
 
-def _orch_with(src, slot=(99.0, 103.0, 97.0, 99.5)):
+def _at(h, m, s=0):
+    return IST.localize(datetime(DAY.year, DAY.month, DAY.day, h, m, s))
+
+
+def _orch_with(src, slot=(99.0, 103.0, 97.0, 99.5), live_at=None):
     from app.engine.orchestrator import EngineState, Orchestrator
     from app.engine.sp_live import SLOT_COUNT
 
@@ -132,6 +137,8 @@ def _orch_with(src, slot=(99.0, 103.0, 97.0, 99.5)):
     o.instruments = [_Inst()]
     o._breakout_zones = {}
     o._breakout_zone_reported = None
+    # the stock's own ticks have moved past 10:15 (what lets a zone be frozen)
+    o.sp_tracker = SimpleNamespace(live=lambda _s: (*slot, live_at or _at(10, 20)))
     slots = [None] * SLOT_COUNT
     srcs = [None] * SLOT_COUNT
     slots[SLOT_COUNT - 1] = slot
@@ -150,6 +157,14 @@ def test_exchange_sourced_zone_is_accepted():
     o = _orch_with("exchange")
     assert "TCS" in o._exact_first_hour_zones(
         IST.localize(datetime(DAY.year, DAY.month, DAY.day, 10, 30)))
+
+
+def test_exchange_zone_waits_until_the_stocks_ticks_pass_1015():
+    """A tick of 10:10-10:15 still on the way can widen the zone, so an exchange
+    zone must not be frozen from a stream that has only reached 10:14."""
+    o = _orch_with("exchange", live_at=_at(10, 14, 50))
+    assert o._exact_first_hour_zones(_at(10, 15, 17)) == {}
+    assert o._breakout_zones == {}
 
 
 def test_tick_sourced_zone_is_refused():

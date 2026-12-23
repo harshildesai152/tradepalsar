@@ -794,7 +794,7 @@ async def _consume_feed(app: FastAPI) -> None:
 
         async def flush_stale():
             while True:
-                await asyncio.sleep(20)
+                await asyncio.sleep(5)
                 try:
                     source.flush_stale_building(_dtf.now(_ISTf))
                 except Exception:

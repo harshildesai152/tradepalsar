@@ -7,6 +7,7 @@ Schedule (all IST, weekdays):
   09:45  -> SP 30M (observe)
   10:15  -> SP 1H FINAL rank
   10:15-15:59 (every 15s)    -> Breakout Filter scan
+  10:15-11:16 (every 5s)     -> quick Breakout scan, pushes only a new break
   11:15-15:15 (every 5 min)  -> Consolidation Zone scan
   10:08-15:08 (hourly, :08)  -> pre-sweep: books+DB broker-exact before :15 calcs
   09:25-15:30 (every 2 min)  -> high/low differ-detector: targeted repairs
@@ -425,6 +426,35 @@ def build_scheduler(
         coalesce=True,
         misfire_grace_time=10,
     )
+
+    # Quick breakout scan, every 5s while the Sector Scope panel's window
+    # (10:15-11:15) is open: between two regular scans, look again and push only
+    # if a break appeared. A quiet pass costs a dictionary lookup per stock and
+    # sends and writes nothing.
+    def _breakout_quick():
+        try:
+            if not orch.run_breakout_quick():
+                return
+        except Exception:
+            logger.exception("scheduler job breakout_quick failed")
+            return
+        if on_update:
+            on_update("breakout_filter")
+        if on_persist and loop is not None:
+            coro = on_persist("breakout_filter")
+            if coro is not None:
+                loop.call_soon_threadsafe(lambda: loop.create_task(coro))
+
+    for _bq_id, _bq_hour, _bq_minute in (("breakout_quick_10", 10, "15-59"), ("breakout_quick_11", 11, "0-16")):
+        scheduler.add_job(
+            _breakout_quick,
+            CronTrigger(day_of_week="mon-fri", hour=_bq_hour, minute=_bq_minute,
+                        second="5,10,20,25,35,40,50,55", timezone=IST),
+            id=_bq_id,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=4,
+        )
 
     # Consolidation Zone: scan every 15s from 11:15 to session close.
     # ponytail: was */5 — breakouts were silently delayed up to 5 min for every stock.
