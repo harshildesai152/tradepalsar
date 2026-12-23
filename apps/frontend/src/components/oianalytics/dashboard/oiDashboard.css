@@ -35,7 +35,7 @@
 .oi .stale{display:inline-flex;align-items:center;gap:8px;font-size:10.5px;font-weight:700;letter-spacing:.08em;padding:4px 10px;border-radius:999px;color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent);border:1px solid color-mix(in srgb,var(--amber) 30%,transparent)}
 .oi .stale i{width:6px;height:6px;border-radius:50%;background:currentColor;animation:oiBlink 1.2s infinite}
 @keyframes oiBlink{50%{opacity:.25}}
-.oi .sel{position:relative}
+.oi .sel{position:relative;padding:0;border:0;background:none} /* undo the site-wide .sel box: the select draws its own */
 .oi .sel select{appearance:none;font:600 13px var(--font-manrope),'Manrope',system-ui,sans-serif;color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:11px;padding:9px 36px 9px 14px;cursor:pointer;outline:none;min-width:150px}
 .oi .sel select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accentSoft)}
 .oi .sel svg{position:absolute;right:12px;top:50%;transform:translateY(-50%);pointer-events:none;color:var(--muted)}
@@ -58,7 +58,7 @@
 .oi .rp-track{position:absolute;left:0;right:0;top:9px;height:5px;border-radius:5px;background:var(--line2)}
 .oi .rp-fill{position:absolute;top:9px;height:5px;border-radius:5px;background:linear-gradient(90deg,#1a73f0,#4f46e5)}
 .oi .rp-bubble{position:absolute;bottom:calc(100% + 6px);transform:translateX(-50%);font-size:10.5px;font-weight:700;padding:2px 8px;border-radius:7px;background:var(--text);color:var(--bg);white-space:nowrap;pointer-events:none}
-.oi .rp-slider input{position:absolute;inset:0;width:100%;margin:0;background:none;pointer-events:none;-webkit-appearance:none;appearance:none;height:22px}
+.oi .rp-slider input{position:absolute;inset:0;width:100%;margin:0;background:none!important;pointer-events:none;-webkit-appearance:none;appearance:none;height:22px}
 .oi .rp-slider input::-webkit-slider-runnable-track{background:none}
 .oi .rp-slider input::-webkit-slider-thumb{-webkit-appearance:none;pointer-events:auto;width:20px;height:20px;border-radius:50%;background:#1a73f0;border:3px solid #fff;cursor:grab;box-shadow:0 0 0 1px rgba(26,115,240,.35),0 2px 6px rgba(26,115,240,.45)}
 .oi .rp-slider input::-moz-range-thumb{pointer-events:auto;width:14px;height:14px;border-radius:50%;background:#1a73f0;border:3px solid #fff;cursor:grab;box-shadow:0 2px 6px rgba(26,115,240,.45)}
@@ -67,6 +67,7 @@
 .oi .rp-chips{display:flex;flex-wrap:wrap;gap:10px;min-width:0}
 .oi .rp-chip{font:500 14px var(--font-manrope),'Manrope',system-ui,sans-serif;padding:8px 15px;border-radius:999px;border:1px solid var(--line2);background:var(--solid);color:var(--text);cursor:pointer;transition:background .15s,border-color .15s,color .15s}
 .oi .rp-chip:hover{border-color:#1a73f0;color:#1a73f0}
+.oi .rp-chip.sm{font-size:12.5px;padding:5px 12px}
 .oi .rp-chip.on{background:#1a73f0;border-color:#1a73f0;color:#fff}
 .oi .rp-strike{display:flex;align-items:center;gap:10px;margin-left:auto;flex-wrap:wrap}
 .oi .rp-strike-cap{margin:0;white-space:nowrap}
@@ -297,6 +298,7 @@
 .oi .feed i{width:6px;height:6px;border-radius:50%;background:currentColor}
 .oi .feed.warn{color:var(--amber);background:color-mix(in srgb,var(--amber) 12%,transparent);border-color:color-mix(in srgb,var(--amber) 30%,transparent)}
 .oi .feed.warn i{animation:oiBlink 1.2s infinite}
+.oi .feed.off{color:var(--muted);background:var(--panel2);border-color:var(--line2)}
 .oi .feed small{font-size:10px;font-weight:600;letter-spacing:.02em;opacity:.8;text-transform:none}
 .oi .xflow .exp-note{margin:0 0 14px}
 .oi .snap-grid{margin:0 22px 22px}
@@ -305,7 +307,7 @@
 .oi .chart-empty{display:grid;place-items:center;height:220px;font-size:13px;color:var(--muted)}
 .oi .oi-loading{display:grid;place-items:center;gap:10px;margin:0 22px 22px;padding:64px 20px;border-radius:16px;border:1px dashed var(--line2);color:var(--muted);font-size:13px}
 .oi .oi-loading i{width:26px;height:26px;border-radius:50%;border:3px solid var(--line2);border-top-color:var(--accent);animation:oiSpin .9s linear infinite}
-.oi .oi-error{margin:0 22px 14px;padding:10px 14px;border-radius:12px;font-size:12.5px;color:var(--call);background:var(--callSoft);border:1px solid color-mix(in srgb,var(--call) 30%,transparent)}
+.oi .oi-error{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 22px 14px;padding:10px 14px;border-radius:12px;font-size:12.5px;color:var(--call);background:var(--callSoft);border:1px solid color-mix(in srgb,var(--call) 30%,transparent)}
 @media(max-width:760px){.oi .snap-grid{margin:0 12px 16px}.oi .chart-card{margin:0 12px 16px;padding:12px}.oi .sec-h{padding:14px}}
 
 /* data refresh: keep the last numbers, dimmed, with a thin progress line */

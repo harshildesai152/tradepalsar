@@ -171,15 +171,17 @@ async def index_dashboard(
     ),
     strikes: str | None = Query("all", description="Strikes each side of ATM: 5, 10, 15 or 'all'."),
     user: models.User = Depends(get_current_user),
-) -> dict:
+) -> Response:
     """Everything the OI Analytics page shows, computed server-side.
 
     Totals, build-up / unwinding, PCR (now and previous day), max pain, the
     strike distribution, net change split and the expiry choices (3 for weekly
     indices, 2 for monthly-only). The page renders this as-is; no maths runs in
-    the browser. With no `from` (or `from` at the open) changes are vs the
-    previous trading day's close; with a later `from` they are the change
-    between the `from` and `to` buckets (Sensibull-style interval change).
+    the browser. With no `from` (or `from` at the open) changes are measured from
+    the day's 09:15 reading; with a later `from` they are the change between the
+    `from` and `to` readings (Sensibull-style interval change). While the market
+    is open a window reaching the current time uses the live chain
+    (`live: true`, `as_of` = when it was observed).
     """
     from app.api.params import parse_clock, parse_csv
     from app.services import oi_dashboard
@@ -195,15 +197,21 @@ async def index_dashboard(
     else:
         raise HTTPException(400, f"Invalid strikes '{strikes}', expected 5, 10, 15 or 'all'.")
     picked = [] if (expiries or "").strip().lower() in ("", "all") else parse_csv(expiries)
-    return await oi_dashboard.load_dashboard(
-        request.app,
-        _orchestrator(request),
-        key,
-        expiries=picked or None,
-        to_time=parse_clock(to, label="to"),
-        from_time=parse_clock(from_, label="from"),
-        strike_count=strike_count,
-    )
+    to_time, from_time = parse_clock(to, label="to"), parse_clock(from_, label="from")
+    try:
+        body = await oi_dashboard.load_dashboard_json(
+            request.app,
+            _orchestrator(request),
+            key,
+            expiries=picked or None,
+            to_time=to_time,
+            from_time=from_time,
+            strike_count=strike_count,
+        )
+    except Exception as e:  # database unreachable: the page keeps its numbers and retries
+        logger.exception("oi dashboard failed for %s", key)
+        raise HTTPException(503, "OI data is temporarily unavailable.") from e
+    return Response(body, media_type="application/json")
 
 
 @router.get("/{index}/buildup", summary="OI Build-Up · Intraday page payload, fully computed")

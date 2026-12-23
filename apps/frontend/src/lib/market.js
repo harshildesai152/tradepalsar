@@ -67,7 +67,6 @@ export function get3MinMarketTo(date = new Date()) {
       weekday: "short",
       hour: "2-digit",
       minute: "2-digit",
-      second: "2-digit",
       hour12: false,
     }).formatToParts(date);
 
@@ -77,8 +76,8 @@ export function get3MinMarketTo(date = new Date()) {
 
     const hour = Number(get("hour")) % 24;
     const minute = Number(get("minute"));
-    const second = Number(get("second"));
-    const totalMin = hour * 60 + minute + (second >= 30 ? 1 : 0);
+    // The slot that has begun: never one that is still up to 30 s away.
+    const totalMin = hour * 60 + minute;
 
     // Outside market hours (before 09:15 IST or after 15:40 IST), show full market session 15:40
     if (totalMin < 555 || totalMin >= 940) return "15:40";

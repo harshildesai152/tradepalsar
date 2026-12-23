@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { memo, useMemo, useState } from "react";
 import { clockLabel, fmtNum, fmtOI, fmtSignedOI, niceMax, useWidth } from "./ui";
 
 // Lakh axis label: 33 -> "33 L", 150 -> "1.50 Cr", 0.4 -> "40K"
@@ -11,12 +11,54 @@ const fmtL = (v) => {
 };
 
 const TT_W = 236; // tooltip width (px), used to keep it beside the hovered strike
+const H = 360, PAD = { l: 52, r: 12, t: 30, b: 54 }, IH = H - PAD.t - PAD.b;
+const yOf = (v, top) => PAD.t + ((top - v) / top) * IH;
+const layout = (width, count) => {
+  const iw = Math.max(200, width - PAD.l - PAD.r);
+  return { iw, band: iw / Math.max(1, count) };
+};
+
+// Every bar and strike label (~190 strikes). Memoized on its own: a new index
+// price every second only moves the spot marker, it does not redraw these.
+const StrikeBars = memo(function StrikeBars({ strikes, top, width, atm, hover, onHover }) {
+  const { band } = layout(width, strikes.length);
+  const bw = Math.min(22, band * 0.32);
+  const labelEvery = Math.max(1, Math.ceil(22 / band)); // keep strike labels ~22px apart
+  const atmI = strikes.findIndex((s) => s.k === atm);
+  const y0 = yOf(0, top);
+  const bar = (v, x, grad) => {
+    const h = Math.abs(yOf(v, top) - y0);
+    return h < 0.5 ? null : <rect x={x} y={yOf(v, top)} width={bw} height={h} rx="3" fill={`url(#${grad})`} />;
+  };
+  return (
+    <>
+      {atmI >= 0 && <rect x={PAD.l + atmI * band} y={PAD.t} width={band} height={IH} fill="var(--accentSoft)" rx="6" />}
+      {strikes.map((s, i) => {
+        const cx = PAD.l + i * band + band / 2;
+        const dim = hover !== null && hover !== i;
+        return (
+          <g key={s.k} style={{ opacity: dim ? 0.35 : 1, transition: "opacity .15s" }}>
+            {bar(s.put, cx - bw - 1.5, "oiGPut")}
+            {bar(s.call, cx + 1.5, "oiGCall")}
+            {(s.k === atm || (i - Math.max(0, atmI)) % labelEvery === 0) && (
+              <text x={cx} y={PAD.t + IH + 18} fontSize="10.5" textAnchor="end" className="num"
+                transform={`rotate(-40 ${cx} ${PAD.t + IH + 18})`}
+                fill={s.k === atm ? "var(--accent)" : "var(--muted)"} fontWeight={s.k === atm ? 700 : 400}>{s.k}</text>
+            )}
+            <rect x={PAD.l + i * band} y={PAD.t} width={band} height={IH} fill="transparent" onMouseEnter={() => onHover(i)} />
+          </g>
+        );
+      })}
+    </>
+  );
+});
 
 /**
  * Strike-wise Call / Put OI. `rows` come straight from the dashboard API
- * ({strike, call_oi, put_oi} in contracts); this only scales them to lakhs.
+ * ({strike, call_oi, put_oi} as quantities: lots x lot size); this only scales
+ * them to lakhs.
  */
-export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart = null, windowEnd = null }) {
+export const StrikeChart = memo(function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart = null, windowEnd = null }) {
   const [ref, width] = useWidth();
   const [hover, setHover] = useState(null);
   const strikes = useMemo(
@@ -32,18 +74,15 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart 
     return <div className="chart-empty">No strike data for this window yet.</div>;
   }
 
-  const H = 360, pad = { l: 52, r: 12, t: 30, b: 54 };
-  const iw = Math.max(200, width - pad.l - pad.r), ih = H - pad.t - pad.b;
+  const { iw, band } = layout(width, strikes.length);
   const vMax = Math.max(0, ...strikes.flatMap((s) => [s.put, s.call]));
   const step = niceMax(Math.max(1e-6, vMax) / 4);
   const top = Math.max(step, Math.ceil(vMax / step) * step);
-  const y = (v) => pad.t + ((top - v) / top) * ih;
+  const y = (v) => yOf(v, top);
   const ticks = [];
   for (let v = 0; v <= top + 1e-9; v += step) ticks.push(+v.toFixed(6));
   const y0 = y(0);
 
-  const band = iw / Math.max(1, strikes.length);
-  const bw = Math.min(22, band * 0.32);
   const sp = Number(spot) || 0;
   const showSpot = sp > 0;
   // Like Sensibull: the spot line sits on the strike nearest to spot, exactly
@@ -52,15 +91,9 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart 
   strikes.forEach((s, i) => {
     if (spotI < 0 || Math.abs(s.k - sp) < Math.abs(strikes[spotI].k - sp)) spotI = i;
   });
-  const spotX = spotI >= 0 ? pad.l + spotI * band + band / 2 : pad.l + iw / 2;
-  const labelEvery = Math.max(1, Math.ceil(22 / band)); // keep strike labels ~22px apart
+  const spotX = spotI >= 0 ? PAD.l + spotI * band + band / 2 : PAD.l + iw / 2;
   const spotLblW = symbol.length * 6.4 + 70;
-  const spotLblX = Math.min(pad.l + iw - spotLblW / 2, Math.max(spotLblW / 2, spotX));
-  const atmI = strikes.findIndex((s) => s.k === atm);
-  const bar = (v, x, grad) => {
-    const h = Math.abs(y(v) - y0);
-    return h < 0.5 ? null : <rect x={x} y={y(v)} width={bw} height={h} rx="3" fill={`url(#${grad})`} />;
-  };
+  const spotLblX = Math.min(PAD.l + iw - spotLblW / 2, Math.max(spotLblW / 2, spotX));
 
   return (
     <div ref={ref} className="measure" style={{ position: "relative", overflow: "visible" }} onMouseLeave={() => setHover(null)}>
@@ -72,32 +105,16 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart 
         </defs>
         {ticks.map((t) => (
           <g key={t}>
-            {t !== 0 && <line x1={pad.l} x2={pad.l + iw} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeDasharray="3 5" />}
-            <text x={pad.l - 10} y={y(t) + 4} textAnchor="end" fontSize="10.5" fill="var(--muted)" className="num">{t === 0 ? "0" : fmtL(t)}</text>
+            {t !== 0 && <line x1={PAD.l} x2={PAD.l + iw} y1={y(t)} y2={y(t)} stroke="var(--line)" strokeDasharray="3 5" />}
+            <text x={PAD.l - 10} y={y(t) + 4} textAnchor="end" fontSize="10.5" fill="var(--muted)" className="num">{t === 0 ? "0" : fmtL(t)}</text>
           </g>
         ))}
-        {atmI >= 0 && <rect x={pad.l + atmI * band} y={pad.t} width={band} height={ih} fill="var(--accentSoft)" rx="6" />}
-        {strikes.map((s, i) => {
-          const cx = pad.l + i * band + band / 2;
-          const dim = hover !== null && hover !== i;
-          return (
-            <g key={s.k} style={{ opacity: dim ? 0.35 : 1, transition: "opacity .15s" }}>
-              {bar(s.put, cx - bw - 1.5, "oiGPut")}
-              {bar(s.call, cx + 1.5, "oiGCall")}
-              {(s.k === atm || (i - Math.max(0, atmI)) % labelEvery === 0) && (
-                <text x={cx} y={pad.t + ih + 18} fontSize="10.5" textAnchor="end" className="num"
-                  transform={`rotate(-40 ${cx} ${pad.t + ih + 18})`}
-                  fill={s.k === atm ? "var(--accent)" : "var(--muted)"} fontWeight={s.k === atm ? 700 : 400}>{s.k}</text>
-              )}
-              <rect x={pad.l + i * band} y={pad.t} width={band} height={ih} fill="transparent" onMouseEnter={() => setHover(i)} />
-            </g>
-          );
-        })}
-        <line x1={pad.l} x2={pad.l + iw} y1={y0} y2={y0} stroke="var(--text)" strokeOpacity={0.25} strokeWidth={1} />
+        <StrikeBars strikes={strikes} top={top} width={width} atm={atm} hover={hover} onHover={setHover} />
+        <line x1={PAD.l} x2={PAD.l + iw} y1={y0} y2={y0} stroke="var(--text)" strokeOpacity={0.25} strokeWidth={1} />
         {showSpot && (
           <>
-            <line x1={spotX} x2={spotX} y1={pad.t - 4} y2={pad.t + ih} stroke="var(--text)" strokeOpacity=".55" strokeDasharray="4 4" />
-            <g transform={`translate(${spotLblX},${pad.t - 14})`}>
+            <line x1={spotX} x2={spotX} y1={PAD.t - 4} y2={PAD.t + IH} stroke="var(--text)" strokeOpacity=".55" strokeDasharray="4 4" pointerEvents="none" />
+            <g transform={`translate(${spotLblX},${PAD.t - 14})`}>
               <rect x={-spotLblW / 2} y="-12" width={spotLblW} height="22" rx="7" fill="var(--text)" />
               <text y="3" textAnchor="middle" fontSize="10.5" fontWeight="700" fill="var(--solid)" className="num">{symbol} {fmtNum(sp)}</text>
             </g>
@@ -106,7 +123,7 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart 
       </svg>
       {hover !== null && strikes[hover] && (() => {
         const s = strikes[hover];
-        const cx = pad.l + hover * band + band / 2;
+        const cx = PAD.l + hover * band + band / 2;
         // Beside the hovered strike (never on top of its bars), flipping left near the right edge.
         const right = cx + 16 + TT_W <= width;
         const startLbl = windowStart ? `at ${clockLabel(windowStart)}` : "at prev close";
@@ -129,7 +146,7 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart 
         };
         return (
           <div className="tooltip strike-tt" style={{
-            width: TT_W, top: pad.t + 4,
+            width: TT_W, top: PAD.t + 4,
             left: right ? cx + 16 : cx - 16,
             transform: right ? "none" : "translateX(-100%)",
           }}>
@@ -141,4 +158,4 @@ export function StrikeChart({ rows, spot, atm, symbol = "NIFTY 50", windowStart 
       })()}
     </div>
   );
-}
+});

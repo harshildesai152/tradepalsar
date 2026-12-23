@@ -224,3 +224,120 @@ def test_candle_end_reads_the_next_bucket_like_sensibull():
     # user window 11:30 -> 11:33: start reads the end of the 11:30 candle too
     d3 = build_from_prepared("NIFTY 50", prep, to_time=time(11, 33), from_time=time(11, 30), candle_end=True)
     assert d3["strikes"][0]["put_chg"] == 0
+
+
+# --- Dec 2026 review ---------------------------------------------------------
+
+def _days(rows_by_label, expiry="29DEC2026", base=None, spot=25510.0):
+    """{label: {strike: (call, put)}} -> [ExpiryDay]"""
+    from app.engine.oi_day import ExpiryDay, Reading
+    day = ExpiryDay(expiry, {k: {"call_oi": c, "put_oi": p} for k, (c, p) in base.items()} if base else None)
+    day.add([
+        Reading(t, _b(t), spot[t] if isinstance(spot, dict) else spot, 0.0, sorted(m),
+                [m[k][0] for k in sorted(m)], [m[k][1] for k in sorted(m)])
+        for t, m in rows_by_label.items()
+    ])
+    return [day]
+
+
+CHAIN = {25400.0: (100, 900), 25450.0: (200, 800), 25500.0: (300, 700), 25550.0: (400, 600), 25600.0: (900, 100)}
+
+
+def _scaled(f):
+    return {k: (c * f, p * f) for k, (c, p) in CHAIN.items()}
+
+
+def test_previous_day_pcr_is_the_same_in_every_window():
+    # Live page, 23 Dec 2026: 0.77 on "Full Day" but 0.79 on "Last 15 mins".
+    from app.engine.oi_dashboard import build_from_prepared
+    base = {k: (c, p * 2) for k, (c, p) in CHAIN.items()}
+    days = _days({"09:15": _scaled(2), "12:00": _scaled(3), "15:40": _scaled(4)}, base=base)
+    want = round(sum(p for _, p in base.values()) / sum(c for c, _ in base.values()), 2)
+    for kw in ({}, {"from_time": time(12, 0)}, {"to_time": time(12, 0)}, {"to_time": time(9, 15)}):
+        d = build_from_prepared("NIFTY 50", days, open_baseline=True, candle_end=True, **kw)
+        assert d["totals"]["prev_pcr"] == want, kw
+
+
+def test_previous_day_pcr_is_unknown_without_a_previous_close():
+    from app.engine.oi_dashboard import build_from_prepared
+    d = build_from_prepared("NIFTY 50", _days({"09:15": _scaled(2), "12:00": _scaled(3)}), open_baseline=True)
+    assert d["baseline"] == "open" and d["totals"]["prev_pcr"] is None
+
+
+def test_missing_spot_uses_the_last_known_one_for_atm():
+    # A reading stored right after a restart has spot 0: ATM became the lowest
+    # strike (16500 with NIFTY at 25,526) and "5 strikes" showed a single one.
+    from app.engine.oi_dashboard import build_from_prepared
+    days = _days({"15:21": CHAIN, "15:40": CHAIN}, spot={"15:21": 25510.0, "15:40": 0.0})
+    d = build_from_prepared("NIFTY 50", days, strike_count=1)
+    assert d["atm_strike"] == 25500 and d["spot"] == 25510.0
+    assert [s["strike"] for s in d["strikes"]] == [25450, 25500, 25550]
+
+
+def test_window_labels_are_the_times_the_user_picked():
+    # OI "at 10:00" is read at the end of the 10:00 candle (the 10:03 bucket),
+    # but the start label must stay 10:00, like the end label does.
+    from app.engine.oi_dashboard import build_from_prepared
+    days = _days({t: _scaled(i + 1) for i, t in enumerate(("09:15", "10:00", "10:03", "11:00", "11:03"))})
+    d = build_from_prepared("NIFTY 50", days, from_time=time(10, 0), to_time=time(11, 0), candle_end=True)
+    assert (d["start_time"], d["end_time"]) == ("10:00", "11:00")
+    row = d["strikes"][0]
+    assert row["call_oi"] == 500 and row["call_chg"] == 200      # 11:03 reading minus 10:03 reading
+
+
+def test_live_chain_is_the_window_end_only_when_the_window_reaches_now():
+    from app.engine.oi_dashboard import build_from_prepared
+    from app.engine.oi_day import Reading
+    days = _days({"09:15": CHAIN, "10:12": _scaled(2), "10:15": _scaled(3)})
+    m = _scaled(5)
+    live = {"29DEC2026": Reading("10:15", "2026-12-23T10:17:20+05:30", 25580.0, 0.0, sorted(m),
+                                 [m[k][0] for k in sorted(m)], [m[k][1] for k in sorted(m)])}
+    kw = dict(open_baseline=True, candle_end=True, live=live)
+    now = build_from_prepared("NIFTY 50", days, to_time=time(10, 18), **kw)
+    assert now["live"] and now["as_of"] == "2026-12-23T10:17:20+05:30" and now["end_time"] == "10:15"
+    assert now["strikes"][0]["call_oi"] == 500 and now["strikes"][0]["call_chg"] == 400   # since 09:15
+    assert now["spot"] == 25580.0 and now["atm_strike"] == 25600
+    past = build_from_prepared("NIFTY 50", days, to_time=time(10, 12), **kw)
+    assert not past["live"] and past["strikes"][0]["call_oi"] == 300
+    # "last few minutes": the start is the stored reading of the same bucket
+    last = build_from_prepared("NIFTY 50", days, from_time=time(10, 12), to_time=time(10, 15), **kw)
+    assert last["strikes"][0]["call_chg"] == 200
+
+
+def test_live_chain_older_than_a_stored_reading_is_ignored():
+    from app.engine.oi_dashboard import build_from_prepared
+    from app.engine.oi_day import Reading
+    days = _days({"09:15": CHAIN, "10:18": _scaled(3)})
+    live = {"29DEC2026": Reading("10:15", "x", 1.0, 0.0, [25400.0], [1.0], [1.0])}
+    d = build_from_prepared("NIFTY 50", days, live=live)
+    assert not d["live"] and d["end_time"] == "10:18"
+
+
+def test_expiry_without_a_current_reading_is_left_out_of_the_sum():
+    # An expiry fetched once in the morning must not be added to 15:40 totals.
+    from app.engine.oi_dashboard import build_from_prepared
+    near = _days({"09:15": CHAIN, "10:21": _scaled(2), "15:36": _scaled(3)})
+    far = _days({"10:21": _scaled(10)}, expiry="05JAN2027")
+    d = build_from_prepared("NIFTY 50", near + far)
+    assert d["expiries_used"] == ["29DEC2026"] and d["strikes"][0]["call_oi"] == 300
+    both = build_from_prepared("NIFTY 50", near + far, to_time=time(10, 21))
+    assert both["expiries_used"] == ["29DEC2026", "05JAN2027"] and both["strikes"][0]["call_oi"] == 1200
+
+
+def test_window_ending_before_the_first_reading_has_no_data():
+    # It used to show the newest reading of the day instead.
+    from app.engine.oi_dashboard import build_from_prepared
+    days = _days({"10:00": CHAIN, "15:36": _scaled(2)})
+    assert build_from_prepared("NIFTY 50", days, to_time=time(9, 30))["has_data"] is False
+
+
+def test_fast_max_pain_matches_the_definition():
+    import random
+    from app.engine.oi_dashboard import _max_pain
+    rnd = random.Random(3)
+    for _ in range(200):
+        ks = sorted(rnd.sample(range(24000, 27000, 50), rnd.randint(1, 40)))
+        oi = {float(k): (float(rnd.randint(0, 500)), float(rnd.randint(0, 500))) for k in ks}
+        ks = sorted(oi)
+        pain = {e: sum((e - k) * oi[k][0] for k in ks if k < e) + sum((k - e) * oi[k][1] for k in ks if k > e) for e in ks}
+        assert pain[_max_pain(ks, oi)] == min(pain.values())

@@ -26,6 +26,7 @@ import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from datetime import time as dtime
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -115,6 +116,7 @@ INSTRUMENT_MASTER_URL = (
 SECTOR_MAP_FILE = "data/sector_map.json"
 
 
+@lru_cache(maxsize=512)  # read per strike on every live-chain read, with the tick lock held
 def _expiry_date(expiry: str):
     """'08DEC2026' -> date; unparseable sorts last and never counts as expired."""
     try:
@@ -2092,7 +2094,9 @@ class AngelOneDataSource:
                     logger.info("Live option chain complete: %s %s, %d of %d contracts quoted after %.0f s",
                                 index, expiry, seen[expiry], expected, (now - first).total_seconds())
             strikes = sorted(exp_map[expiry], key=lambda r: r["strike"])
-            spot = self._last_price.get(index, 0.0)
+            # The index's own spot tick arrives on the same feed (0 here made the
+            # lowest strike the ATM until the index board was filled again).
+            spot = self._last_price.get(index) or (getattr(self, "_ws_index", {}).get(index) or {}).get("ltp", 0.0)
 
             return {
                 "index": index,

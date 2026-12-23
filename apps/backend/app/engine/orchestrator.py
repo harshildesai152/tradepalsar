@@ -246,6 +246,15 @@ class Orchestrator:
         self.index_pct = index_pct
         self.pct_changes = pct_changes
 
+    def seed_index_board(self, indices: dict[str, dict]) -> None:
+        """Last session's index quotes, loaded while the market is closed.
+
+        Fills the board only; unlike `update_indices` it does not feed the
+        market-direction logic, which is for live quotes.
+        """
+        self.indices = indices
+        self.indices_updated_at = datetime.now(IST)
+
     def update_indices(self, indices: dict[str, dict]) -> None:
         """Store live index data (name -> {ltp, pct_change, sector}) and feed the
         broad-index % changes into market-direction logic.

@@ -1,66 +1,66 @@
 """Assemble the OI Analytics page payload for one index.
 
     expiry choices (instrument master + stored buckets)
-      -> stored history for the selected expiries (oi_history, cached)
-      -> app.engine.oi_dashboard.build_dashboard (all the maths)
+      -> the day's stored chains, kept in memory (`app.engine.oi_day.ExpiryDay`)
+      -> the live chain, while the market is open
+      -> app.engine.oi_dashboard.build_from_prepared (all the maths)
 
-Never fetches the option chain from Angel inline: history reads go through
-`oi_history.load_history`, which only reads Redis / Postgres and queues
-background backfill for anything missing. The instrument master read is the
-same cached scrip-master lookup the /expiries endpoint already uses.
+Never fetches the option chain from Angel: it reads what the collector stored in
+Postgres and the chain the live feed already holds in RAM.
+
+Speed (Dec 2026)
+----------------
+Each day is read ONCE per (index, expiry); after that only buckets that are new
+(or may have been rewritten) are read: 1-2 short rows instead of the ~25k-row
+day that used to be reloaded on every 3-min bucket. That reload took 30 s+ in
+market hours and blocked the event loop past Render's 5 s health check. A page
+poll that brings nothing new is answered from memory.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time as _mono
+from collections import OrderedDict
 from datetime import date, datetime, time
 
-from app.core.timeframes import IST, MARKET_OPEN, OI_BUCKET_MINUTES, floor_to_bucket
+from app.core.timeframes import IST, OI_BUCKET_MINUTES, floor_to_bucket, is_market_open
 from app.engine import oi_dashboard as engine
+from app.engine.oi_day import PARTIAL_SHARE, ExpiryDay, Reading, missing_share, pick_session
 
 logger = logging.getLogger(__name__)
 
-# (index, expiries, to, from, strike_count, bucket) -> (expires_at, payload).
-_CACHE_TTL_S = 45
-_CACHE_MAX = 64
-_cache: dict[tuple, tuple[float, dict]] = {}
-
-# Speed (Dec 2026): the whole day is read ONCE per (index, expiries, 3-min
-# bucket) and kept indexed in memory. Moving the time window or the strike
-# range is then pure in-memory maths (milliseconds) instead of a fresh
-# ~25k-row history read per window (seconds on Render's small CPU). After the
-# collector stores a bucket, recently used days are reloaded in the background
-# (`schedule_rewarm`), so the first read of a new bucket is warm too.
-_DAY_TTL_S = 75          # also refreshes mid-bucket once the bucket is stored
-_DAY_MAX = 8
-_day: dict[tuple, tuple[float, dict]] = {}   # key -> (expires_at, day)
-_day_locks: dict[tuple, asyncio.Lock] = {}
-_recent_days: dict[tuple, float] = {}        # (index, expiries) -> last used
-_RECENT_S = 600
-_bg: set = set()
+_DAYS_MAX = 12          # (index, expiry) days kept in memory, ~0.5 MB each
+_CHECK_OPEN_S = 45      # look for newer buckets at least this often while they are being written
+_CHECK_CLOSED_S = 300
+_META_TTL_S = 60
+_META_ROLLOVER_TTL_S = 5   # market open but today's first bucket not stored yet
+_PAYLOADS_MAX = 32
+_LIVE_TTL_S = 3         # viewers polling together share one read of the live chain
+_LIVE_MAX_AGE_S = 120
 
 
-async def _stored_expiries(index: str) -> tuple[date | None, set[str]]:
-    """Trade day the stored data is for (today, else the last session) and its expiries."""
-    from app.db.repository import count_index_oi_buckets
+class _Slot:
+    """One loaded (index, expiry, day)."""
 
-    try:
-        res = await count_index_oi_buckets(index_name=index)
-    except Exception:
-        logger.exception("oi dashboard: bucket count failed for %s", index)
-        return None, set()
-    day = None
-    try:
-        day = date.fromisoformat(str(res.get("trade_date")))
-    except (TypeError, ValueError):
-        pass
-    stored: set[str] = set()
-    for p in res.get("per_index") or []:
-        if str(p.get("index_name", "")).upper() == index.upper():
-            stored |= {str(e.get("expiry", "")).upper() for e in p.get("expiries") or [] if e.get("bucket_count")}
-    return day, stored
+    __slots__ = ("day", "loaded", "dirty", "checked", "lock")
 
+    def __init__(self, expiry: str) -> None:
+        self.day = ExpiryDay(expiry)
+        self.loaded = False
+        self.dirty = False          # the collector stored something new for this index
+        self.checked = 0.0          # monotonic time of the last read
+        self.lock = asyncio.Lock()
+
+
+_slots: "OrderedDict[tuple[str, str, date], _Slot]" = OrderedDict()
+_payloads: "OrderedDict[tuple, bytes]" = OrderedDict()
+_meta: dict[str, tuple[float, tuple]] = {}
+_live: dict[str, tuple[float, tuple[str, Reading] | None]] = {}
+
+
+# --------------------------------------------------------------- expiries ----
 
 async def _all_expiries(app, index: str, stored: set[str]) -> list[str]:
     """Every contract expiry for the index; stored expiries if the master is unavailable."""
@@ -75,26 +75,129 @@ async def _all_expiries(app, index: str, stored: set[str]) -> list[str]:
     return sorted(stored, key=lambda e: engine.parse_expiry(e) or date.max)
 
 
-_META_TTL_S = 60
-_meta: dict[str, tuple[float, tuple]] = {}
+async def _expiry_meta(app, index: str, now: datetime) -> tuple[date | None, set[str], bool, list[str]]:
+    """(day to show, expiries stored for it, nothing trades today, all contract
+    expiries), cached a minute per index."""
+    from app.db.repository import load_index_oi_sessions
 
-
-async def _expiry_meta(app, index: str) -> tuple[date | None, set[str], list[str]]:
-    """(data day, stored expiries, all contract expiries), cached a minute per index.
-
-    These were two reads (a Postgres count + the instrument master) on every
-    request; the expiry set only changes when a new expiry starts collecting.
-    """
     hit = _meta.get(index)
     if hit and hit[0] > _mono.monotonic():
         return hit[1]
-    data_day, stored = await _stored_expiries(index)
-    all_exps = await _all_expiries(app, index, stored)
-    val = (data_day, stored, all_exps)
-    if stored:  # don't pin an empty answer from a failed read
-        _meta[index] = (_mono.monotonic() + _META_TTL_S, val)
+    try:
+        day, stored, idle = pick_session(await load_index_oi_sessions(index), now.date())
+    except Exception:
+        logger.exception("oi dashboard: stored days lookup failed for %s", index)
+        if hit:
+            return hit[1]  # last known answer beats an empty page
+        raise
+    val = (day, stored, idle, await _all_expiries(app, index, stored))
+    if stored:  # don't pin an empty answer
+        waiting = is_market_open(now) and day != now.date() and not idle
+        _meta[index] = (_mono.monotonic() + (_META_ROLLOVER_TTL_S if waiting else _META_TTL_S), val)
     return val
 
+
+# -------------------------------------------------------------- live chain ----
+
+def _to_reading(chain: dict, spot: float) -> Reading | None:
+    """The live chain (`strikes` as list of dicts) as a `Reading`, or None if unusable."""
+    rows = sorted((s for s in chain.get("strikes") or [] if s.get("strike")), key=lambda s: s["strike"])
+    as_of = chain.get("as_of")
+    if not rows or not as_of:
+        return None
+    ts = as_of if isinstance(as_of, datetime) else datetime.fromisoformat(str(as_of))
+    ts = ts.astimezone(IST)
+    if (datetime.now(IST) - ts).total_seconds() > _LIVE_MAX_AGE_S:
+        return None
+    return Reading(
+        floor_to_bucket(ts, OI_BUCKET_MINUTES).strftime("%H:%M"), ts, spot, 0.0,
+        [float(s["strike"]) for s in rows],
+        [float(s.get("call_oi") or 0) for s in rows], [float(s.get("put_oi") or 0) for s in rows],
+    )
+
+
+def _live_reading(app, orch, index: str, now: datetime) -> tuple[str, Reading] | None:
+    """(expiry, chain as it is right now) from the live feed's RAM; None when closed / not streaming."""
+    if not is_market_open(now):
+        return None
+    hit = _live.get(index)
+    if hit and hit[0] > _mono.monotonic():
+        return hit[1]
+    out = None
+    try:
+        source = getattr(app.state, "data_source", None)
+        chain = source.get_live_option_chain(index) if hasattr(source, "get_live_option_chain") else None
+        if not chain:
+            # Not streamed, or still filling after a (re)start: the last chain the
+            # collector fetched, if recent enough.
+            chain = orch.state.oi_analytics.get(index) if orch is not None else None
+        if chain and chain.get("expiry"):
+            spot = float((orch.indices.get(index) or {}).get("ltp") or chain.get("spot") or 0.0) if orch is not None else 0.0
+            reading = _to_reading(chain, spot)
+            if reading is not None:
+                out = (str(chain["expiry"]).upper(), reading)
+    except Exception:
+        logger.exception("oi dashboard: live chain read failed for %s", index)
+    _live[index] = (_mono.monotonic() + _LIVE_TTL_S, out)
+    return out
+
+
+# ------------------------------------------------------------- stored day ----
+
+async def _refresh(slot: _Slot, index: str, trade_date: date) -> None:
+    """Load the day, or just the buckets that are new since the last read."""
+    from app.db.repository import load_index_oi_readings, load_index_prev_close_oi
+
+    day = slot.day
+    slot.dirty = False  # before the read: a bucket stored meanwhile is picked up next time
+    prev = await load_index_prev_close_oi(index, day.expiry, trade_date)
+    # The last two readings are read again: a bucket can be rewritten (a fuller
+    # chain, or the final post-close one).
+    since = day.readings[day.labels[-2]].ts if slot.loaded and len(day.labels) >= 2 else None
+    rows = await load_index_oi_readings(
+        index, trade_date, day.expiry, since=since, with_changes=prev is None and day.base is None)
+    if prev is not None:
+        day.set_base(prev["strikes"])
+    day.add([
+        Reading(r["bucket"].strftime("%H:%M"), r["bucket"], r["spot"], r["atm_strike"],
+                r["strikes"], r["call_oi"], r["put_oi"], r.get("call_oi_change"), r.get("put_oi_change"))
+        for r in rows
+    ])
+    slot.loaded = True
+    slot.checked = _mono.monotonic()
+
+
+async def _load_day(index: str, expiry: str, trade_date: date, now: datetime) -> ExpiryDay:
+    key = (index, expiry, trade_date)
+    slot = _slots.get(key)
+    if slot is None:
+        slot = _slots[key] = _Slot(expiry)
+        while len(_slots) > _DAYS_MAX:
+            _slots.popitem(last=False)
+    _slots.move_to_end(key)
+
+    # Buckets are written until the final post-close chain (stored by ~16:30).
+    writing = trade_date == now.date() and time(9, 14) <= now.time() <= time(16, 45)
+
+    def due() -> bool:
+        age = _mono.monotonic() - slot.checked
+        return not slot.loaded or slot.dirty or age > (_CHECK_OPEN_S if writing else _CHECK_CLOSED_S)
+
+    if not due() or (slot.loaded and slot.lock.locked()):
+        return slot.day  # current, or another request is already fetching the newest bucket
+    async with slot.lock:
+        if due():
+            try:
+                await _refresh(slot, index, trade_date)
+            except Exception:
+                if not slot.loaded:
+                    raise
+                slot.checked = _mono.monotonic()
+                logger.exception("oi dashboard: refresh failed for %s %s; keeping the loaded day", index, expiry)
+    return slot.day
+
+
+# ---------------------------------------------------------------- payload ----
 
 async def load_dashboard(
     app,
@@ -107,10 +210,28 @@ async def load_dashboard(
     from_time: time | None = None,
 ) -> dict:
     """The full OI Analytics payload. `expiries=None` means every offered expiry with data."""
-    from app.services import oi_history
+    return json.loads(await load_dashboard_json(
+        app, orch, index, expiries=expiries, to_time=to_time, strike_count=strike_count, from_time=from_time))
 
+
+async def load_dashboard_json(
+    app,
+    orch,
+    index: str,
+    *,
+    expiries: list[str] | None,
+    to_time: time | None,
+    strike_count: int | None,
+    from_time: time | None = None,
+) -> bytes:
+    """`load_dashboard`, serialized. Unchanged answers are served from memory."""
     now = datetime.now(IST)
-    data_day, stored, all_exps = await _expiry_meta(app, index)
+    data_day, stored, idle, all_exps = await _expiry_meta(app, index, now)
+    live = None if idle else _live_reading(app, orch, index, now)
+    if live is not None:
+        if data_day != now.date():  # first minutes of the session: nothing stored for today yet
+            data_day, stored = now.date(), set()
+        stored = stored | {live[0]}
     ref_day = data_day or now.date()
     options = engine.expiry_options(all_exps, ref_day, stored)
     # An expiry with stored data that the calendar no longer lists (e.g. after
@@ -123,123 +244,86 @@ async def load_dashboard(
         options.insert(0, {"expiry": e, "label": engine.expiry_label(e), "type": "Expiry", "has_data": True})
 
     all_selected = not expiries
-    if all_selected:
-        selected = [o["expiry"] for o in options if o["has_data"]]
-    else:
-        selected = [e.upper() for e in expiries]
+    selected = [o["expiry"] for o in options if o["has_data"]] if all_selected else [e.upper() for e in expiries]
 
-    meta = {
+    days = [await _load_day(index, e, ref_day, now) for e in selected]
+    live_by_expiry = {}
+    if live is not None and live[0] in selected:
+        # A half-filled chain (feed just reconnected) must not pass as "now".
+        known = days[selected.index(live[0])].last_known_oi()
+        if known is None or missing_share(live[1], known) <= PARTIAL_SHARE:
+            live_by_expiry[live[0]] = live[1]
+
+    # "open" | "waiting" (market hours, nothing for today yet) | "idle" (market
+    # hours on a day without trading) | "closed"
+    session = ("closed" if not is_market_open(now) else "idle" if idle
+               else "open" if ref_day == now.date() else "waiting")
+    key = (index, ref_day, tuple(selected), all_selected, to_time, from_time, strike_count, session,
+           tuple(o["expiry"] + str(o["has_data"]) for o in options),
+           tuple(d.version for d in days), tuple((e, r.ts) for e, r in live_by_expiry.items()))
+    hit = _payloads.get(key)
+    if hit is not None:
+        _payloads.move_to_end(key)
+        return hit
+
+    payload = engine.build_from_prepared(
+        index, days, to_time=to_time, from_time=from_time, strike_count=strike_count,
+        open_baseline=True, candle_end=True, live=live_by_expiry,
+    )
+    used = payload.pop("expiries_used", [])
+    has_rows = [d.expiry for d in days if d.labels or d.expiry in live_by_expiry]
+    payload.update({
         "index": index,
         "trade_date": ref_day.isoformat(),
+        "session": session,
         "expiry_options": options,
         "all_expiries": all_selected,
         "expiries": selected,
-    }
-    if not selected:
-        return {**meta, "has_data": False, "loaded_expiries": [],
-                "missing_expiries": [o["expiry"] for o in options]}
-
-    key = (index, tuple(sorted(selected)), to_time.strftime("%H:%M") if to_time else "",
-           from_time.strftime("%H:%M") if from_time else "", strike_count, floor_to_bucket(now, OI_BUCKET_MINUTES).strftime("%Y%m%d%H%M"))
-    hit = _cache.get(key)
-    if hit and hit[0] > _mono.monotonic():
-        return {**hit[1], **meta}
-
-    day = await _load_day(app, orch, index, selected)
-    payload = engine.build_from_prepared(
-        index, day["prep"], to_time=to_time, from_time=from_time, strike_count=strike_count,
-        open_baseline=True, candle_end=True,
-    )
-    loaded = day["loaded"]
-    payload.update({
-        "loaded_expiries": loaded,
-        "missing_expiries": [e for e in selected if e not in loaded],
+        "loaded_expiries": used,
+        "missing_expiries": [e for e in (selected or [o["expiry"] for o in options]) if e not in used],
     })
-    if day.get("trade_date"):
-        meta["trade_date"] = str(day["trade_date"])
-    if payload.get("has_data"):
-        now_m = _mono.monotonic()
-        for k in [k for k, (exp, _) in _cache.items() if exp <= now_m]:
-            _cache.pop(k, None)
-        while len(_cache) >= _CACHE_MAX:
-            _cache.pop(next(iter(_cache)))
-        _cache[key] = (now_m + _CACHE_TTL_S, payload)
-    return {**payload, **meta}
+    if not payload["has_data"]:
+        # Why there is nothing: no data at all, or only later than the window asked for.
+        firsts = [d.usable()[0].label for d in days if d.usable()]
+        payload["first_time"] = min(firsts) if firsts else None
+    if session == "open":
+        _request_missing(app, index, [e for e in selected if e not in has_rows])
+
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    _payloads[key] = body
+    while len(_payloads) > _PAYLOADS_MAX:
+        _payloads.popitem(last=False)
+    return body
 
 
-def _day_key(index: str, selected: list[str]) -> tuple:
-    return (index, tuple(sorted(selected)),
-            floor_to_bucket(datetime.now(IST), OI_BUCKET_MINUTES).strftime("%Y%m%d%H%M"))
+def _request_missing(app, index: str, missing: list[str]) -> None:
+    """Queue a background fetch for a selected expiry nothing is stored for (never blocks)."""
+    if not missing:
+        return
+    try:
+        from app.engine.oi_backfill import enqueue_missing
 
-
-async def _load_day(app, orch, index: str, selected: list[str], *, refresh: bool = False) -> dict:
-    """The day's history for these expiries, indexed for the engine (cached, single-flight)."""
-    from app.services import oi_history
-
-    key = _day_key(index, selected)
-    if not refresh:
-        _recent_days[(index, key[1])] = _mono.monotonic()
-        hit = _day.get(key)
-        if hit and hit[0] > _mono.monotonic():
-            return hit[1]
-    lock = _day_locks.setdefault(key, asyncio.Lock())
-    async with lock:
-        hit = _day.get(key)
-        if hit and hit[0] > _mono.monotonic() and not refresh:
-            return hit[1]
-        req = oi_history.HistoryRequest(
-            index=index,
-            trade_date=None,          # today, else the last session with data
-            from_time=MARKET_OPEN,
-            to_time=None,             # whole day; the window is picked in memory
-            include_strikes=True,
-            expiries=list(selected),
-            interval=OI_BUCKET_MINUTES,
-        )
-        history = await oi_history.load_history(app, orch, req, refresh=refresh)
-        # Only the selected expiries count, whatever a cache layer handed back.
-        want = set(selected)
-        summary = [r for r in history.get("summary") or [] if str(r.get("expiry", "")).upper() in want]
-        strikes = [r for r in history.get("strikes") or [] if str(r.get("expiry", "")).upper() in want]
-        prep = await asyncio.to_thread(engine.prepare_rows, summary, strikes)
-        day = {
-            "prep": prep,
-            "trade_date": history.get("trade_date"),
-            "loaded": sorted({str(r.get("expiry", "")).upper() for r in summary if r.get("expiry")},
-                             key=lambda e: engine.parse_expiry(e) or date.max),
-        }
-        if prep["labels"]:  # never pin an empty day
-            now = _mono.monotonic()
-            for k in [k for k, (exp, _) in _day.items() if exp <= now]:
-                _day.pop(k, None)
-            while len(_day) >= _DAY_MAX:
-                _day.pop(next(iter(_day)))
-            _day[key] = (now + _DAY_TTL_S, day)
-    if not lock.locked():
-        _day_locks.pop(key, None)
-    return day
-
-
-async def _rewarm(app, orch, indices: set[str]) -> None:
-    now = _mono.monotonic()
-    for k in [k for k, seen in _recent_days.items() if now - seen > _RECENT_S]:
-        _recent_days.pop(k, None)
-    for (index, exps), _ in sorted(_recent_days.items(), key=lambda kv: kv[1], reverse=True)[:6]:
-        if index not in indices:
-            continue
-        try:
-            await _load_day(app, orch, index, list(exps), refresh=True)
-        except Exception:
-            logger.exception("oi dashboard: rewarm failed for %s", index)
-    # Payloads computed from the previous bucket's day are stale now.
-    _cache.clear()
+        enqueue_missing(app, index, missing)
+    except Exception:
+        logger.exception("oi dashboard: backfill enqueue failed for %s", index)
 
 
 def schedule_rewarm(app, orch, indices) -> None:
-    """Reload recently viewed days after the collector stores a bucket (non-blocking)."""
-    wanted = {str(i) for i in indices}
-    if not any(i in wanted for i, _ in _recent_days):
-        return
-    task = asyncio.create_task(_rewarm(app, orch, wanted))
-    _bg.add(task)
-    task.add_done_callback(_bg.discard)
+    """The collector stored a bucket: the next poll of these indices reads it."""
+    wanted = {str(i).split(":", 1)[0] for i in indices}
+    for (index, _expiry, _day), slot in _slots.items():
+        if index in wanted:
+            slot.dirty = True
+    today = datetime.now(IST).date()
+    for index in wanted:
+        hit = _meta.get(index)
+        if hit and hit[1][0] != today:
+            _meta.pop(index, None)  # first bucket of a new day
+
+
+def reset() -> None:
+    """Forget everything loaded (tests)."""
+    _slots.clear()
+    _payloads.clear()
+    _meta.clear()
+    _live.clear()

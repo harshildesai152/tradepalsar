@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { memo, useState } from "react";
 import { Icon, fmtPct, fmtSignedOI, niceMax, useWidth } from "./ui";
 
 const SIDES = {
@@ -305,7 +305,7 @@ function FlowTable({ ex }) {
 }
 
 /** OI change vs previous day: put / call cards with OI bridge, net split, table view. */
-export function ExpiryFlow({ ex }) {
+export const ExpiryFlow = memo(function ExpiryFlow({ ex }) {
   const [view, setView] = useState("chart");
   const bridgeMax = Math.max(ex.put.prevVal + ex.put.buildUpVal, ex.call.prevVal + ex.call.buildUpVal);
   return (
@@ -338,4 +338,4 @@ export function ExpiryFlow({ ex }) {
       ) : <FlowTable ex={ex} />}
     </div>
   );
-}
+});

@@ -404,6 +404,25 @@ async def latest_index_oi_date(index_name: str, min_buckets: int = 30) -> date |
 
 
 
+async def load_index_oi_sessions(index_name: str) -> list[dict]:
+    """What is stored for one index, per day and expiry (retention keeps the last
+    few days only): [{trade_date, expiry, buckets, distinct}].
+
+    `distinct` = how many different OI totals the day holds. On a market holiday
+    the collector stores the same chain every 3 minutes, so it stays at 1.
+    """
+    s = models.IndexOISummary5m
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(
+            select(s.trade_date, s.expiry, func.count().label("buckets"),
+                   func.count(func.distinct(s.total_call_oi + s.total_put_oi)).label("distinct"))
+            .where(s.index_name == index_name, s.total_call_oi > 0)
+            .group_by(s.trade_date, s.expiry)
+        )).all()
+    return [{"trade_date": r.trade_date, "expiry": (r.expiry or "").upper(),
+             "buckets": int(r.buckets), "distinct": int(r.distinct)} for r in rows]
+
+
 async def count_index_oi_buckets(
     trade_date: date | None = None,
     index_name: str | None = None,
@@ -898,6 +917,91 @@ async def last_index_spot(index_name: str, before: date) -> float:
             )
         ).scalar_one_or_none()
     return float(spot or 0)
+
+
+def _is_1539(b: datetime) -> bool:
+    return b.hour == 15 and b.minute == 39
+
+
+# One row per (expiry, bucket) with the strikes packed into arrays: ~130 rows for a
+# full day instead of ~25k, so the driver does the work and the event loop stays free.
+_OI_READINGS_PG = """
+SELECT k.expiry, k.bucket, s.spot, s.atm_strike,
+       array_agg(k.strike ORDER BY k.strike),
+       array_agg(k.call_oi ORDER BY k.strike),
+       array_agg(k.put_oi ORDER BY k.strike){changes}
+FROM index_oi_strike_5m k
+LEFT JOIN index_oi_summary_5m s
+       ON s.index_name = k.index_name AND s.bucket = k.bucket AND s.expiry = k.expiry
+WHERE k.index_name = :index_name AND k.trade_date = :trade_date AND k.expiry = :expiry{since}
+GROUP BY k.expiry, k.bucket, s.spot, s.atm_strike
+ORDER BY k.bucket
+"""
+_OI_READINGS_PG_CHANGES = """,
+       array_agg(k.call_oi_change ORDER BY k.strike),
+       array_agg(k.put_oi_change ORDER BY k.strike)"""
+
+
+async def load_index_oi_readings(
+    index_name: str,
+    trade_date: date,
+    expiry: str,
+    *,
+    since: datetime | None = None,
+    with_changes: bool = False,
+) -> list[dict]:
+    """One expiry's stored chains for a day (or only buckets >= `since`), oldest first.
+
+    For the OI Analytics page, which keeps the day in memory and only asks for
+    what is new. Each item: {bucket (IST datetime), spot, atm_strike, strikes,
+    call_oi, put_oi[, call_oi_change, put_oi_change]}, the last five being
+    parallel lists ordered by strike. The 15:39 bucket is returned as 15:40, the
+    day's closing label, like `load_index_oi_history` does.
+    """
+    sm = get_sessionmaker()
+    params = {"index_name": index_name, "trade_date": trade_date, "expiry": expiry}
+    if since is not None:
+        params["since"] = since
+    out: list[dict] = []
+    async with sm() as session:
+        if get_engine().dialect.name == "postgresql":
+            sql = _OI_READINGS_PG.format(
+                changes=_OI_READINGS_PG_CHANGES if with_changes else "",
+                since=" AND k.bucket >= :since" if since is not None else "",
+            )
+            rows = (await session.execute(text(sql), params)).all()
+            packed = [(r[1], r[2], r[3], *r[4:]) for r in rows]
+        else:
+            K, S = models.IndexOIStrike5m, models.IndexOISummary5m
+            q = select(K.bucket, K.strike, K.call_oi, K.put_oi, K.call_oi_change, K.put_oi_change).where(
+                K.index_name == index_name, K.trade_date == trade_date, K.expiry == expiry)
+            sq = select(S.bucket, S.spot, S.atm_strike).where(
+                S.index_name == index_name, S.trade_date == trade_date, S.expiry == expiry)
+            if since is not None:
+                q, sq = q.where(K.bucket >= since), sq.where(S.bucket >= since)
+            info = {b: (sp, atm) for b, sp, atm in (await session.execute(sq)).all()}
+            by_bucket: dict[datetime, list] = {}
+            for b, *vals in (await session.execute(q.order_by(K.bucket, K.strike))).all():
+                by_bucket.setdefault(b, []).append(vals)
+            packed = [
+                (b, *info.get(b, (0.0, 0.0)), *map(list, zip(*(v if with_changes else v[:3] for v in vals))))
+                for b, vals in by_bucket.items()
+            ]
+    # The day's close may be stored twice: at 15:40 by the live collector and at
+    # 15:39 by the final post-close capture (until Dec 2026). Both are "15:40"
+    # to the page; the final one is the close, and they must never be added up.
+    final = {to_ist(p[0]).date() for p in packed if _is_1539(to_ist(p[0]))}
+    for bucket, spot, atm, strikes, call, put, *changes in packed:
+        b = to_ist(bucket)
+        if _is_1539(b):
+            b = b.replace(minute=40)
+        elif b.hour == 15 and b.minute == 40 and b.date() in final:
+            continue
+        item = {"bucket": b, "spot": spot, "atm_strike": atm, "strikes": strikes, "call_oi": call, "put_oi": put}
+        if changes:
+            item["call_oi_change"], item["put_oi_change"] = changes
+        out.append(item)
+    return out
 
 
 async def load_index_oi_history(

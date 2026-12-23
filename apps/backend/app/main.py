@@ -530,8 +530,20 @@ async def _consume_feed(app: FastAPI) -> None:
         # stock %s keep their 15s cadence. orch.index_pct retains the last fetch on
         # skipped cycles, so update_market_data still feeds live values.
         cycle = 0
+        board_tried_at = -1e9
         while True:
             try:
+                if (not is_market_open() and not orch.indices and hasattr(source, "fetch_indices")
+                        and _time.monotonic() - board_tried_at >= 300):
+                    # Started while the market is closed (deploy / restart): nothing
+                    # else fills the index board until the next open, so the index
+                    # cards had no change, high or low. One REST call for the last
+                    # session's quotes.
+                    board_tried_at = _time.monotonic()
+                    board = await source.fetch_indices()
+                    if board:
+                        orch.seed_index_board(board)
+                        logger.info("Index board: last session's quotes loaded for %d indices", len(board))
                 if is_market_open():
                     pct = await source.snapshot_pct_changes()
                     if hasattr(source, "fetch_indices"):

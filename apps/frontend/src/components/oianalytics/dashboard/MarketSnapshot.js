@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { memo, useState } from "react";
 import { Icon, fmtOI, polar } from "./ui";
 
 function CallPutDonut({ t }) {
@@ -65,7 +65,7 @@ function CallPutDonut({ t }) {
                 <span className="num" style={{ color: s.color, fontWeight: 800, fontSize: 13 }}>{s.pct}%</span>
               </div>
               <div className="v num" style={{ fontSize: 20, fontWeight: 800 }}
-                title={`${Number(s.raw || 0).toLocaleString("en-IN")} contracts`}>{fmtOI(s.raw)}</div>
+                title={`${Number(s.raw || 0).toLocaleString("en-IN")} (quantity: lots × lot size)`}>{fmtOI(s.raw)}</div>
               <div style={{ height: 4, borderRadius: 4, background: "var(--line2)", marginTop: 8 }}>
                 <div style={{ width: `${s.pct}%`, height: "100%", borderRadius: 4, background: `linear-gradient(90deg, ${s.a}, ${s.b})` }} />
               </div>
@@ -150,7 +150,7 @@ function SentimentDials({ pcr, prevPcr, delta }) {
 }
 
 /** Call vs Put OI donut + Market Sentiment (current and previous-day PCR). */
-export function MarketSnapshot({ totals }) {
+export const MarketSnapshot = memo(function MarketSnapshot({ totals }) {
   const t = totals || {};
   return (
     <div className="grid2 snap-grid">
@@ -171,4 +171,4 @@ export function MarketSnapshot({ totals }) {
       </div>
     </div>
   );
-}
+});

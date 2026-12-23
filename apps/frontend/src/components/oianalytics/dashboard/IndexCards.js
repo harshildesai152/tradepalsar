@@ -15,9 +15,10 @@ export const INDEX_ORDER = ["NIFTY 50", "BANK NIFTY", "SENSEX", "FINNIFTY"];
 function TickerCard({ name, d, active, onClick }) {
   const st = TICKER_STYLE[name] || TICKER_STYLE["NIFTY 50"];
   const has = d && d.price > 0;
+  const known = has && d.change != null; // null = the feed has no previous close for it
   const chg = Number(d?.change) || 0;
   const pct = Number(d?.pct) || 0;
-  const dn = chg < 0, flat = !chg;
+  const dir = !known || !chg ? "" : chg < 0 ? "dn" : "up";
   return (
     <button type="button" className={`tk ${active ? "on" : ""}`} onClick={onClick} aria-pressed={active}>
       <div className="tk-h">
@@ -28,8 +29,8 @@ function TickerCard({ name, d, active, onClick }) {
         <span className="tk-go"><Icon name="arrowRight" size={18} stroke={2.2} /></span>
       </div>
       <div className="tk-ltp num">{has ? fmtNum(d.price) : "—"}</div>
-      <div className={`tk-chg num ${!has || flat ? "" : dn ? "dn" : "up"}`}>
-        {!has || flat ? "–" : <>{dn ? "▼" : "▲"} {fmtNum(Math.abs(chg))} ({dn ? "−" : "+"}{Math.abs(pct).toFixed(2)}%)</>}
+      <div className={`tk-chg num ${dir}`}>
+        {!known ? "—" : !dir ? "0.00 (0.00%)" : <>{dir === "dn" ? "▼" : "▲"} {fmtNum(Math.abs(chg))} ({dir === "dn" ? "−" : "+"}{Math.abs(pct).toFixed(2)}%)</>}
       </div>
       <div className="tk-foot">
         <span>High <b className="mono">{has && d.high > 0 ? fmtNum(d.high) : "—"}</b></span>
@@ -39,7 +40,7 @@ function TickerCard({ name, d, active, onClick }) {
   );
 }
 
-// Live index cards. Prices come from /api/indices + the /ws feed (unchanged).
+// Live index cards. Prices come from /api/indices + the /ws feed (see useIndexQuotes).
 export function IndexCards({ indicesData, selectedIndex, onSelectIndex }) {
   return (
     <section className="tickers">

@@ -6,27 +6,28 @@ The OI Analytics page used to download a whole day of strike rows from
 `/api/oi/index/{index}/history` and run the maths in the browser
 (`lib/oiAnalyticsTransform.js`): window totals, build-up / unwinding, PCR,
 max pain, the strike distribution. Strategy maths belongs in the backend, so
-that logic now lives here and the page only renders the result. The rules are
-ported 1:1 from the old JS so the numbers do not move:
+that logic now lives here and the page only renders the result.
 
-  * Window: with no start (or a start at/before the first bucket of the day)
-    every change is measured against the previous trading day's close (the
-    history rows are already rebased on it by `oi_prev_close`). With a later
-    start (e.g. 10:00 -> 11:00, like Sensibull) the change is OI at the end
-    bucket minus OI at the start bucket, per strike. Previous-day PCR always
-    stays on the previous close.
-  * Multi-expiry: rows of the same bucket are summed across expiries.
-  * A bucket stored while no prev-close baseline was known carries all-zero
+  * Input: one `ExpiryDay` per selected expiry (`app.engine.oi_day`), plus the
+    live chain when the market is open. Incomplete readings are skipped.
+  * Window: with no start (or a start at the open) every change is measured from
+    the day's 09:15 reading (`open_baseline`), or from the previous trading
+    day's close when the day has no such reading. With a later start (e.g.
+    10:00 -> 11:00, like Sensibull) the change is OI at the end minus OI at the
+    start, per strike.
+  * Previous-day PCR always comes from the previous close, whatever the window.
+    It is None when that close is not known.
+  * Multi-expiry: each expiry's change is measured inside that expiry, then
+    summed. An expiry whose newest reading is older than the others' is left out
+    (and reported) instead of being mixed in with OI from another time.
+  * A reading stored while no prev-close baseline was known carries all-zero
     changes. The baseline is constant for the day, so it is recovered from the
-    latest earlier bucket that has one (prev = oi - change). When no bucket of
+    latest earlier reading that has one (prev = oi - change). When no reading of
     the day has a baseline, prev is reported as 0 (unknown), never as today's OI.
   * Build up = sum of positive per-strike changes, unwinding = sum of negative
-    ones, each as a % of the previous day's total for that side.
+    ones, each as a % of the window's starting total for that side.
   * The strike-count filter (N strikes each side of ATM, or all) applies to the
-    chart AND to every total, exactly like before.
-
-New for the redesigned page: previous-day PCR, the combined net change, and the
-put/call share of net OI added (a side whose OI fell contributes 0).
+    chart AND to every total.
 
 Expiry choices (`expiry_options`) follow the exchange calendar, read from the
 real contract list: an index with more than one expiry in a month is weekly and
@@ -34,8 +35,12 @@ shows its next 3 expiries; a monthly-only index shows its next 2.
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, datetime, time
+
+from app.engine.oi_day import ExpiryDay, Reading
+from app.engine.oi_prev_close import _strike_change
 
 # Strike gap per index. Falls back to the smallest gap seen in the data.
 STRIKE_STEP = {
@@ -148,105 +153,166 @@ def expiry_options(all_expiries: list[str], today: date, stored: set[str] | None
 
 # ------------------------------------------------------------- dashboard ----
 
-def _changes_vs_prev_close(labels: list[str], strikes_by: dict, end_idx: int) -> tuple[dict, bool]:
-    """Per-strike change vs the previous close at bucket `end_idx`, summed across expiries.
+OPEN_MIN = 9 * 60 + 15
+# The day's first reading counts as "the open" up to this minute.
+OPEN_READING_MAX_MIN = 9 * 60 + 18
+# An expiry whose window-end reading is older than the freshest one by more than
+# this many minutes is left out of a multi-expiry total.
+MAX_EXPIRY_LAG_MIN = 2 * BUCKET_MINUTES
 
-    Returns ({strike: [call_chg, put_chg]}, known). Port of the old JS
-    `changesVsPrevClose`.
-    """
-    def sum_by(rows, fn):
-        m: dict[float, list[float]] = {}
-        for r in rows:
-            c, p = fn(r)
-            cur = m.setdefault(r["strike"], [0.0, 0.0])
-            cur[0] += c
-            cur[1] += p
-        return m
 
-    def has_change(rows):
-        return any(r["call_oi_change"] != 0 or r["put_oi_change"] != 0 for r in rows)
-
-    end_rows = strikes_by.get(labels[end_idx], [])
-    if not end_rows or has_change(end_rows):
-        return sum_by(end_rows, lambda r: (r["call_oi_change"], r["put_oi_change"])), has_change(end_rows)
-    for i in range(end_idx - 1, -1, -1):
-        rows = strikes_by.get(labels[i], [])
-        if not has_change(rows):
+def _close_change(day: ExpiryDay, reading: Reading) -> tuple[dict, bool]:
+    """Per-strike change vs the previous close: ({strike: [call, put]}, known)."""
+    oi = reading.oi()
+    if day.base:
+        base = day.base
+        lo, hi = min(base), max(base)
+        return {
+            k: [_strike_change(base, lo, hi, k, "call", c), _strike_change(base, lo, hi, k, "put", p)]
+            for k, (c, p) in oi.items()
+        }, True
+    if reading.has_change():
+        return {k: [c, p] for k, c, p in zip(reading.strikes, reading.call_chg, reading.put_chg)}, True
+    for label in reversed(day.labels[:bisect_left(day.labels, reading.label)]):
+        r = day.readings[label]
+        if not r.has_change():
             continue
-        prev = sum_by(rows, lambda r: (r["call_oi"] - r["call_oi_change"], r["put_oi"] - r["put_oi_change"]))
-        end = sum_by(end_rows, lambda r: (r["call_oi"], r["put_oi"]))
-        out = {}
-        for k, (c, p) in end.items():
-            b = prev.get(k)
-            # A strike missing from the baseline bucket has no known prev: change 0.
-            out[k] = [c - b[0], p - b[1]] if b else [0.0, 0.0]
-        return out, True
-    return sum_by(end_rows, lambda r: (0.0, 0.0)), False
+        prev = {k: (c - cc, p - pc) for k, c, p, cc, pc in
+                zip(r.strikes, r.call, r.put, r.call_chg, r.put_chg)}
+        # A strike missing from the baseline reading has no known prev: change 0.
+        return {k: [c - prev[k][0], p - prev[k][1]] if k in prev else [0.0, 0.0]
+                for k, (c, p) in oi.items()}, True
+    return {k: [0.0, 0.0] for k in oi}, False
 
 
-def _changes_in_window(strikes_by: dict, start_label: str, end_rows: list[dict]) -> dict:
-    """Per-strike change between the start bucket and the end bucket, summed across expiries.
+def _change_between(start: Reading, end: Reading) -> dict:
+    """Per-strike change between two readings.
 
-    A strike missing from the start bucket (it entered the stored range later)
-    has no known start OI: its change is 0, never its whole OI.
+    A strike missing from the start reading (it entered the chain later) has no
+    known start OI: its change is 0, never its whole OI.
     """
-    start: dict[float, list[float]] = {}
-    for r in strikes_by.get(start_label, []):
-        cur = start.setdefault(r["strike"], [0.0, 0.0])
-        cur[0] += r["call_oi"]
-        cur[1] += r["put_oi"]
-    end: dict[float, list[float]] = {}
-    for r in end_rows:
-        cur = end.setdefault(r["strike"], [0.0, 0.0])
-        cur[0] += r["call_oi"]
-        cur[1] += r["put_oi"]
-    return {k: ([c - start[k][0], p - start[k][1]] if k in start else [0.0, 0.0]) for k, (c, p) in end.items()}
+    first = start.oi()
+    return {k: [c - first[k][0], p - first[k][1]] if k in first else [0.0, 0.0]
+            for k, (c, p) in end.oi().items()}
+
+
+def _expiry_window(
+    day: ExpiryDay, live: Reading | None, *,
+    to_min: int | None, from_min: int | None, open_baseline: bool, candle_end: bool,
+) -> dict | None:
+    """The chosen window for one expiry: its end chain and the change into it.
+
+    None when the expiry has no complete reading at or before the window end.
+    """
+    readings = day.usable()
+    mins = [_mins(r.label) for r in readings]
+
+    # Candle end (Dec 2026): Sensibull's "OI at 11:30" is the OI at the close of
+    # the 11:30-11:33 candle. Our bucket T is read at its START, so the matching
+    # reading is the next bucket (NIFTY 25850: Sensibull 11:30 = 39.72 L put /
+    # 26.73 L call = our 11:33 row exactly; our 11:30 row was 38.1 L / 26.5 L).
+    # At the live edge (no next bucket yet) the bucket itself is used.
+    def end_of(i: int) -> int:
+        nxt = i + 1
+        return nxt if candle_end and nxt < len(readings) and mins[nxt] - mins[i] == BUCKET_MINUTES else i
+
+    # ---- window end: the live chain when the window reaches "now", else the
+    # latest complete reading at or before `to`.
+    if live is not None and (mins and _mins(live.label) < mins[-1]):
+        live = None  # a newer reading is already stored
+    if live is not None and (to_min is None or to_min >= _mins(live.label)):
+        end, end_label, end_min, end_ts = live, live.label, _mins(live.label), live.ts
+        last = len(readings) - 1
+        is_live = True
+    else:
+        upto = [i for i, m in enumerate(mins) if to_min is None or m <= to_min]
+        if not upto:
+            return None
+        e = upto[-1]
+        last = end_of(e)
+        end, end_label, end_min, end_ts = readings[last], readings[e].label, mins[e], readings[e].ts
+        is_live = False
+
+    # ---- window start
+    start = None
+    start_label = None
+    baseline = "prev_close"
+    before = [i for i, m in enumerate(mins) if m < end_min or (is_live and m == end_min)]
+    if from_min is not None and from_min > OPEN_MIN:
+        # Picked start: the latest reading at or before it, else the day's first.
+        picked = [i for i in before if mins[i] <= from_min] or before[:1]
+        if picked:
+            s = picked[-1]
+            start, start_label, baseline = readings[min(end_of(s), last)], readings[s].label, "window"
+    elif open_baseline and before and mins[before[0]] <= OPEN_READING_MAX_MIN:
+        # Open baseline (Dec 2026, matches Sensibull's "OI at 9:15 AM"): the
+        # exchange settles the closing OI overnight, so the reading taken right
+        # at the open is what the day starts from (NIFTY 25850 put: 17.10 L
+        # stored after yesterday's close, 16.69 L at 09:15 on Angel / Sensibull).
+        start = readings[before[0]]
+        start_label, baseline = start.label, "open"
+
+    # Spot at the window end. A reading stored right after a restart can carry
+    # spot 0 (index feed not back yet), which used to make the LOWEST strike the
+    # ATM and empty the 5 / 10 / 15 strike views: use the last known spot then.
+    spot = end.spot or next((r.spot for r in reversed(readings[:last + 1]) if r.spot > 0), 0.0)
+
+    close_chg, close_known = _close_change(day, end)
+    if start is not None:
+        chg, known = _change_between(start, end), True
+    else:
+        chg, known = close_chg, close_known
+    return {
+        "expiry": day.expiry, "end": end, "end_label": end_label, "end_min": end_min, "end_ts": end_ts,
+        "live": is_live, "spot": spot, "start_label": start_label, "baseline": baseline,
+        "chg": chg, "known": known, "close_chg": close_chg, "close_known": close_known,
+    }
 
 
 def _empty(index: str) -> dict:
     return {"index": index, "has_data": False}
 
 
-def prepare_rows(summary: list[dict], strikes: list[dict]) -> dict:
-    """Index a day of history rows by clock time (summed across expiries).
+def _max_pain(strikes: list[float], oi: dict) -> float:
+    """Strike where option writers lose least. `strikes` ascending; O(n)."""
+    # pain(E) = sum_{K<E} (E-K)*call_oi + sum_{K>E} (K-E)*put_oi, moved strike by strike.
+    pain = sum((k - strikes[0]) * oi[k][1] for k in strikes)
+    calls_below, puts_above = 0.0, sum(oi[k][1] for k in strikes) - oi[strikes[0]][1]
+    best, best_pain = strikes[0], pain
+    for prev, k in zip(strikes, strikes[1:]):
+        gap = k - prev
+        calls_below += oi[prev][0]
+        pain += gap * calls_below - gap * puts_above
+        puts_above -= oi[k][1]
+        if pain < best_pain:
+            best, best_pain = k, pain
+    return best
 
-    Done once per loaded day; every window / strike-range query then reads
-    this in-memory index instead of re-reading the whole day.
-    """
-    sum_by: dict[str, dict] = {}
-    for s in summary or []:
-        t = _clock(s.get("bucket"))
-        if not t:
-            continue
-        call_oi, put_oi = _num(s.get("total_call_oi")), _num(s.get("total_put_oi"))
-        row = sum_by.get(t)
-        if row is None:
-            sum_by[t] = {
-                "spot": s.get("spot"),
-                "atm_strike": s.get("atm_strike"),
-                "total_call_oi": call_oi,
-                "total_put_oi": put_oi,
-                "max_pain": s.get("max_pain"),
-                "bucket": s.get("bucket"),
-            }
-        else:
-            row["total_call_oi"] += call_oi
-            row["total_put_oi"] += put_oi
 
-    strikes_by: dict[str, list[dict]] = defaultdict(list)
+def prepare_rows(summary: list[dict], strikes: list[dict]) -> list[ExpiryDay]:
+    """History rows (`load_index_oi_history` shape) -> one `ExpiryDay` per expiry."""
+    info = {(str(s.get("expiry") or "").upper(), _clock(s.get("bucket"))): s for s in summary or []}
+    grouped: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in strikes or []:
         t = _clock(r.get("bucket"))
-        k = r.get("strike")
-        if not t or k is None:
-            continue
-        strikes_by[t].append({
-            "strike": _num(k),
-            "call_oi": _num(r.get("call_oi")),
-            "put_oi": _num(r.get("put_oi")),
-            "call_oi_change": _num(r.get("call_oi_change")),
-            "put_oi_change": _num(r.get("put_oi_change")),
-        })
-    return {"sum_by": sum_by, "strikes_by": dict(strikes_by), "labels": sorted(sum_by)}
+        if t and r.get("strike") is not None:
+            grouped[(str(r.get("expiry") or "").upper(), t)].append(r)
+    by_expiry: dict[str, list[Reading]] = defaultdict(list)
+    for (expiry, t), rows in sorted(grouped.items(), key=lambda kv: kv[0]):
+        rows.sort(key=lambda r: _num(r["strike"]))
+        s = info.get((expiry, t)) or {}
+        by_expiry[expiry].append(Reading(
+            t, s.get("bucket") or rows[0].get("bucket"), _num(s.get("spot")), _num(s.get("atm_strike")),
+            [_num(r["strike"]) for r in rows],
+            [_num(r.get("call_oi")) for r in rows], [_num(r.get("put_oi")) for r in rows],
+            [_num(r.get("call_oi_change")) for r in rows], [_num(r.get("put_oi_change")) for r in rows],
+        ))
+    days = []
+    for expiry in sorted(by_expiry, key=lambda e: parse_expiry(e) or date.max):
+        day = ExpiryDay(expiry)
+        day.add(by_expiry[expiry])
+        days.append(day)
+    return days
 
 
 def build_dashboard(
@@ -262,7 +328,7 @@ def build_dashboard(
 
     `summary` / `strikes` are history rows (`load_index_oi_history` shape),
     already rebased on the previous close. `strike_count` = strikes each side of
-    ATM, or None for all strikes. OI values are raw contract counts.
+    ATM, or None for all strikes. OI values are quantities (lots x lot size).
     """
     return build_from_prepared(index, prepare_rows(summary, strikes),
                                to_time=to_time, from_time=from_time, strike_count=strike_count)
@@ -270,109 +336,68 @@ def build_dashboard(
 
 def build_from_prepared(
     index: str,
-    prep: dict,
+    days: list[ExpiryDay],
     *,
     to_time: time | None = None,
     from_time: time | None = None,
     strike_count: int | None = None,
     open_baseline: bool = False,
     candle_end: bool = False,
+    live: dict[str, Reading] | None = None,
 ) -> dict:
-    """`build_dashboard` on rows already indexed by `prepare_rows` (read-only).
+    """The page payload from loaded days (read-only).
 
     `open_baseline`: a window starting at the open is measured from the day's
-    09:15 reading instead of the stored previous close (see below).
+    09:15 reading instead of the stored previous close.
     `candle_end`: OI "at T" is the reading at the END of the 3-min candle that
-    starts at T (the next bucket), as Sensibull shows it (see below).
+    starts at T (the next bucket), as Sensibull shows it.
+    `live`: expiry -> the chain as it is right now; used when the window reaches
+    the current time.
     """
-    sum_by, labels = prep["sum_by"], prep["labels"]
-    strikes_by = prep["strikes_by"]
-    if not labels:
+    def mins_of(t: time | None) -> int | None:
+        return t.hour * 60 + t.minute if t is not None else None
+
+    windows = []
+    for day in days:
+        w = _expiry_window(
+            day, (live or {}).get(day.expiry),
+            to_min=mins_of(to_time), from_min=mins_of(from_time),
+            open_baseline=open_baseline, candle_end=candle_end,
+        )
+        if w is not None:
+            windows.append(w)
+    if not windows:
         return _empty(index)
+    newest = max(w["end_min"] for w in windows)
+    windows = [w for w in windows if newest - w["end_min"] <= MAX_EXPIRY_LAG_MIN]
+    lead = next((w for w in windows if w["live"]), windows[0])
 
-    # ---- window end: the latest bucket at or before `to` (else the newest)
-    e = len(labels) - 1
-    if to_time is not None:
-        limit = to_time.hour * 60 + to_time.minute
-        before = [i for i, t in enumerate(labels) if _mins(t) <= limit]
-        if before:
-            e = before[-1]
+    # ---- sum the expiries
+    def merge(name: str) -> dict:
+        if len(windows) == 1:
+            return windows[0][name]
+        out: dict[float, list[float]] = {}
+        for w in windows:
+            for k, (c, p) in w[name].items():
+                cur = out.setdefault(k, [0.0, 0.0])
+                cur[0] += c
+                cur[1] += p
+        return out
 
-    # Skip trailing buckets whose summary is all-zero (collector hiccup).
-    se = e
-    while se >= 0 and sum_by[labels[se]]["total_call_oi"] == 0 and sum_by[labels[se]]["total_put_oi"] == 0:
-        se -= 1
-    end_row = sum_by[labels[se if se >= 0 else e]]
-
-    # Nearest bucket with strike rows: walk back, then forward.
-    ke = e
-    while ke >= 0 and not strikes_by.get(labels[ke]):
-        ke -= 1
-    if ke < 0:
-        ke = e
-        while ke < len(labels) and not strikes_by.get(labels[ke]):
-            ke += 1
-    if not (0 <= ke < len(labels)) or not strikes_by.get(labels[ke]):
-        return _empty(index)
-
-    # Candle end (Dec 2026): Sensibull's "OI at 11:30" is the OI at the close of
-    # the 11:30-11:33 candle. Our bucket T is read at its START, so the matching
-    # reading is the next bucket (NIFTY 25850: Sensibull 11:30 = 39.72 L put /
-    # 26.73 L call = our 11:33 row exactly; our 11:30 row was 38.1 L / 26.5 L).
-    # At the live edge (no next bucket yet) the bucket itself is used.
-    def _end_of(i: int) -> int:
-        if (candle_end and i + 1 < len(labels)
-                and _mins(labels[i + 1]) - _mins(labels[i]) == BUCKET_MINUTES
-                and strikes_by.get(labels[i + 1])):
-            return i + 1
-        return i
-
-    ke_data = _end_of(ke)
-    end_rows = strikes_by[labels[ke_data]]
-
-    end_map: dict[float, list[float]] = {}
-    for r in end_rows:
-        cur = end_map.setdefault(r["strike"], [0.0, 0.0])
-        cur[0] += r["call_oi"]
-        cur[1] += r["put_oi"]
-    close_map, close_known = _changes_vs_prev_close(labels, strikes_by, ke_data)
-
-    # ---- window start: the latest bucket with strike rows at or before `from`.
-    # At/before the first bucket of the day the baseline is the previous close.
-    start_label = None
-    baseline_kind = "window"
-    if from_time is not None:
-        limit = from_time.hour * 60 + from_time.minute
-        if limit > _mins(labels[0]):
-            cands = [i for i, t in enumerate(labels) if _mins(t) <= limit and i < ke and strikes_by.get(t)]
-            if cands:
-                start_label = labels[_end_of(cands[-1])]
-    # Open baseline (Dec 2026, matches Sensibull's "OI at 9:15 AM"): the
-    # exchange settles the closing OI overnight, so the reading taken right at
-    # the open is the true previous close (NIFTY 25850 put: 17.10 L stored after
-    # yesterday's close, 16.69 L at 09:15 on Angel and Sensibull). Used only
-    # when that first reading exists (bucket <= 09:18) and precedes the end.
-    if start_label is None and open_baseline:
-        firsts = [i for i, t in enumerate(labels) if strikes_by.get(t)]
-        if firsts and _mins(labels[firsts[0]]) <= 9 * 60 + 18 and firsts[0] < ke:
-            start_label = labels[firsts[0]]
-            baseline_kind = "open"
-    if start_label is not None:
-        chg_map, known = _changes_in_window(strikes_by, start_label, end_rows), True
-        baseline = baseline_kind
-    else:
-        chg_map, known, baseline = close_map, close_known, "prev_close"
+    for w in windows:
+        w["oi"] = w["end"].oi()
+    end_map, chg_map, close_map = merge("oi"), merge("chg"), merge("close_chg")
+    known = any(w["known"] for w in windows)
+    close_known = all(w["close_known"] for w in windows)
 
     # ---- ATM and the strike range
     all_strikes = sorted(end_map)
     step = strike_step_for(index, all_strikes)
-    spot = _num(end_row.get("spot")) or None
-    atm = _num(end_row.get("atm_strike")) or None
-    if atm is None and spot:
-        atm = round(spot / step) * step
-    if atm is None:
-        atm = all_strikes[len(all_strikes) // 2]
-    atm = round(atm / step) * step
+    spot = lead["spot"] or None
+    if spot:
+        atm = min(all_strikes, key=lambda k: (abs(k - spot), -k))  # an exact tie rounds up
+    else:
+        atm = lead["end"].atm if lead["end"].atm in end_map else all_strikes[len(all_strikes) // 2]
 
     shown = all_strikes
     if strike_count:
@@ -382,9 +407,11 @@ def build_from_prepared(
     # ---- totals over the shown strikes
     call_oi = put_oi = call_chg = put_chg = 0.0
     call_bu = call_uw = put_bu = put_uw = 0.0
+    close_call = close_put = 0.0
+    zero = (0.0, 0.0)
     for k in shown:
         c, p = end_map[k]
-        cc, pc = chg_map.get(k, [0.0, 0.0])
+        cc, pc = chg_map.get(k, zero)
         call_oi += c
         put_oi += p
         call_chg += cc
@@ -397,33 +424,12 @@ def build_from_prepared(
             put_bu += pc
         else:
             put_uw += pc
-
-    # Max pain over the shown strikes
-    max_pain = end_row.get("max_pain")
-    if shown:
-        best, best_pain = shown[0], None
-        for ep in shown:
-            pain = 0.0
-            for k in shown:
-                c, p = end_map[k]
-                if ep > k:
-                    pain += (ep - k) * c
-                elif ep < k:
-                    pain += (k - ep) * p
-            if best_pain is None or pain < best_pain:
-                best, best_pain = ep, pain
-        max_pain = best
+        vc, vp = close_map.get(k, zero)
+        close_call += c - vc
+        close_put += p - vp
 
     prev_call = max(0.0, call_oi - call_chg) if known else 0.0
     prev_put = max(0.0, put_oi - put_chg) if known else 0.0
-    # Previous-day PCR always comes from the previous close, whatever the window.
-    if baseline == "window":
-        cc_sum = sum(close_map.get(k, [0.0, 0.0])[0] for k in shown)
-        pc_sum = sum(close_map.get(k, [0.0, 0.0])[1] for k in shown)
-        close_call = max(0.0, call_oi - cc_sum) if close_known else 0.0
-        close_put = max(0.0, put_oi - pc_sum) if close_known else 0.0
-    else:
-        close_call, close_put = prev_call, prev_put
     total_oi = call_oi + put_oi
 
     def side(cur, prev, net, bu, uw):
@@ -445,14 +451,17 @@ def build_from_prepared(
     put_add, call_add = max(0.0, put_chg), max(0.0, call_chg)
     add_total = put_add + call_add
 
+    as_of = lead["end_ts"]
     return {
         "index": index,
         "has_data": True,
+        "live": lead["live"],                 # True: the chain as it is right now
         "baseline_known": known,
-        "baseline": baseline,                 # "prev_close" | "window"
-        "start_time": start_label,            # window start bucket (None = previous close)
-        "end_time": labels[ke],
-        "as_of": end_row.get("bucket"),
+        "baseline": lead["baseline"],         # "open" | "window" | "prev_close"
+        "start_time": lead["start_label"],    # window start (None = previous close)
+        "end_time": lead["end_label"],
+        "as_of": as_of.isoformat() if isinstance(as_of, datetime) else as_of,
+        "expiries_used": [w["expiry"] for w in windows],
         "spot": spot,
         "atm_strike": atm,
         "strike_step": step,
@@ -464,8 +473,8 @@ def build_from_prepared(
                 "put_oi": round(end_map[k][1]),
                 # change over the selected window (vs window start, or vs the
                 # previous close); None when no baseline is known
-                "call_chg": round(chg_map.get(k, [0.0, 0.0])[0]) if known else None,
-                "put_chg": round(chg_map.get(k, [0.0, 0.0])[1]) if known else None,
+                "call_chg": round(chg_map.get(k, zero)[0]) if known else None,
+                "put_chg": round(chg_map.get(k, zero)[1]) if known else None,
             }
             for k in shown
         ],
@@ -482,7 +491,7 @@ def build_from_prepared(
             "pcr": pcr,
             "prev_pcr": prev_pcr,
             "pcr_change": round(pcr - prev_pcr, 2) if prev_pcr is not None else None,
-            "max_pain": max_pain,
+            "max_pain": _max_pain(shown, end_map) if shown else None,
         },
         "net": {
             "total": round(net_total),

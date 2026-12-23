@@ -77,6 +77,21 @@ export const computePresetRanges = (times, currentTo) => {
   };
 };
 
+/**
+ * A picked range as indices on the `times` axis: { start, end, now }.
+ * `range` is { preset } or { start, end }; `end: null` (every preset) means "now"
+ * and follows `slot`, the newest 3-min slot, which nothing can go past.
+ */
+export const resolveWindow = (times, range, slot) => {
+  const i = times.indexOf(slot);
+  const now = Math.max(1, i === -1 ? times.length - 1 : i);
+  const end = range.end == null ? now : Math.max(1, Math.min(range.end, now));
+  const start = range.preset
+    ? times.indexOf(computePresetRanges(times, times[now])[range.preset].start)
+    : range.start;
+  return { start: Math.max(0, Math.min(start, end - 1)), end, now };
+};
+
 // Helper to format values in Lakhs or Crores
 export const formatLakhs = (val) => {
   return `${val.toFixed(1)}L`;
