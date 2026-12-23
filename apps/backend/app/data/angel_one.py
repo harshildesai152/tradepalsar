@@ -267,6 +267,9 @@ class AngelOneDataSource:
         self._opt_token_map: dict[str, dict] = {}  # token -> {index, expiry, strike, type, exchange}
         self._live_opt_chain_cache: dict[str, dict] = {}  # (index, expiry, strike) -> {strike, call_oi, put_oi, call_ltp, put_ltp, call_volume, put_volume}
         self._opt_cache_lock = threading.Lock()
+        self._opt_first_tick: dict[tuple[str, str], datetime] = {}  # (index, expiry) -> first quote since start
+        self._opt_complete: set[tuple[str, str]] = set()  # chains that have been complete once (logged)
+        self._ws_started_at: float | None = None  # monotonic
 
         # --- multi-connection WS feed (see app/data/angel_ws.py) -------------
         # slot index -> live SmartWebSocketV2 client of that connection.
@@ -821,6 +824,35 @@ class AngelOneDataSource:
         "S&P BSE INFORMATION TECHNOLOGY": ("FOCIT", "BFO"),
     }
 
+    async def _index_contracts(self) -> dict[tuple[str, str, str], dict[str, list]]:
+        """(exchange, "OPTIDX" | "FUTIDX", underlying) -> {EXPIRY: rows} of every index.
+
+        One scan of the instrument master (~150k rows) per load, in a worker
+        thread. The option index, each REST chain fetch and each futures read used
+        to scan it again on the event loop; at start-up that alone held the loop
+        for seconds on Render's CPU, right when /api/health is being watched.
+        """
+        scrips = await self._get_scrip_master()
+        cached = getattr(self, "_idx_contracts", None)
+        if cached is None or cached[0] is not scrips:
+            wanted = {(ex, u) for u, ex in self._OPT_UNDERLYING.values()}
+
+            def scan() -> dict:
+                out: dict[tuple[str, str, str], dict[str, list]] = {}
+                for s in scrips:
+                    kind = s.get("instrumenttype")
+                    if kind not in ("OPTIDX", "FUTIDX"):
+                        continue
+                    ex, name = s.get("exch_seg"), s.get("name")
+                    if (ex, name) in wanted:
+                        by_expiry = out.setdefault((ex, kind, name), {})
+                        by_expiry.setdefault((s.get("expiry") or "").upper(), []).append(s)
+                return out
+
+            # The running scan is what gets shared: callers at start-up arrive together.
+            cached = self._idx_contracts = (scrips, asyncio.ensure_future(asyncio.to_thread(scan)))
+        return await asyncio.shield(cached[1])
+
     async def _ensure_option_index(self) -> None:
         """Download + cache the option contract list per index (nearest expiry)."""
         from datetime import datetime, date
@@ -838,7 +870,7 @@ class AngelOneDataSource:
         if self._opt_chains is not None:
             return
 
-        scrips = await self._get_scrip_master()
+        contracts = await self._index_contracts()
 
         def ek(exp: str):
             try:
@@ -848,16 +880,11 @@ class AngelOneDataSource:
 
         self._opt_chains: dict[str, dict] = {}
         for index, (underlying, exchange) in self._OPT_UNDERLYING.items():
-            opts = [
-                s for s in scrips
-                if s.get("exch_seg") == exchange
-                and s.get("instrumenttype") == "OPTIDX"
-                and s.get("name") == underlying
-            ]
+            opts = contracts.get((exchange, "OPTIDX", underlying))
             if not opts:
                 continue
-            nearest = min((o.get("expiry", "") for o in opts), key=ek)
-            chain = [o for o in opts if o.get("expiry") == nearest]
+            nearest = min(opts, key=ek)
+            chain = opts[nearest]
             rows = []
             for o in chain:
                 sym = o["symbol"]
@@ -886,11 +913,8 @@ class AngelOneDataSource:
         for index, (underlying, exchange) in self._OPT_UNDERLYING.items():
             futs = sorted(
                 (
-                    s for s in scrips
-                    if s.get("exch_seg") == exchange
-                    and s.get("instrumenttype") == "FUTIDX"
-                    and s.get("name") == underlying
-                    and ek(s.get("expiry", "")).date() >= today_d
+                    s for rows in contracts.get((exchange, "FUTIDX", underlying), {}).values() for s in rows
+                    if ek(s.get("expiry", "")).date() >= today_d
                 ),
                 key=lambda s: ek(s.get("expiry", "")),
             )
@@ -984,35 +1008,9 @@ class AngelOneDataSource:
 
     async def get_available_expiries(self, index: str) -> list[str]:
         """Get all available expiry dates for an index in Angel format (e.g. ['25AUG2026', '01SEP2026'])."""
-        scrips = await self._get_scrip_master()
-        # One scan of the instrument master (~150k rows) builds the answer for
-        # every option index; it is reused until the master is reloaded. A scan
-        # per index per call held the event loop ~4s on every /expiries request
-        # (and on every collector pass that asks for expiries).
-        cached = getattr(self, "_avail_exp_cache", None)
-        if cached is None or cached[0] is not scrips:
-            wanted = {(u, ex): name for name, (u, ex) in self._OPT_UNDERLYING.items()}
-            found: dict[str, set] = {name: set() for name in self._OPT_UNDERLYING}
-            for s in scrips:
-                if s.get("instrumenttype") != "OPTIDX":
-                    continue
-                name = wanted.get((s.get("name"), s.get("exch_seg")))
-                if name is None:
-                    continue
-                exp = s.get("expiry", "").upper()
-                if exp:
-                    found[name].add(exp)
-
-            # Sort by date
-            def ek(exp: str):
-                try:
-                    return datetime.strptime(exp.upper(), "%d%b%Y")
-                except ValueError:
-                    return datetime.max
-
-            cached = (scrips, {name: sorted(v, key=ek) for name, v in found.items()})
-            self._avail_exp_cache = cached
-        return list(cached[1].get(index, []))
+        underlying, exchange = self._OPT_UNDERLYING.get(index, ("", ""))
+        contracts = await self._index_contracts()
+        return sorted((e for e in contracts.get((exchange, "OPTIDX", underlying), {}) if e), key=_expiry_date)
 
     async def fetch_option_chain_multi(
         self, index: str, expiries: list[str], strikes_around: int | None = None, spot: float | None = None,
@@ -1029,8 +1027,8 @@ class AngelOneDataSource:
         if not spot:
             spot = (await self.fetch_indices()).get(index, {}).get("ltp", 0.0)
 
-        scrips = await self._get_scrip_master()
         underlying, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
+        contracts = (await self._index_contracts()).get((exchange, "OPTIDX", underlying), {})
 
         # Build option chain data for each requested expiry
         strikes_by_expiry = {}
@@ -1047,13 +1045,7 @@ class AngelOneDataSource:
 
         for expiry in expiries:
             # Find all options for this expiry
-            opts = [
-                s for s in scrips
-                if s.get("exch_seg") == exchange
-                and s.get("instrumenttype") == "OPTIDX"
-                and s.get("name") == underlying
-                and s.get("expiry", "").upper() == expiry.upper()
-            ]
+            opts = contracts.get(expiry.upper())
             if not opts:
                 continue
 
@@ -1848,6 +1840,7 @@ class AngelOneDataSource:
                         "call_ltp": 0.0, "put_ltp": 0.0,
                         "call_volume": 0.0, "put_volume": 0.0,
                     })
+                    entry["call_seen" if opt_type == "CE" else "put_seen"] = True
                     if opt_type == "CE":
                         if ltp > 0:
                             entry["call_ltp"] = ltp
@@ -1867,6 +1860,7 @@ class AngelOneDataSource:
                     entry["as_of"] = now_ist
                 # Freshness: this token just got a WS snap-quote tick.
                 self._opt_ws_last_update[token] = now_ist
+                self._opt_first_tick.setdefault((index_name, expiry), now_ist)
                 self._stock_opt_ws_fresh[opt_info["index"]] = now_ist
                 continue
 
@@ -2008,8 +2002,46 @@ class AngelOneDataSource:
                     agg["c"] = ltp
                     agg["vol_last"] = cum_vol
 
+    # A live chain is usable once the stream has quoted this share of its
+    # contracts. Angel sends one quote per contract right after subscribing, so a
+    # (re)start needs a minute or two; what it had by then used to be stored as if
+    # it were the whole chain (23 Dec 2026 15:40: NIFTY PCR 0.25, call OI -87%).
+    OPT_MIN_COVERAGE = 0.98
+    # After this long the burst is over: contracts still silent are just not
+    # being quoted, so slightly less is accepted instead of polling REST all day.
+    OPT_SETTLED_COVERAGE = 0.90
+    OPT_SETTLE_SECONDS = 240
+    OPT_CONNECT_SECONDS = 150   # login + connect + subscribe, before the first quote
+
+    def _opt_expected_counts(self) -> dict[tuple[str, str], int]:
+        """(index, expiry) -> how many option contracts the feed subscribes for it."""
+        tokens = getattr(self, "_opt_token_map", None) or {}
+        cached = getattr(self, "_opt_expected_cache", None)
+        if cached is None or cached[0] is not tokens or cached[1] != len(tokens):
+            counts: dict[tuple[str, str], int] = {}
+            for m in list(tokens.values()):
+                k = (m.get("index"), m.get("expiry"))
+                counts[k] = counts.get(k, 0) + 1
+            cached = self._opt_expected_cache = (tokens, len(tokens), counts)
+        return cached[2]
+
+    def option_chain_warming(self, index: str) -> bool:
+        """True while a (re)started feed is still delivering this chain's first quotes:
+        worth waiting for, instead of asking REST for the whole chain."""
+        started = getattr(self, "_ws_started_at", None)
+        if started is None or not any(i == index for i, _ in list(self._opt_expected_counts())):
+            return False
+        firsts = [t for (i, _), t in list(self._opt_first_tick.items()) if i == index]
+        if not firsts:  # connected (or connecting), nothing quoted yet
+            return time.monotonic() - started < self.OPT_CONNECT_SECONDS
+        return (
+            (datetime.now(IST) - max(firsts)).total_seconds() < self.OPT_SETTLE_SECONDS
+            and self.get_live_option_chain(index) is None
+        )
+
     def get_live_option_chain(self, index: str) -> dict | None:
-        """Construct an option-chain payload for `index` directly from the RAM cache."""
+        """The index's nearest-expiry chain from the RAM cache; None when it is stale or
+        still incomplete (see OPT_MIN_COVERAGE), so callers wait or use REST."""
         with self._opt_cache_lock:
             if not self._live_opt_chain_cache:
                 return None
@@ -2017,12 +2049,14 @@ class AngelOneDataSource:
             today = datetime.now(IST).date()
             exp_map: dict[str, list[dict]] = {}
             newest: dict[str, datetime] = {}
+            seen: dict[str, int] = {}
             for (idx, expiry, strike), data in self._live_opt_chain_cache.items():
                 if idx != index or _expiry_date(expiry) < today:
                     continue
                 ts = data.get("as_of")
                 if ts and (expiry not in newest or ts > newest[expiry]):
                     newest[expiry] = ts
+                seen[expiry] = seen.get(expiry, 0) + bool(data.get("call_seen")) + bool(data.get("put_seen"))
                 exp_map.setdefault(expiry, []).append({
                     "strike": data.get("strike", 0.0),
                     "call_oi": data.get("call_oi", 0.0),
@@ -2041,10 +2075,22 @@ class AngelOneDataSource:
 
             # Nearest by DATE: a string sort put "05JAN2027" before "08DEC2026".
             expiry = min(exp_map, key=_expiry_date)
+            now = datetime.now(IST)
             as_of = newest.get(expiry)
             # A dead socket leaves the cache frozen; let the caller use REST.
-            if as_of is None or (datetime.now(IST) - as_of).total_seconds() > self.STALE_SECONDS:
+            if as_of is None or (now - as_of).total_seconds() > self.STALE_SECONDS:
                 return None
+            expected = self._opt_expected_counts().get((index, expiry), 0)
+            if expected:
+                first = self._opt_first_tick.get((index, expiry))
+                settled = first is not None and (now - first).total_seconds() >= self.OPT_SETTLE_SECONDS
+                need = self.OPT_SETTLED_COVERAGE if settled else self.OPT_MIN_COVERAGE
+                if seen[expiry] < need * expected:
+                    return None
+                if first is not None and (index, expiry) not in self._opt_complete:
+                    self._opt_complete.add((index, expiry))
+                    logger.info("Live option chain complete: %s %s, %d of %d contracts quoted after %.0f s",
+                                index, expiry, seen[expiry], expected, (now - first).total_seconds())
             strikes = sorted(exp_map[expiry], key=lambda r: r["strike"])
             spot = self._last_price.get(index, 0.0)
 
@@ -2076,31 +2122,38 @@ class AngelOneDataSource:
                     await asyncio.sleep(1.5)
         raise last  # type: ignore[misc]
 
+    async def _index_future(self, index: str, opt_expiry: str) -> dict | None:
+        """The index future of an option expiry: that month's contract, else the first
+        one expiring after it."""
+        underlying, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
+        today = datetime.now(IST).date()
+        target = _expiry_date(opt_expiry) if opt_expiry else today
+        exp = lambda s: _expiry_date(s.get("expiry", ""))
+        rows = (await self._index_contracts()).get((exchange, "FUTIDX", underlying), {})
+        futs = sorted((s for lst in rows.values() for s in lst if exp(s) >= today), key=exp)
+        if not futs:
+            return None
+        same = [s for s in futs if (exp(s).year, exp(s).month) == (target.year, target.month)]
+        later = [s for s in futs if exp(s) >= target]
+        return (same or later or futs)[0]
+
     async def fetch_index_futures(self, index: str, opt_expiry: str, day) -> dict:
         """Index futures + spot quote and the futures' 3-min series for `day`.
 
         The contract is the nearest FUTIDX expiring on/after the option expiry
         (the selected expiry's month). Returns {symbol, expiry, ltp, prev_close,
-        spot_ltp, spot_prev_close, series: [{t: "HH:MM", ltp}]}; prev closes are
-        Angel's `close` field (previous session), 0 when unknown.
+        spot_ltp, spot_prev_close, series: [{t: "HH:MM", ltp, open?}]}; `ltp` is the
+        last price of that 3-min bucket, `open` its first (REST candles only).
+        prev closes are Angel's `close` field, 0 when unknown: the PREVIOUS close
+        only until today's own close is set (see services.oi_buildup.record_prev_closes).
         """
         from app.core.indices import INDICES
 
-        underlying, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
+        _, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
         today = datetime.now(IST).date()
-        target = _expiry_date(opt_expiry) if opt_expiry else today
-        exp = lambda s: _expiry_date(s.get("expiry", ""))
-        futs = sorted((
-            s for s in await self._get_scrip_master()
-            if s.get("exch_seg") == exchange and s.get("instrumenttype") == "FUTIDX"
-            and s.get("name") == underlying and exp(s) >= today
-        ), key=exp)
-        if not futs:
+        fut = await self._index_future(index, opt_expiry)
+        if fut is None:
             return {}
-        # The option expiry's month; else the first contract expiring after it.
-        same = [s for s in futs if (exp(s).year, exp(s).month) == (target.year, target.month)]
-        later = [s for s in futs if exp(s) >= target]
-        fut = (same or later or futs)[0]
         spot = INDICES.get(index, {})
         tokens: dict[str, list[str]] = {exchange: [str(fut["token"])]}
         if spot:
@@ -2141,32 +2194,44 @@ class AngelOneDataSource:
             except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to series-only
                 logger.warning("futures quote failed for %s: %r", index, e)
 
-        # 2) 3-min series: REST candles at most once per ~90s per contract (a
-        #    failed read waits 60s), merged with the buckets the stream saw.
+        # 2) 3-min series: the buckets the stream saw, REST candles only for the
+        #    ones it missed (a restart), at most once per ~90s per contract; a
+        #    failed read waits 60s. Reading them on every refresh spent the Angel
+        #    budget the collectors need, for prices already in memory.
         key = (fut_tok, day)
         mono = time.monotonic()
         hit = self._fut_series_cache.get(key)
-        series_map: dict[str, float] = dict(hit[1]) if hit else {}
-        if not (hit and hit[0] > mono) and mono >= self._fut_series_retry_at.get(key, 0.0):
+        candles: dict[str, tuple[float, float]] = dict(hit[1]) if hit else {}
+        now = datetime.now(IST)
+        done = min(940, now.hour * 60 + now.minute) if is_today else 940  # F&O trade until 15:40
+        missing = any(
+            f"{m // 60:02d}:{m % 60:02d}" not in candles and f"{m // 60:02d}:{m % 60:02d}" not in ws_series
+            for m in range(555, done - 2, 3)  # completed buckets only
+        )
+        if missing and not (hit and hit[0] > mono) and mono >= self._fut_series_retry_at.get(key, 0.0):
             params = {
                 "exchange": exchange, "symboltoken": fut_tok, "interval": "THREE_MINUTE",
-                "fromdate": f"{day:%Y-%m-%d} 09:15", "todate": f"{day:%Y-%m-%d} 15:30",
+                "fromdate": f"{day:%Y-%m-%d} 09:15", "todate": f"{day:%Y-%m-%d} 15:40",
             }
             try:
                 r = await self._fut_call("getCandleData", lambda c: c.getCandleData(params))
                 ok = isinstance(r, dict) and r.get("status") is not False
                 rows = (r.get("data") or []) if ok else []
-                got = {ts[11:16]: float(c) for ts, _o, _h, _l, c, *_ in rows}
+                got = {ts[11:16]: (float(o), float(c)) for ts, o, _h, _l, c, *_ in rows}
                 if got:
-                    series_map = got
+                    candles = got
                     self._fut_series_cache[key] = (mono + (90.0 if is_today else 3600.0), got)
                 else:
                     self._fut_series_retry_at[key] = mono + 60.0
             except (Exception, asyncio.TimeoutError) as e:  # noqa: BLE001 -- degrade to quote-only
                 self._fut_series_retry_at[key] = mono + 60.0
                 logger.warning("futures 3-min series failed for %s: %r", index, e)
-        for t, v in ws_series.items():
-            series_map.setdefault(t, v)  # REST candle wins where both exist
+        series = {t: {"t": t, "ltp": v} for t, v in ws_series.items()}
+        # A REST candle wins where both exist, except in the bucket it was read in
+        # (that candle was still forming).
+        newest = max(candles, default="")
+        series.update({t: {"t": t, "ltp": c, "open": o} for t, (o, c) in candles.items()
+                       if t != newest or t not in series})
         return {
             "symbol": fut.get("symbol"),
             "expiry": fut.get("expiry"),
@@ -2176,8 +2241,39 @@ class AngelOneDataSource:
             "spot_prev_close": float(sq.get("close") or 0),
             # True when futures and spot prices are straight from the live stream.
             "live": live,
-            "series": [{"t": t, "ltp": series_map[t]} for t in sorted(series_map)],
+            "series": [series[t] for t in sorted(series)],
         }
+
+    def index_day_closes(self, index: str) -> dict:
+        """Previous closes carried by today's live stream for one index:
+        {"spot": close, "fut": {EXPIRY: close}}; 0 / absent when nothing ticked."""
+        today = datetime.now(IST).date()
+        ticked = lambda q: bool(q) and q.get("as_of") is not None and q["as_of"].date() == today
+        spot = self._ws_index.get(index)
+        fut: dict[str, float] = {}
+        with self._idx_fut_lock:
+            for tok, m in self._idx_fut_token_map.items():
+                q = self._ws_idx_fut.get(tok)
+                if m.get("index") == index and ticked(q) and q.get("close"):
+                    fut[str(m.get("expiry") or "").upper()] = float(q["close"])
+        return {"spot": float(spot.get("close") or 0) if ticked(spot) else 0.0, "fut": fut}
+
+    async def futures_prev_close(self, index: str, opt_expiry: str, day) -> float:
+        """Close of the index future's last daily candle before `day` (0 = unknown).
+
+        For when the live stream's own previous close was not kept for that day."""
+        fut = await self._index_future(index, opt_expiry)
+        if fut is None:
+            return 0.0
+        _, exchange = self._OPT_UNDERLYING.get(index, ("", "NFO"))
+        params = {
+            "exchange": exchange, "symboltoken": str(fut["token"]), "interval": "ONE_DAY",
+            "fromdate": f"{day - timedelta(days=10):%Y-%m-%d} 09:15", "todate": f"{day:%Y-%m-%d} 15:40",
+        }
+        r = await self._fut_call("getCandleData", lambda c: c.getCandleData(params))
+        rows = (r.get("data") or []) if isinstance(r, dict) and r.get("status") is not False else []
+        before = [row for row in rows if str(row[0])[:10] < day.isoformat()]
+        return float(before[-1][4]) if before else 0.0
 
     async def prev_day_oi(self, index: str, expiry: str) -> dict[float, dict]:
         """Previous trading day's closing OI per strike, from Angel's historical
@@ -2534,6 +2630,7 @@ class AngelOneDataSource:
             return
         self._ws_sessions = [WsAccountSession(a) for a in self._ws_accounts()]
         self._ws_gen += 1
+        self._ws_started_at = time.monotonic()
         gen = self._ws_gen
         per_acct = max(1, self.settings.angel_ws_connections_per_account)
         for a_idx, sess in enumerate(self._ws_sessions):
@@ -2717,7 +2814,7 @@ class AngelOneDataSource:
                 "as_of": now_ist,
             }
             mins = now_ist.hour * 60 + now_ist.minute
-            if not (555 <= mins <= 930):  # 09:15-15:30 only
+            if not (555 <= mins <= 940):  # 09:15-15:40 only (F&O hours since 3 Aug 2026)
                 return
             day = now_ist.date()
             if self._ws_idx_fut_day != day:

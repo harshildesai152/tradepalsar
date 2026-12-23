@@ -15,6 +15,7 @@ Two endpoints that look similar and are not:
 from __future__ import annotations
 
 import gzip
+import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
@@ -23,7 +24,9 @@ from app.api.routes.auth import get_current_user
 from app.api.schemas.oi import OIHistoryResponse, OISnapshotResponse
 from app.data.angel_one import OPT_UNDERLYING
 from app.db import models
-from app.services import oi_expiries, oi_history, oi_snapshot
+from app.services import oi_buildup, oi_expiries, oi_history, oi_snapshot
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/oi/index", tags=["OI · Index"])
 
@@ -201,6 +204,45 @@ async def index_dashboard(
         from_time=parse_clock(from_, label="from"),
         strike_count=strike_count,
     )
+
+
+@router.get("/{index}/buildup", summary="OI Build-Up · Intraday page payload, fully computed")
+async def index_buildup(
+    index: str,
+    request: Request,
+    expiry: str | None = Query(
+        None, pattern=r"^\d{2}[A-Za-z]{3}\d{4}$", description="Option expiry, e.g. 29DEC2026 (default: the nearest)."
+    ),
+    user: models.User = Depends(get_current_user),
+) -> Response:
+    """One session of one option chain on a 3-minute grid: OI per strike, totals, PCR, max pain,
+    walls, regime, spot and futures, with every change since 09:15 and since the previous close.
+
+    Today's session (its last slot straight from the live stream), or the last one before
+    the open and on holidays. `state` says which, `as_of` when the data was read and
+    `poll_s` when to ask again. The rules are in `app/engine/oi_buildup.py`.
+    """
+    key = _normalise_index(index)
+    if key not in OPT_UNDERLYING:
+        raise HTTPException(404, f"No OI build-up for '{index}'. Supported: {sorted(OPT_UNDERLYING)}")
+    try:
+        if not expiry:
+            nearest = await oi_expiries.resolve_target_expiries(request.app.state.data_source, key)
+            if not nearest:
+                raise HTTPException(503, "The list of expiries is still loading, please try again in a moment.")
+            expiry = nearest[0]
+        answer = await oi_buildup.load(request.app, _orchestrator(request), key, expiry.upper())
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("OI build-up failed for %s %s", key, expiry)
+        raise HTTPException(503, "The OI data cannot be read right now, please try again in a moment.") from e
+    headers = {"ETag": answer.etag, "Vary": "Accept-Encoding"}
+    if answer.etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    if "gzip" in request.headers.get("accept-encoding", "").lower():
+        return Response(answer.body, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
+    return Response(gzip.decompress(answer.body), media_type="application/json", headers=headers)
 
 
 # (index, expiry, day) -> (expires_at, payload). Each read costs 2 Angel REST

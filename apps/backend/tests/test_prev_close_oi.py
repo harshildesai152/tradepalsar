@@ -156,36 +156,128 @@ def test_unknown_baseline_reports_prev_total_zero_not_current():
     assert a["prev_total_call_oi"] == 0.0 and a["prev_total_put_oi"] == 0.0
 
 
+class _Rest:
+    """Angel client + pool in one: answers the two calls a futures read makes."""
+
+    def __init__(self, quotes=(), candles=()):
+        self.quotes, self.candles, self.asked = list(quotes), list(candles), []
+
+    async def execute(self, op, fn, retry_on_rate_limit=True, priority=0):
+        return fn(self)
+
+    def getMarketData(self, mode, exchangeTokens):
+        self.asked.append(exchangeTokens)
+        return {"status": True, "data": {"fetched": self.quotes}}
+
+    def getCandleData(self, params):
+        self.asked.append((params["symboltoken"], params["interval"]))
+        return {"status": True, "data": self.candles}
+
+
+def _futures_source(rest, *expiries):
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    rows = [{"exch_seg": "NFO", "instrumenttype": "FUTIDX", "name": "BANKNIFTY", "expiry": exp,
+             "symbol": f"BANKNIFTY{exp}FUT", "token": str(i + 1)} for i, exp in enumerate(expiries)]
+
+    async def scrips():
+        return rows
+
+    src._get_scrip_master = scrips
+    src._general_pool = rest
+    return src
+
+
 def test_index_futures_uses_own_contract_not_spot():
     import asyncio
     from datetime import date
 
-    src = AngelOneDataSource.__new__(AngelOneDataSource)
-    fut = lambda exp, tok: {"exch_seg": "NFO", "instrumenttype": "FUTIDX", "name": "BANKNIFTY",
-                            "expiry": exp, "symbol": f"BANKNIFTY{exp}FUT", "token": tok}
-
-    async def scrips():  # Dec option expiry -> the Dec contract, not Nov or Jan
-        return [fut("25NOV2099", "1"), fut("29DEC2099", "2"), fut("26JAN2100", "3")]
-
-    async def market_data(*, mode, exchange_tokens):
-        assert exchange_tokens == {"NFO": ["2"], "NSE": ["99926009"]}
-        return {"data": {"fetched": [
-            {"symbolToken": "2", "ltp": 59210.0, "close": 59000.0},
-            {"symbolToken": "99926009", "ltp": 59050.0, "close": 58900.0},
-        ]}}
-
-    class Pool:
-        async def execute(self, op, fn, retry_on_rate_limit=True):
-            return {"status": True, "data": [["2026-12-03T09:15:00+05:30", 1, 1, 1, 59100.0, 5]]}
-
-    src._get_scrip_master = scrips
-    src._market_data = market_data
-    src._general_pool = Pool()
+    rest = _Rest(
+        quotes=[{"symbolToken": "2", "ltp": 59210.0, "close": 59000.0},
+                {"symbolToken": "99926009", "ltp": 59050.0, "close": 58900.0}],
+        candles=[["2026-12-03T09:15:00+05:30", 59080.0, 1, 1, 59100.0, 5]])
+    # Dec option expiry -> the Dec contract, not Nov or Jan
+    src = _futures_source(rest, "25NOV2099", "29DEC2099", "26JAN2100")
     out = asyncio.run(src.fetch_index_futures("BANK NIFTY", "30DEC2099", date(2026, 12, 3)))
+    assert rest.asked[0] == {"NFO": ["2"], "NSE": ["99926009"]}
     assert out["expiry"] == "29DEC2099"  # option expiry's month, not the next one
     assert out["ltp"] == 59210.0 and out["prev_close"] == 59000.0  # futures' own quote
     assert out["spot_ltp"] == 59050.0 and out["spot_prev_close"] == 58900.0
-    assert out["series"] == [{"t": "09:15", "ltp": 59100.0}]
+    assert out["series"] == [{"t": "09:15", "ltp": 59100.0, "open": 59080.0}]
+
+
+def test_futures_previous_close_is_the_session_before():
+    import asyncio
+    from datetime import date
+
+    rest = _Rest(candles=[["2026-12-21T00:00:00+05:30", 1, 1, 1, 100.0, 5], ["2026-12-22T00:00:00+05:30", 1, 1, 1, 101.0, 5],
+                          ["2026-12-23T00:00:00+05:30", 1, 1, 1, 102.0, 5]])
+    src = _futures_source(rest, "29DEC2099")
+    assert asyncio.run(src.futures_prev_close("BANK NIFTY", "29DEC2099", date(2026, 12, 23))) == 101.0
+    assert asyncio.run(src.futures_prev_close("BANK NIFTY", "29DEC2099", date(2026, 12, 21))) == 0.0
+
+
+def test_futures_prices_are_recorded_until_15_40():
+    """F&O trade until 15:40 since 3 Aug 2026; the series used to stop at 15:30."""
+    import threading
+
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    src._idx_fut_lock, src._ws_idx_fut, src._ws_idx_fut_series, src._ws_idx_fut_day = threading.Lock(), {}, {}, None
+    for h, m, ltp in ((9, 14, 1.0), (15, 31, 2.0), (15, 38, 3.0), (15, 40, 4.0), (15, 41, 5.0)):
+        src._record_idx_fut("1", ltp, 1.5, IST.localize(datetime(2026, 12, 23, h, m, 30)))
+    assert src._ws_idx_fut_series["1"] == {"15:30": 2.0, "15:36": 3.0, "15:39": 4.0}
+
+
+def _streaming_source(contracts=100):
+    """A source whose feed subscribes `contracts` options of one NIFTY expiry."""
+    import threading
+
+    from app.data.angel_one import EXCH_NSE_FO
+
+    src = AngelOneDataSource.__new__(AngelOneDataSource)
+    tokens = {str(i): {"index": "NIFTY 50", "expiry": "08DEC2098", "strike": 100.0 + i // 2, "type": "PE" if i % 2 else "CE"}
+              for i in range(contracts)}
+    for name, val in dict(
+        _index_by_token={}, _idx_fut_token_map={}, _opt_token_map=tokens, _opt_cache_lock=threading.Lock(),
+        _live_opt_chain_cache={}, _opt_ws_last_update={}, _stock_opt_ws_fresh={}, _last_price={},
+        _opt_first_tick={}, _opt_complete=set(), _ws_started_at=None,
+    ).items():
+        setattr(src, name, val)
+
+    def quote(*ids):
+        src._on_tick([{"token": str(i), "exchange_type": EXCH_NSE_FO, "last_traded_price": 1000,
+                       "open_interest": 65 + i} for i in ids])
+
+    return src, quote
+
+
+def test_half_delivered_chain_is_not_a_chain():
+    """23 Dec 2026, 15:40: 215 of 588 strikes had arrived after a restart and were stored as the close."""
+    import time
+
+    src, quote = _streaming_source()
+    assert not src.option_chain_warming("NIFTY 50")           # the feed is not running: nothing to wait for
+    src._ws_started_at = time.monotonic()
+    assert src.option_chain_warming("NIFTY 50")               # connecting
+    quote(*range(60))
+    assert src.get_live_option_chain("NIFTY 50") is None and src.option_chain_warming("NIFTY 50")
+    quote(*range(60, 97))                                     # 97%, one side of some strikes still missing
+    assert src.get_live_option_chain("NIFTY 50") is None
+    quote(97)
+    chain = src.get_live_option_chain("NIFTY 50")
+    assert len(chain["strikes"]) == 49 and not src.option_chain_warming("NIFTY 50")
+
+
+def test_silent_contracts_do_not_block_the_chain_for_ever():
+    src, quote = _streaming_source()
+    quote(*range(92))
+    assert src.get_live_option_chain("NIFTY 50") is None
+    key = ("NIFTY 50", "08DEC2098")
+    src._opt_first_tick[key] -= timedelta(minutes=5)
+    assert src.get_live_option_chain("NIFTY 50") is not None  # 8% are never quoted: accepted after a while
+    src, quote = _streaming_source()
+    quote(*range(60))
+    src._opt_first_tick[key] -= timedelta(minutes=5)
+    assert src.get_live_option_chain("NIFTY 50") is None and not src.option_chain_warming("NIFTY 50")  # -> REST
 
 
 def test_prev_day_oi_ab1012_is_no_rows_and_retry_resumes():

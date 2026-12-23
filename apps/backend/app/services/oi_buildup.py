@@ -1,0 +1,349 @@
+"""OI Build-Up · Intraday page: one session of one option chain, computed once for every reader.
+
+    DB (a day is read once) ---+
+    collector (every bucket) --+--> ChainDay in RAM --> JSON --> gzip, shared by all readers
+    live chain + futures ------+        app/engine/oi_buildup.py
+
+The page used to download the whole day as rows (5.5 MB of JSON, rebuilt every 3 minutes: 8-50 s
+on the server) and to calculate in the browser. A refresh here is a few milliseconds of CPU off
+the event loop, and no reader ever waits for Angel.
+"""
+from __future__ import annotations
+
+import asyncio
+import gzip
+import hashlib
+import json
+import logging
+import time as _mono
+from dataclasses import dataclass, field
+from datetime import date, datetime, time
+
+from app.core.timeframes import IST, MARKET_OPEN, to_ist
+from app.db import repository
+from app.engine.oi_buildup import SLOTS, ChainDay, fingerprint, label, slot_of, to_json
+
+logger = logging.getLogger(__name__)
+
+_LIVE_END = time(15, 41)      # the last live reading of the closing bucket
+_FINAL_END = time(16, 45)     # the exchange's final chain is stored from 15:45 to about 16:30
+_CLOSE_FIELD_END = time(15, 15)  # after the close a quote's "close" turns into TODAY's close
+_DELAYED_S = 240              # a bucket plus the collector's delay
+_TTL_LIVE_S = 4.0
+_MAX_CHAINS = 8               # ~1.5 MB each
+
+
+@dataclass(slots=True)
+class _Chain:
+    index: str
+    expiry: str
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    used: float = 0.0
+    # the session in memory
+    day: date | None = None
+    data: ChainDay = field(default_factory=ChainDay)
+    pending: list = field(default_factory=list)      # (day, slot, spot, rows) from the collector, not merged yet
+    read_to: int = 0                                 # slots below this were looked up in the DB
+    read_at: float = 0.0
+    frozen: dict = field(default_factory=dict)       # market holidays: day -> its one reading
+    # futures and previous closes
+    quote: dict | None = None
+    quote_due: float = 0.0
+    quote_final: bool = False                        # read after the session ended: it cannot change any more
+    quote_task: asyncio.Task | None = None
+    prev: dict = field(default_factory=dict)         # {"spot", "futures"}: the previous session's close
+    # the finished answer
+    body: bytes = b""
+    etag: str = ""
+    built: float = 0.0
+    expires: float = 0.0
+
+
+_chains: dict[tuple[str, str], _Chain] = {}
+_closes: dict[date, dict] = {}   # day -> {index: {"spot", "fut": {EXPIRY: close}}}, kept in system_settings
+
+
+async def load(app, orch, index: str, expiry: str) -> _Chain:
+    """The page's answer for one chain (`body` is gzipped JSON), refreshed when it is due."""
+    now = _mono.monotonic()
+    c = _chains.get((index, expiry))
+    if c is None:
+        for key in sorted(_chains, key=lambda k: _chains[k].used)[:max(0, len(_chains) - _MAX_CHAINS + 1)]:
+            del _chains[key]
+        c = _chains[(index, expiry)] = _Chain(index, expiry)
+    c.used = now
+    if c.expires <= now:
+        async with c.lock:
+            if c.expires <= _mono.monotonic():      # else: another reader has just refreshed it
+                try:
+                    await _refresh(app.state.data_source, orch, c)
+                except Exception:
+                    if not c.body or _mono.monotonic() - c.built > 60:
+                        raise
+                    logger.exception("OI build-up: refresh failed for %s %s, keeping the last answer", index, expiry)
+                    c.expires = _mono.monotonic() + 5
+    return c
+
+
+def feed(bucket: datetime, analytics_by_key: dict) -> None:
+    """A bucket the collector has just stored: handed over in memory, so nobody reads it back."""
+    bucket = to_ist(bucket)
+    slot, idle = slot_of(bucket), _mono.monotonic() - 900
+    seen: set[int] = set()
+    for key, a in analytics_by_key.items():
+        if not isinstance(a, dict) or id(a) in seen:
+            continue
+        seen.add(id(a))
+        c = _chains.get((key.split(":", 1)[0], str(a.get("expiry") or "").upper()))
+        if c is None or slot is None:
+            continue
+        if c.used < idle:                            # nobody is looking: reload on the next visit
+            _chains.pop((c.index, c.expiry), None)
+            continue
+        day = bucket.date()
+        rows = [(r["strike"], r.get("call_oi"), r.get("put_oi")) for r in a.get("strikes") or []]
+        if day in c.frozen:
+            if c.frozen[day] == fingerprint(rows):
+                continue
+            del c.frozen[day]                        # it moves after all: not a holiday
+        c.pending.append((day, slot, float(a.get("spot") or 0), rows))
+        c.expires = 0.0
+
+
+async def record_prev_closes(source, indices) -> None:
+    """Keep each index's previous close (spot and futures) while quotes still carry it.
+
+    After the close the exchange's "close" field holds TODAY's close, so "pts today" read
+    -5.6 on a day the index had moved far more (23 Dec 2026). Called with every stored
+    bucket; writes about once a day."""
+    now = datetime.now(IST)
+    if not (hasattr(source, "index_day_closes") and MARKET_OPEN <= now.time() < _CLOSE_FIELD_END):
+        return
+    saved = await _saved_closes(now.date())
+    changed = False
+    for index in indices:
+        got = source.index_day_closes(index)
+        mine = saved.setdefault(index, {"spot": 0.0, "fut": {}})
+        if got["spot"] > 0 and not mine["spot"]:
+            mine["spot"], changed = round(got["spot"], 2), True
+        for contract, close in got["fut"].items():
+            if contract not in mine["fut"]:
+                mine["fut"][contract], changed = round(close, 2), True
+    if changed:
+        await repository.set_system_setting(f"oibprev:{now.date().isoformat()}", json.dumps(saved))
+        await repository.prune_system_settings("oibprev:", days=8)
+
+
+# --- one refresh ---------------------------------------------------------------
+
+
+async def _refresh(source, orch, c: _Chain) -> None:
+    now = datetime.now(IST)
+    for _ in range(4):
+        await _load_day(c, now)
+        if c.day is None or c.data.traded(5 if c.day == now.date() else 2):
+            break
+        # A market holiday: the collector stored the last session's frozen chain all day.
+        c.frozen[c.day] = c.data.fingerprint()
+        c.day = None
+    live = _live_reading(source, orch, c, now)
+    base = await _opening_oi(orch, c) if c.day else None
+    waiting = await _futures(source, c, now) if c.day else False
+    state, as_of = _state(c, now, live)
+    meta = {
+        "index": c.index,
+        "expiry": c.expiry,
+        "trade_date": c.day.isoformat() if c.day else None,
+        "state": state,
+        "as_of": as_of.isoformat() if as_of else None,
+        "poll_s": _next_poll(now, waiting),
+        "prev_close": {k: c.prev.get(k) for k in ("spot", "futures")},
+        "opening_from": base["day"].isoformat() if base and base.get("day") else None,
+        "futures_contract": (c.quote or {}).get("expiry"),
+    }
+
+    def build() -> bytes:
+        c.data.set_base(base["strikes"] if base else None)
+        text = to_json(c.data, live and live[:3], c.quote, meta)
+        return gzip.compress(text.encode(), 5)
+
+    c.body = await asyncio.to_thread(build)
+    # The response cache in front of the API hashes the body the same way: one ETag for both.
+    c.etag = f'"{hashlib.sha256(c.body).hexdigest()[:16]}"'
+    c.built = _mono.monotonic()
+    if not c.pending:                                # else a bucket arrived meanwhile: refresh again
+        c.expires = c.built + (_TTL_LIVE_S if meta["poll_s"] <= 15 else 30.0)
+
+
+async def _load_day(c: _Chain, now: datetime) -> None:
+    """Bring `c.data` up to the newest stored bucket of the session to show."""
+    today = now.date()
+    day = c.day
+    if day != today:
+        day = await repository.latest_index_oi_session(c.index, c.expiry, today, skip=c.frozen)
+    pending, c.pending = c.pending, []
+    if day is None:
+        c.day, c.data = None, ChainDay()
+        return
+    first = day != c.day
+    if first:
+        c.data, c.read_to, c.read_at = ChainDay(), 0, 0.0
+        c.quote, c.quote_due, c.quote_final, c.prev = None, 0.0, False, {}
+    else:
+        await asyncio.to_thread(_merge, c.data, [p[1:] for p in pending if p[0] == day])
+    # Slots that are over. The collector hands every bucket over, so after the first read
+    # only what another instance stored (a deploy, a restart) is still to be looked up.
+    over = (slot_of(now) or 0) if day == today and now.time() < _LIVE_END else SLOTS
+    if not first:
+        missing = any(not c.data.has(s) for s in range(c.read_to, over))
+        if not missing or _mono.monotonic() - c.read_at < 20:
+            return
+    since = None if first else _slot_time(day, c.read_to)
+    c.read_at = _mono.monotonic()
+    try:
+        async for part in repository.iter_index_oi_readings(c.index, c.expiry, day, since):
+            # The final chain used to be stored as 15:39: it goes over the 15:40 reading.
+            part.sort(key=lambda r: (slot_of(r[0]) or 0, r[0].minute == 39))
+            await asyncio.to_thread(_merge, c.data, [(slot_of(b), spot, rows) for b, spot, rows in part])
+    except Exception:
+        if first:
+            raise
+        logger.exception("OI build-up: missing buckets of %s %s could not be read", c.index, c.expiry)
+        return
+    c.day, c.read_to = day, max(0, over - 1)
+
+
+def _slot_time(day: date, slot: int) -> datetime:
+    return to_ist(datetime.combine(day, time.fromisoformat(label(slot))))
+
+
+def _merge(data: ChainDay, readings: list) -> None:
+    for slot, spot, rows in readings:
+        if slot is not None:
+            data.put(slot, spot, rows)
+
+
+def _live_reading(source, orch, c: _Chain, now: datetime) -> tuple | None:
+    """(slot, spot, rows, read at) from the stream: the bucket still forming."""
+    if c.day != now.date() or now.time() >= _LIVE_END or not hasattr(source, "get_live_option_chain"):
+        return None
+    chain = source.get_live_option_chain(c.index)
+    if not chain or str(chain.get("expiry") or "").upper() != c.expiry:
+        return None
+    at = to_ist(datetime.fromisoformat(chain["as_of"]))
+    slot = slot_of(at)
+    if slot is None:
+        return None
+    spot = (orch.indices.get(c.index) or {}).get("ltp") or chain.get("spot") or 0.0
+    return slot, float(spot), [(r["strike"], r["call_oi"], r["put_oi"]) for r in chain["strikes"]], at
+
+
+async def _opening_oi(orch, c: _Chain) -> dict | None:
+    """Previous session's closing OI per strike: {"day", "strikes"}, None when not on file."""
+    base = await repository.load_index_prev_close_oi(c.index, c.expiry, c.day)
+    if base:
+        return base
+    key = f"{c.index}:{c.expiry}"
+    if c.day == datetime.now(IST).date() and orch.prev_close_oi.get(key):
+        return {"day": orch.prev_close_date.get(key), "strikes": orch.prev_close_oi[key]}
+    return None
+
+
+def _state(c: _Chain, now: datetime, live: tuple | None) -> tuple[str, datetime | None]:
+    if c.day is None:
+        return "no_data", None
+    at = live[3] if live else min(now, _slot_time(c.day, max(0, c.data.last)))
+    if c.day != now.date():
+        return ("pre_open" if now.weekday() < 5 and now.time() < MARKET_OPEN else "previous"), at
+    if now.time() >= _LIVE_END:
+        return "closed", at
+    return ("live" if (now - at).total_seconds() <= _DELAYED_S else "delayed"), at
+
+
+def _next_poll(now: datetime, waiting: bool) -> int:
+    """Seconds until the page should ask again."""
+    if waiting:
+        return 6                                     # just past the API's 5 s response cache
+    if now.weekday() < 5:
+        if MARKET_OPEN <= now.time() < _LIVE_END:
+            return 10
+        if _LIVE_END <= now.time() < _FINAL_END:
+            return 60
+        to_open = (datetime.combine(now.date(), MARKET_OPEN) - now.replace(tzinfo=None)).total_seconds()
+        if 0 < to_open < 900:
+            return int(to_open) + 10
+    return 900
+
+
+# --- futures and previous closes -------------------------------------------------
+
+
+async def _futures(source, c: _Chain, now: datetime) -> bool:
+    """Start a futures read when one is due and give it a moment. True while the first
+    answer is still on its way: the page must never wait for a slow or throttled read."""
+    if c.prev.get("spot") is None:
+        await _spot_prev_close(source, c)
+    if not hasattr(source, "fetch_index_futures"):
+        return False
+    over = _is_over(c.day, now)
+    idle = c.quote_task is None or c.quote_task.done()
+    if idle and c.quote_due <= _mono.monotonic() and not (over and c.quote_final):
+        c.quote_due = _mono.monotonic() + (60.0 if over else 3.0)
+        c.quote_task = asyncio.create_task(_read_futures(source, c, c.day))
+    if not c.quote_task.done():
+        await asyncio.wait({c.quote_task}, timeout=0.3 if c.quote else 0.8)
+    return c.quote is None and not c.quote_task.done()
+
+
+def _is_over(day: date, now: datetime) -> bool:
+    return day != now.date() or now.time() >= _LIVE_END
+
+
+async def _read_futures(source, c: _Chain, day: date) -> None:
+    now = datetime.now(IST)
+    try:
+        q = await source.fetch_index_futures(c.index, c.expiry, day)
+        if c.day != day or not (float(q.get("ltp") or 0) > 0 or q.get("series")):
+            return                                   # throttled: the last good answer stays
+        last = c.quote or {}
+        c.quote = {
+            "ltp": q.get("ltp") or last.get("ltp"),
+            "series": q.get("series") or last.get("series") or [],
+            "expiry": q.get("expiry"),
+        }
+        if c.prev.get("futures") is None:
+            saved = (await _saved_closes(day)).get(c.index) or {}
+            close = (saved.get("fut") or {}).get(str(q.get("expiry") or "").upper())
+            if not close and day == now.date() and now.time() < _CLOSE_FIELD_END:
+                close = q.get("prev_close")
+            if not close and hasattr(source, "futures_prev_close"):
+                close = await source.futures_prev_close(c.index, c.expiry, day)
+            if close and c.day == day:
+                c.prev["futures"] = round(float(close), 2)
+        c.quote_final = _is_over(day, now) and bool(q.get("series")) and c.prev.get("futures") is not None
+    except Exception as e:  # noqa: BLE001 -- throttled or offline: tried again on a later refresh
+        logger.warning("OI build-up: futures of %s %s unavailable: %r", c.index, c.expiry, e)
+
+
+async def _spot_prev_close(source, c: _Chain) -> None:
+    """The index's previous close: kept from the day's quotes, else our own last stored spot."""
+    try:
+        now = datetime.now(IST)
+        close = ((await _saved_closes(c.day)).get(c.index) or {}).get("spot")
+        if not close and c.day == now.date() and now.time() < _CLOSE_FIELD_END and hasattr(source, "index_day_closes"):
+            close = source.index_day_closes(c.index)["spot"]
+        close = close or await repository.last_index_spot(c.index, c.day)
+        if close:
+            c.prev["spot"] = round(float(close), 2)
+    except Exception:
+        logger.exception("OI build-up: previous close of %s unavailable", c.index)
+
+
+async def _saved_closes(day: date) -> dict:
+    saved = _closes.get(day)
+    if saved is None:
+        stored = await repository.get_system_setting(f"oibprev:{day.isoformat()}", "")
+        saved = _closes.setdefault(day, json.loads(stored or "{}"))
+        for old in sorted(_closes)[:-4]:
+            del _closes[old]
+    return saved

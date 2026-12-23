@@ -64,14 +64,22 @@ def _make_data_source(settings):
     return AngelOneDataSource()
 
 
-async def _warm_oi_bucket_cache(bucket, analytics_by_key: dict) -> None:
-    """Push a just-persisted bucket into the Redis bucket cache.
+async def _warm_oi_bucket_cache(bucket, analytics_by_key: dict, source=None) -> None:
+    """Hand a just-persisted bucket to its readers: the build-up page's day in memory
+    and the Redis bucket cache.
 
-    Best-effort: a Redis problem must never break persistence, which is the
+    Best-effort: a problem here must never break persistence, which is the
     thing that actually matters. Errors are logged and swallowed.
     """
     if not analytics_by_key:
         return
+    try:
+        from app.services import oi_buildup
+
+        oi_buildup.feed(bucket, analytics_by_key)
+        await oi_buildup.record_prev_closes(source, {k.split(":", 1)[0] for k in analytics_by_key})
+    except Exception:
+        logger.exception("OI build-up feed failed (persistence unaffected)")
     try:
         from app.core.timeframes import OI_BUCKET_MINUTES
         from app.services.oi_bucket_cache import warm_from_analytics
@@ -1192,7 +1200,7 @@ async def _consume_feed(app: FastAPI) -> None:
                                         last_idx_oi_bucket = bucket
                                         if is_1540:
                                             last_stored_1540_oa_date = today
-                                        await _warm_oi_bucket_cache(bucket, snapshot)
+                                        await _warm_oi_bucket_cache(bucket, snapshot, source)
                                         logger.info(
                                             "Persisted %d index-OI strike rows @ %s",
                                             n,
@@ -1226,6 +1234,9 @@ async def _consume_feed(app: FastAPI) -> None:
 
         # index -> bucket the fast WS snapshot already stored (read by the main loop).
         _ws_fast_done: dict[str, object] = {}
+        # Bucket whose fast WS pass is over. Until then the main loop waits: it used to
+        # start seconds later and store the very same chains a second time.
+        _ws_fast_pass: dict[str, object] = {"done": None}
 
         async def snapshot_ws_chains_on_time():
             """Store every WebSocket-backed index chain at the START of each 3-min bucket.
@@ -1277,11 +1288,13 @@ async def _consume_feed(app: FastAPI) -> None:
                             logger.exception("OI on-time WS snapshot failed for %s", index)
                     last = bucket
                     if not snap:
+                        _ws_fast_pass["done"] = bucket
                         continue
                     read_at = _dtw.now(_ISTcol)
                     n = await _repo_col.save_index_oi_5m(bucket, snap)
+                    _ws_fast_done.update(dict.fromkeys(snap, bucket))
+                    _ws_fast_pass["done"] = bucket
                     for _i, _d in snap.items():
-                        _ws_fast_done[_i] = bucket
                         await _ops_w.record_bucket(
                             "index_oi", _i, bucket, "complete" if n > 0 else "partial",
                             rows_stored=len(_d.get("strikes") or []), finished_at=read_at,
@@ -1290,7 +1303,7 @@ async def _consume_feed(app: FastAPI) -> None:
                     if n > 0:
                         logger.info("OI on-time WS snapshot: %d rows @ %s read %s (%s)",
                                     n, bucket.strftime("%H:%M"), read_at.strftime("%H:%M:%S"), ",".join(snap))
-                        await _warm_oi_bucket_cache(bucket, snap)
+                        await _warm_oi_bucket_cache(bucket, snap, source)
                         try:
                             from app.services.oi_history import schedule_rewarm as _hr
                             from app.services.oi_dashboard import schedule_rewarm as _dr
@@ -1353,6 +1366,9 @@ async def _consume_feed(app: FastAPI) -> None:
                         done = {i for i, b in stamped_ahead.items() if b == bucket}
                         stamped_ahead.clear()
 
+                    if _ws_fast_pass["done"] != bucket and (now - bucket).total_seconds() < 45:
+                        await asyncio.sleep(1)
+                        continue
                     # Already stored on time by snapshot_ws_chains_on_time.
                     done |= {i for i, b in _ws_fast_done.items() if b == bucket}
 
@@ -1407,7 +1423,7 @@ async def _consume_feed(app: FastAPI) -> None:
                             "OI history collector: persisted %d index-OI strike rows @ %s (%s)",
                             n, stamp.strftime("%H:%M"), ",".join(snap),
                         )
-                        await _warm_oi_bucket_cache(stamp, snap)
+                        await _warm_oi_bucket_cache(stamp, snap, source)
                         from app.services.oi_history import schedule_rewarm
                         schedule_rewarm(app, orch, snap.keys())
                         try:
@@ -1429,6 +1445,13 @@ async def _consume_feed(app: FastAPI) -> None:
                             continue
                         ws_chain = getattr(source, "get_live_option_chain", lambda i: None)(index)
                         if not (ws_chain and ws_chain.get("strikes")):
+                            # Right after a (re)start the stream needs a minute or two for
+                            # the whole chain: worth waiting for while the bucket has time.
+                            _ends = now.replace(hour=15, minute=41, second=0) if is_1540_bucket \
+                                else bucket + _td_col(minutes=OI_BUCKET_MINUTES)
+                            if (_ends - now).total_seconds() > 75 and \
+                                    getattr(source, "option_chain_warming", lambda i: False)(index):
+                                continue
                             rest_todo.append(index)
                             continue
                         tries[index] = tries.get(index, 0) + 1
@@ -1529,8 +1552,11 @@ async def _consume_feed(app: FastAPI) -> None:
             "previous close" baseline.
 
             After the close the REST budget is idle: fetch the full chain once at
-            15:45+ and again from 16:15 (late exchange updates), and store it in
-            the 15:39 bucket, which the read path labels 15:40 (the day's close).
+            15:45+ and again from 16:15 (late exchange updates), and store it OVER
+            the 15:40 bucket. It used to go beside it as 15:39, and every reader
+            takes the newest bucket: on 23 Dec 2026 a half-filled 15:40 chain (the
+            server had restarted at 15:37) stayed the day's close, and would have
+            been the next day's baseline.
             Only on a day the collector actually stored data (never on holidays).
             """
             from datetime import datetime as _dtf, time as _tf
@@ -1549,11 +1575,12 @@ async def _consume_feed(app: FastAPI) -> None:
                     if now.weekday() >= 5 or now.time() > _tf(23, 30) or not due:
                         await asyncio.sleep(60)
                         continue
-                    first = _col_opt_indices[0] if _col_opt_indices else None
-                    if first is None or await _repo_col.latest_index_oi_date(first) != today:
+                    # The list rotates, so its first entry can be an index that never trades.
+                    _main = [i for i in _PRIORITY_ORDER if i in _col_opt_indices]
+                    if today not in {await _repo_col.latest_index_oi_date(i, min_buckets=1) for i in _main}:
                         done_passes.setdefault(today, set()).update(range(len(passes)))  # holiday / no data today
                         continue
-                    stamp = now.replace(hour=15, minute=39, second=0, microsecond=0)
+                    stamp = now.replace(hour=15, minute=40, second=0, microsecond=0)
                     stored = []
                     for index in _col_opt_indices:
                         try:
@@ -1590,6 +1617,7 @@ async def _consume_feed(app: FastAPI) -> None:
                             )
                             if n > 0:
                                 stored.append(index)
+                                await _warm_oi_bucket_cache(stamp, snap, source)
                         except Exception:
                             logger.exception("Final close OI: %s failed", index)
                     # Every pass already due is covered by this one fetch.

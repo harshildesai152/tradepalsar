@@ -1,5 +1,5 @@
 """Sanity gate for the official previous-day OI baseline (Dec 2026)."""
-from app.engine.oi_prev_close import official_prev_close_usable
+from app.engine.oi_prev_close import closing_bucket, official_prev_close_usable
 
 
 def _chain(vals):
@@ -26,3 +26,18 @@ def test_rejects_far_from_stored():
 
 def test_no_stored_only_checks_coverage():
     assert official_prev_close_usable(_chain({100: (10, 0), 200: (0, 10)}))
+
+
+def test_partial_stored_close_does_not_reject_the_official_one():
+    """22 Dec 2026: our BANK NIFTY close held 151 of 229 strikes, so the right one looked "too far off"."""
+    official = _chain({k: (1_000, 2_000) for k in range(100, 330)})
+    stored = _chain({k: (1_010, 1_990 if k % 2 else 0) for k in range(100, 250)})
+    assert official_prev_close_usable(official, stored)
+    assert not official_prev_close_usable(_chain({k: (100, 2_000) for k in range(100, 330)}), stored)
+
+
+def test_closing_bucket_skips_a_half_filled_last_one():
+    assert closing_bucket([("15:40", 151), ("15:39", 229), ("15:36", 229)]) == "15:39"
+    assert closing_bucket([("15:40", 229), ("15:36", 228)]) == "15:40"
+    assert closing_bucket([("15:40", 220), ("15:36", 229)]) == "15:40"   # a few strikes short is still the close
+    assert closing_bucket([]) is None

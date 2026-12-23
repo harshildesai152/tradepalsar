@@ -99,8 +99,13 @@ def official_prev_close_usable(strikes: dict, stored: dict | None = None) -> boo
     """Sanity gate for an official baseline before it replaces the stored close.
 
     Pure. `strikes` = {strike: {"call_oi", "put_oi"}}; `stored` = our own close
-    in the same shape (optional). Rejects mostly-empty answers and totals that
-    disagree wildly with what we stored ourselves.
+    in the same shape (optional). Rejects mostly-empty answers and OI that
+    disagrees wildly with what we stored ourselves.
+
+    Only strikes our close actually holds are compared. Whole-chain totals were
+    compared before, so when a restart near the close had left us with a partial
+    chain (22 Dec 2026: BANK NIFTY 151 of 229 strikes) the CORRECT official close
+    looked "too far off" and was thrown away for the partial one.
     """
     if not strikes:
         return False
@@ -109,8 +114,22 @@ def official_prev_close_usable(strikes: dict, stored: dict | None = None) -> boo
         return False
     if stored:
         for side in ("call_oi", "put_oi"):
-            a = sum(float(v.get(side) or 0) for v in strikes.values())
-            b = sum(float(v.get(side) or 0) for v in stored.values())
+            have = {k: float(v.get(side) or 0) for k, v in stored.items() if float(v.get(side) or 0) > 0}
+            a = sum(float((strikes.get(k) or {}).get(side) or 0) for k in have)
+            b = sum(have.values())
             if b > 0 and abs(a - b) / b > _OFFICIAL_MAX_DRIFT:
                 return False
     return True
+
+
+def closing_bucket(tail: list[tuple]) -> object | None:
+    """Which of a session's last stored buckets is its close.
+
+    `tail` = [(bucket, strike count)], newest first. The newest one that holds
+    (nearly) the whole chain: a restart minutes before the close can leave a
+    partial chain in the very last bucket, and a partial chain is not a close.
+    """
+    if not tail:
+        return None
+    full = max(n for _, n in tail)
+    return next(b for b, n in tail if n >= 0.9 * full)

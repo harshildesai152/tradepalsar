@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.timeframes import IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, to_ist
 from app.engine.oi_aggregate import fold_strikes, fold_summary
-from app.engine.oi_prev_close import official_prev_close_usable, rebase_history
+from app.engine.oi_prev_close import closing_bucket, official_prev_close_usable, rebase_history
 from app.db import models
 from app.db.session import get_engine, get_sessionmaker
 from app.models.domain import Candle
@@ -262,6 +262,9 @@ async def save_oi_5m(bucket: datetime, oi_raw: dict[str, dict]) -> int:
     return len(rows)
 
 
+_INDEX_OI_INSERT_CHUNK = 300  # rows bound per call; the loop gets a turn in between
+
+
 async def save_index_oi_5m(bucket: datetime, analytics_by_index: dict[str, dict]) -> int:
     """Persist a 3-minute snapshot of every index's FULL option-chain OI.
 
@@ -333,47 +336,29 @@ async def save_index_oi_5m(bucket: datetime, analytics_by_index: dict[str, dict]
     if not strike_rows and not summary_rows:
         return 0
 
+    # One prepared INSERT run for many rows, NOT one multi-row VALUES statement.
+    # SQLAlchemy compiles a multi-row VALUES from scratch every time: ~1,800
+    # strikes x 13 columns held the event loop for 3-4.6 s on Render's CPU at the
+    # start of every 3-min bucket, right at /api/health's 5 s limit. A missed
+    # check restarts the instance, and a restart loses the live chain: gaps and
+    # half-filled buckets on the OI pages (23 Dec 2026). The single-row statement
+    # is compiled once and cached; same rows, ~1/25 of the CPU.
+    writes = (
+        (models.IndexOISummary5m.__table__, ["index_name", "bucket", "expiry"], summary_rows),
+        (models.IndexOIStrike5m.__table__, ["index_name", "bucket", "expiry", "strike"], strike_rows),
+    )
     sm = get_sessionmaker()
     async with sm() as session:
-        if summary_rows:
-            sstmt, sidx = _upsert_stmt(models.IndexOISummary5m, ["index_name", "bucket", "expiry"])
-            sstmt = sstmt.values(summary_rows).on_conflict_do_update(
-                index_elements=sidx,
-                set_={
-                    c: getattr(sstmt.excluded, c)
-                    for c in (
-                        "spot",
-                        "atm_strike",
-                        "total_call_oi",
-                        "total_put_oi",
-                        "total_call_oi_change",
-                        "total_put_oi_change",
-                        "pcr_oi",
-                        "pcr_volume",
-                        "max_pain",
-                    )
-                },
+        for table, key, rows in writes:
+            if not rows:
+                continue
+            stmt, idx = _upsert_stmt(table, key)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=idx,
+                set_={c: getattr(stmt.excluded, c) for c in rows[0] if c not in key and c != "trade_date"},
             )
-            await session.execute(sstmt)
-        if strike_rows:
-            kstmt, kidx = _upsert_stmt(models.IndexOIStrike5m, ["index_name", "bucket", "expiry", "strike"])
-            kstmt = kstmt.values(strike_rows).on_conflict_do_update(
-                index_elements=kidx,
-                set_={
-                    c: getattr(kstmt.excluded, c)
-                    for c in (
-                        "call_oi",
-                        "put_oi",
-                        "call_oi_change",
-                        "put_oi_change",
-                        "call_ltp",
-                        "put_ltp",
-                        "call_volume",
-                        "put_volume",
-                    )
-                },
-            )
-            await session.execute(kstmt)
+            for i in range(0, len(rows), _INDEX_OI_INSERT_CHUNK):
+                await session.execute(stmt, rows[i:i + _INDEX_OI_INSERT_CHUNK])
         await session.commit()
     return len(strike_rows)
 
@@ -761,8 +746,8 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
     (`source` = "official"); falls back to our own last stored bucket
     (`source` = "stored"), described below.
 
-    Reads the LAST stored 3-min bucket of the newest trade_date < `before` for
-    this exact expiry. Returns {"day": date, "bucket": datetime,
+    Reads the last COMPLETE stored 3-min bucket (see `closing_bucket`) of the
+    newest trade_date < `before` for this exact expiry. Returns {"day": date, "bucket": datetime,
     "strikes": {strike: {"call_oi", "put_oi"}}} or None when that session was
     not stored up to the close (last bucket earlier than 15:24 IST) -- a
     mid-day chain is not a close and must not be used as one.
@@ -793,16 +778,21 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
             )
         ).scalar_one_or_none()
         if day is not None:
-            last_bucket = (
+            tail = (
                 await session.execute(
-                    select(func.max(models.IndexOIStrike5m.bucket)).where(
+                    select(models.IndexOIStrike5m.bucket, func.count())
+                    .where(
                         models.IndexOIStrike5m.index_name == index_name,
                         models.IndexOIStrike5m.expiry == expiry,
                         models.IndexOIStrike5m.trade_date == day,
+                        models.IndexOIStrike5m.bucket >= to_ist(datetime.combine(day, _PREV_CLOSE_MIN_BUCKET)),
                     )
+                    .group_by(models.IndexOIStrike5m.bucket)
+                    .order_by(models.IndexOIStrike5m.bucket.desc())
                 )
-            ).scalar_one_or_none()
-            if last_bucket is not None and to_ist(last_bucket).time() >= _PREV_CLOSE_MIN_BUCKET:
+            ).all()
+            last_bucket = closing_bucket([(b, n) for b, n in tail])
+            if last_bucket is not None:
                 rows = (
                     await session.execute(
                         select(models.IndexOIStrike5m).where(
@@ -848,6 +838,66 @@ async def index_prev_close_bases(index_name: str, expiries, day: date) -> dict[s
         if pc:
             out[exp] = pc["strikes"]
     return out
+
+
+async def latest_index_oi_session(index_name: str, expiry: str, upto: date, skip=()) -> date | None:
+    """Newest trading day <= `upto` with stored OI for this exact chain, leaving out `skip`."""
+    S = models.IndexOISummary5m
+    sm = get_sessionmaker()
+    async with sm() as session:
+        return (
+            await session.execute(
+                select(func.max(S.trade_date)).where(
+                    S.index_name == index_name, S.expiry == expiry, S.trade_date <= upto,
+                    S.trade_date.notin_(list(skip)),
+                )
+            )
+        ).scalar_one_or_none()
+
+
+async def iter_index_oi_readings(index_name: str, expiry: str, day: date, since: datetime | None = None):
+    """One day of one chain, oldest first, as lists of (bucket, spot, [(strike, call OI, put OI)]).
+
+    Plain columns, a dozen buckets per query: a whole day is ~30k rows, and turning them
+    into ORM objects in one go held the event loop for seconds on Render's CPU.
+    """
+    S, K = models.IndexOISummary5m, models.IndexOIStrike5m
+    sm = get_sessionmaker()
+    async with sm() as session:
+        q = select(S.bucket, S.spot).where(S.index_name == index_name, S.expiry == expiry, S.trade_date == day)
+        if since is not None:
+            q = q.where(S.bucket >= since)
+        heads = (await session.execute(q.order_by(S.bucket))).all()
+        for i in range(0, len(heads), 12):
+            part = heads[i:i + 12]
+            rows = (
+                await session.execute(
+                    select(K.bucket, K.strike, K.call_oi, K.put_oi).where(
+                        K.index_name == index_name, K.expiry == expiry,
+                        K.bucket >= part[0][0], K.bucket <= part[-1][0],
+                    )
+                )
+            ).all()
+            by_bucket: dict[datetime, list] = {b: [] for b, _ in part}
+            for b, strike, call, put in rows:
+                by_bucket.setdefault(b, []).append((strike, call, put))
+            yield [(to_ist(b), float(spot or 0), by_bucket[b]) for b, spot in part]
+
+
+async def last_index_spot(index_name: str, before: date) -> float:
+    """Spot of the index's last stored reading before `before` (its close; 0 = none stored)."""
+    S = models.IndexOISummary5m
+    sm = get_sessionmaker()
+    async with sm() as session:
+        spot = (
+            await session.execute(
+                select(S.spot)
+                .where(S.index_name == index_name, S.trade_date < before, S.spot > 0)
+                .order_by(S.trade_date.desc(), S.bucket.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    return float(spot or 0)
 
 
 async def load_index_oi_history(
