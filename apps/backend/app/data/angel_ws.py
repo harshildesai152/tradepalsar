@@ -22,6 +22,7 @@ testable without smartapi-python installed.
 from __future__ import annotations
 
 import logging
+import select
 import struct
 import threading
 import time
@@ -219,6 +220,75 @@ def parse_packet(data: bytes) -> dict | None:
         return None
     out["token"] = out["token"].split(b"\0", 1)[0].decode("ascii", "replace")
     return out
+
+
+def split_frames(buf: bytes) -> tuple[list[bytes], int]:
+    """Payloads of the complete binary frames at the start of ``buf``.
+
+    Returns (payloads, bytes consumed). Stops at an incomplete frame, and at any
+    frame that is not a plain unfragmented server data frame (ping, close,
+    masked ...), which is left for websocket-client to deal with. Text and pong
+    frames -- answers to our heartbeat, which nobody reads -- are skipped.
+    """
+    out: list[bytes] = []
+    i, n = 0, len(buf)
+    while n - i >= 2:
+        b0, size = buf[i], buf[i + 1]
+        if b0 not in (0x82, 0x81, 0x8A) or size == 127 or size > 127:
+            break
+        start = i + 2
+        if size == 126:
+            if n - i < 4:
+                break
+            size = (buf[i + 2] << 8) | buf[i + 3]
+            start = i + 4
+        end = start + size
+        if end > n:
+            break
+        if b0 == 0x82:
+            out.append(buf[start:end])
+        i = end
+    return out, i
+
+
+def read_waiting_packets(wsapp, handle, limit: int = 4000) -> int:
+    """Read everything already waiting on the socket and pass on each packet.
+
+    websocket-client makes one select() and three reads per frame. Each of those
+    gives up Python's interpreter lock, and on a CPU-limited instance getting it
+    back from a busy thread can take tens of milliseconds, so a socket could not
+    keep up with even a few hundred small packets a second. Called from inside
+    its data callback, this takes whole blocks instead. A partial frame, or one
+    split_frames does not take, goes back into the library's own buffer.
+    """
+    core = getattr(wsapp, "sock", None)
+    sock = getattr(core, "sock", None)
+    if sock is None:
+        return 0
+    fb = core.frame_buffer
+    pending = getattr(sock, "pending", lambda: 0)
+    done = 0
+    rest = b"".join(fb.recv_buffer)
+    fb.recv_buffer = []
+    try:
+        while done < limit:
+            packets, used = split_frames(rest)
+            rest = rest[used:]
+            for p in packets:
+                handle(p)
+            done += len(packets)
+            if len(rest) >= 2 and rest[0] not in (0x82, 0x81, 0x8A):
+                break                       # ping / close: the library's turn
+            if not pending() and not select.select([sock], [], [], 0)[0]:
+                break                       # nothing more has arrived
+            block = sock.recv(65536)
+            if not block:
+                break                       # closed; the library will notice
+            rest += block
+    finally:
+        if rest:
+            fb.recv_buffer = [rest]
+    return done
 
 
 class LatestPackets:

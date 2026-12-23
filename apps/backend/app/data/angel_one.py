@@ -46,6 +46,7 @@ from app.data.angel_ws import (
     LatestPackets,
     packet_key,
     parse_packet,
+    read_waiting_packets,
     plan_ws_shards,
     subscribe_frames,
     ws_shard_for_slot,
@@ -1725,6 +1726,19 @@ class AngelOneDataSource:
             # error by closing the socket.
             logger.exception("WS packet handling failed")
 
+    # Packets are left to gather this long, then read in one go (see
+    # angel_ws.read_waiting_packets): far cheaper than waking up for each one.
+    STOCK_READ_SECONDS = 0.1
+    OTHER_READ_SECONDS = 0.5
+
+    def _on_ws_data(self, wsapp, data, kind: int, pause: float) -> None:
+        """websocket-client's data callback, on that socket's own thread."""
+        if kind != 2:       # 2 = binary; text is only the heartbeat's "pong"
+            return
+        self._on_packet(data)
+        time.sleep(pause)
+        read_waiting_packets(wsapp, self._on_packet)
+
     def _drain_latest(self) -> int:
         """Decode the newest waiting packet of each option / futures contract."""
         packets = self._latest_packets.take()
@@ -2610,7 +2624,9 @@ class AngelOneDataSource:
             ws.on_data = lambda _, msg: self._on_tick([msg])
             # connect() hands self._on_data to websocket-client, so this takes
             # the raw packet before the SDK decodes it (2 = binary frame).
-            ws._on_data = lambda _ws, data, kind, _cont: self._on_packet(data) if kind == 2 else None
+            # Shard 0 carries the stock prices, so it is read most often.
+            pause = self.STOCK_READ_SECONDS if idx == 0 else self.OTHER_READ_SECONDS
+            ws._on_data = lambda app, data, kind, _cont, _p=pause: self._on_ws_data(app, data, kind, _p)
             ws.on_error = lambda _, e, _slot=slot: logger.error("WS slot %d error: %s", _slot, e)
             ws.on_close = lambda _ws, *a, _slot=slot: logger.warning("WS slot %d closed; reconnecting", _slot)
 

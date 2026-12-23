@@ -434,11 +434,15 @@ class Orchestrator:
         after = {(e.symbol, e.direction): e.breakout_time for e in self.state.breakout_filter}
         if not first_today:
             # One line per new break with the delay a trader would feel.
-            for (sym, direction), t in after.items():
-                if (sym, direction) not in before:
-                    logger.info("breakout board: %s %s closed %s, on the board %.0fs later",
-                                sym, direction, t.astimezone(IST).strftime("%H:%M"),
-                                (datetime.now(IST) - t).total_seconds())
+            new = [k for k in after if k not in before]
+            if len(new) > 15:       # books just reloaded after a restart
+                logger.info("breakout board: %d breaks on the board", len(after))
+                new = []
+            for sym, direction in new:
+                t = after[(sym, direction)]
+                logger.info("breakout board: %s %s closed %s, on the board %.0fs later",
+                            sym, direction, t.astimezone(IST).strftime("%H:%M"),
+                            (datetime.now(IST) - t).total_seconds())
         return after != before
 
     # --- Part 4: Consolidation Zone (independent) -----------------------------

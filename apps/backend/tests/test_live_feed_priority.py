@@ -15,7 +15,7 @@ from app.core.timeframes import IST
 from app.data.angel_one import AngelOneDataSource
 from app.data.angel_ws import (
     EXCH_NSE_CM, EXCH_NSE_FO, MODE_QUOTE, MODE_SNAP, SubGroup, make_ws, packet_key,
-    parse_packet, plan_ws_shards,
+    parse_packet, plan_ws_shards, read_waiting_packets, split_frames,
 )
 from app.engine.aggregator import SymbolCandleBook, _ist_time
 from app.engine.breakout_filter import BreakoutEntry
@@ -103,6 +103,50 @@ def test_raw_hook_wins_over_the_sdks_decoder():
     ws._on_data(None, b"x", 2, True)      # what connect() passes to websocket-client
     ws._on_data(None, "pong", 1, True)
     assert got == [b"x"]
+
+
+def frame(payload, b0=0x82):
+    n = len(payload)
+    return bytes([b0, n]) + payload if n < 126 else bytes([b0, 126]) + struct.pack(">H", n) + payload
+
+
+def test_split_frames_keeps_a_partial_frame_for_later():
+    a, b = b"a" * 379, b"b" * 51
+    buf = frame(a) + frame(b"pong", 0x81) + frame(b) + frame(a)[:200]
+    got, used = split_frames(buf)
+    assert got == [a, b] and buf[used:] == frame(a)[:200]
+    assert split_frames(b"\x82") == ([], 0) and split_frames(b"") == ([], 0)
+
+
+@pytest.mark.parametrize("b0", [0x89, 0x88, 0x02, 0x00])    # ping, close, fragments
+def test_split_frames_leaves_control_and_fragments_to_the_library(b0):
+    buf = frame(b"x") + frame(b"y", b0) + frame(b"z")
+    got, used = split_frames(buf)
+    assert got == [b"x"] and buf[used:] == frame(b"y", b0) + frame(b"z")
+
+
+def _wsapp(sock, buffered=()):
+    return SimpleNamespace(sock=SimpleNamespace(
+        sock=sock, frame_buffer=SimpleNamespace(recv_buffer=list(buffered))))
+
+
+def test_one_read_takes_everything_waiting_then_returns():
+    import socket
+    ours, angel = socket.socketpair()
+    pkts = [packet(MODE_SNAP, EXCH_NSE_CM, 1000 + i, 5) for i in range(100)]
+    stream = b"".join(frame(p) for p in pkts)
+    app = _wsapp(ours, [stream[:1], stream[1:250]])     # half a frame already buffered
+    angel.sendall(stream[250:-10])
+    got = []
+    assert read_waiting_packets(app, got.append) == 99 and got == pkts[:99]
+    assert b"".join(app.sock.frame_buffer.recv_buffer) == frame(pkts[99])[:-10]
+    angel.sendall(stream[-10:])
+    assert read_waiting_packets(app, got.append) == 1 and got == pkts
+    assert app.sock.frame_buffer.recv_buffer == []
+    angel.close()
+    assert read_waiting_packets(app, got.append) == 0
+    ours.close()
+    assert read_waiting_packets(SimpleNamespace(sock=None), got.append) == 0
 
 
 def _groups(options):
