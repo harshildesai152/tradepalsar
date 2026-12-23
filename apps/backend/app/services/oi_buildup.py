@@ -51,6 +51,7 @@ class _Chain:
     quote_due: float = 0.0
     quote_final: bool = False                        # read after the session ended: it cannot change any more
     quote_task: asyncio.Task | None = None
+    quote_tries: int = 0                             # reads since the session ended
     prev: dict = field(default_factory=dict)         # {"spot", "futures"}: the previous session's close
     # the finished answer
     body: bytes = b""
@@ -156,7 +157,9 @@ async def _refresh(source, orch, c: _Chain) -> None:
         "trade_date": c.day.isoformat() if c.day else None,
         "state": state,
         "as_of": as_of.isoformat() if as_of else None,
-        "poll_s": _next_poll(now, waiting),
+        # After hours a futures read that failed gets a few more chances, a minute apart.
+        "poll_s": min(_next_poll(now, waiting),
+                      60 if c.day and _is_over(c.day, now) and not c.quote_final and c.quote_tries < 5 else 900),
         "prev_close": {k: c.prev.get(k) for k in ("spot", "futures")},
         "opening_from": base["day"].isoformat() if base and base.get("day") else None,
         "futures_contract": (c.quote or {}).get("expiry"),
@@ -189,7 +192,7 @@ async def _load_day(c: _Chain, now: datetime) -> None:
     first = day != c.day
     if first:
         c.data, c.read_to, c.read_at = ChainDay(), 0, 0.0
-        c.quote, c.quote_due, c.quote_final, c.prev = None, 0.0, False, {}
+        c.quote, c.quote_due, c.quote_final, c.quote_tries, c.prev = None, 0.0, False, 0, {}
     else:
         await asyncio.to_thread(_merge, c.data, [p[1:] for p in pending if p[0] == day])
     # Slots that are over. The collector hands every bucket over, so after the first read
@@ -280,8 +283,8 @@ def _next_poll(now: datetime, waiting: bool) -> int:
 
 
 async def _futures(source, c: _Chain, now: datetime) -> bool:
-    """Start a futures read when one is due and give it a moment. True while the first
-    answer is still on its way: the page must never wait for a slow or throttled read."""
+    """Start a futures read when one is due and give it a moment. True while the price or its
+    previous close is still on its way: the page must never wait for a slow or throttled read."""
     if c.prev.get("spot") is None:
         await _spot_prev_close(source, c)
     if not hasattr(source, "fetch_index_futures"):
@@ -290,10 +293,11 @@ async def _futures(source, c: _Chain, now: datetime) -> bool:
     idle = c.quote_task is None or c.quote_task.done()
     if idle and c.quote_due <= _mono.monotonic() and not (over and c.quote_final):
         c.quote_due = _mono.monotonic() + (60.0 if over else 3.0)
+        c.quote_tries += over
         c.quote_task = asyncio.create_task(_read_futures(source, c, c.day))
     if not c.quote_task.done():
         await asyncio.wait({c.quote_task}, timeout=0.3 if c.quote else 0.8)
-    return c.quote is None and not c.quote_task.done()
+    return not c.quote_task.done() and (c.quote is None or c.prev.get("futures") is None)
 
 
 def _is_over(day: date, now: datetime) -> bool:

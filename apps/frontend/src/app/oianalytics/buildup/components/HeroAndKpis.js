@@ -72,7 +72,8 @@ export const HeroAndKpis = memo(function HeroAndKpis({ D, t }) {
             className="lad-zone"
             style={{ left: `${P(pwK)}%`, width: `${P(cwK) - P(pwK)}%` }}
           ></div>
-          <div className="mk wall" style={{ left: `${P(pwK)}%` }}>
+          {/* display: the page's other .wall rule is a grid and pushed the labels off their marker */}
+          <div className="mk wall" style={{ display: 'block', left: `${P(pwK)}%` }}>
             <div className="stem" style={{ background: 'var(--put)' }}></div>
             <div
               className="val"
@@ -92,7 +93,7 @@ export const HeroAndKpis = memo(function HeroAndKpis({ D, t }) {
               Put wall
             </div>
           </div>
-          <div className="mk wall" style={{ left: `${P(cwK)}%` }}>
+          <div className="mk wall" style={{ display: 'block', left: `${P(cwK)}%` }}>
             <div className="stem" style={{ background: 'var(--call)' }}></div>
             <div
               className="val"
@@ -133,7 +134,7 @@ export const HeroAndKpis = memo(function HeroAndKpis({ D, t }) {
               className="lbl"
               style={{
                 position: 'absolute',
-                top: '70px',
+                top: '108px', // below the wall labels: max pain is often a wall's strike
                 left: '-22px',
                 color: 'var(--amber)',
               }}
@@ -142,7 +143,7 @@ export const HeroAndKpis = memo(function HeroAndKpis({ D, t }) {
             </div>
           </div>
         </div>
-        <div className="muted" style={{ fontSize: '12px', marginTop: '2px' }}>
+        <div className="muted" style={{ fontSize: '12px', marginTop: '10px' }}>
           {spotNow == null
             ? 'Spot was not recorded for this time, so the marker is at the nearest strike'
             : `${num(dPut)} pts above the put wall · ${num(dCall)} pts below the call wall`}

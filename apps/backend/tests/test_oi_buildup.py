@@ -305,6 +305,9 @@ def test_a_day_on_the_page(page):
     r = page.get().json()
     assert r["call_oi"][-1] == [30, 60, 90] and r["spot"][-1] == 115 and r["as_of"].startswith("2026-12-23T15:40")
     page.now = at(17, 0)
+    assert page.get().json()["poll_s"] == 60                       # the futures' last trade is still to be read
+    for c in _chains.values():
+        c.quote_due = 0.0
     assert page.get().json()["poll_s"] == 900
 
 
@@ -369,6 +372,32 @@ def test_futures_trouble_never_costs_the_page(page):
     assert page.get().json()["futures"][-1] == 115.0               # the price when 09:57 began
     page.futures, c.quote_due = {}, 0.0
     assert page.get().json()["futures"][-1] == 115.0               # throttled again: the last answer stays
+
+
+def test_late_previous_close_of_the_futures_is_fetched_soon(page):
+    """23 Dec: the price came in time, its previous close a moment later: "— pts today" for 15 minutes."""
+    page.store(at(9, 57), 111, [15, 50, 100], [100, 50, 10])
+    page.now = at(18, 0)
+    source = page.client.app.state.data_source
+
+    async def slow(*a):
+        await asyncio.sleep(1.2)
+        return 88.0
+
+    source.futures_prev_close = slow
+    r = page.get().json()
+    assert r["futures"][-1] and r["futures_change"][-1] is None and r["poll_s"] == 6
+    for _ in range(3):
+        r = page.get().json()
+    assert r["futures_change"][-1] is not None and r["poll_s"] == 900
+    # never answered: a few chances, then the page rests
+    page.svc._chains.clear()
+    page.futures, polls = {}, []
+    for _ in range(6):
+        for c in page.svc._chains.values():
+            c.quote_due = 0.0
+        polls.append(page.get().json()["poll_s"])
+    assert polls == [60, 60, 60, 60, 900, 900]
 
 
 def test_bad_requests_and_no_data(page):
