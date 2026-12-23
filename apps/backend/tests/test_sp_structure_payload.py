@@ -90,3 +90,43 @@ def test_stock_without_candles_is_listed_empty():
     row = build_sp_structure_payload(orch)["stocks"][-1]
     assert row["symbol"] == "NEWCO" and row["slot_sp"] == [] and row["slot_long"] == [] and row["category"] == "NON_NIFTY_LIQUID"
     assert row["live"] is None
+
+
+def test_unknown_change_is_null_and_left_out_of_the_sector_average():
+    orch = _orch({"INFY": True, "TCS": True, "WIPRO": True})
+    orch.pct_changes = {"INFY": 2.0, "TCS": -1.0}
+    orch.last_prices = {"INFY": 1500.0}
+    body = build_sp_structure_payload(orch)
+    assert [r["pct_change"] for r in body["stocks"]] == [2.0, -1.0, None]
+    assert [r["last_price"] for r in body["stocks"]] == [1500.0, None, None]
+    assert body["sectors"] == [{"sector": "IT", "pct_change": 0.5}]
+
+
+def test_stale_slot_is_marked_and_not_counted_as_covered(monkeypatch):
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return IST.localize(DAY.replace(hour=9, minute=25, second=40))
+
+    monkeypatch.setattr(payloads, "datetime", _Now)
+    t = SpTracker()
+    t.on_quote("INFY", IST.localize(DAY.replace(hour=9, minute=19, second=59)), 101, 100, 102, 99)
+    t.on_quote("INFY", IST.localize(DAY.replace(hour=9, minute=22)), 101, 100, 102, 99)
+    orch = _orch({"INFY": True}, tracker=t)
+    orch.books.clear()
+    body = build_sp_structure_payload(orch)
+    assert body["stocks"][0]["stale"] == [1] and body["covered"] == 0
+    assert body["feed_delay_s"] == 220
+
+
+def test_route_body_is_the_payload(monkeypatch):
+    import asyncio
+    import json
+
+    from app.api.routes.dashboard import sp_structure
+    from app.core.jsonresponse import ISTJSONResponse
+
+    orch = _orch({"INFY": True})
+    req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(orchestrator=orch)))
+    res = asyncio.run(sp_structure(req))
+    assert json.loads(res.body) == json.loads(ISTJSONResponse(build_sp_structure_payload(orch)).body)

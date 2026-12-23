@@ -10,6 +10,7 @@ Plus an admin trigger to run any pipeline step on demand (useful for replay).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -25,6 +26,7 @@ from app.api.payloads import (
     build_stocks_payload,
     sector_id,
 )
+from app.core.jsonresponse import ISTJSONResponse
 from app.core.timeframes import (
     OI_ALLOWED_INTERVALS,
     OI_BUCKET_MINUTES,
@@ -246,8 +248,14 @@ async def sp_structure(request: Request):
     """SP Structure board: every F&O stock's SP per timeframe, its fixed bias,
     and the first hour's twelve 5M candles with the SP of each, in one call.
     Defined before /sp/{symbol} so the catch-all never captures "structure".
+
+    Built and serialised in a worker thread: every stock x 12 candles is enough
+    work on Render's small CPU to hold up /api/health if it ran on the loop.
     """
-    return build_sp_structure_payload(_orch(request))
+    orch = _orch(request)
+    return await asyncio.to_thread(
+        lambda: ISTJSONResponse(build_sp_structure_payload(orch))
+    )
 
 
 @router.get("/sp/{symbol}", tags=["SP"])

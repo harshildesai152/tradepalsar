@@ -18,7 +18,13 @@ arrive late, which is what made the tick-built 1-minute candles drift.
   1. broker 1-minute candles (getCandleData) when every minute up to that close
      came from the broker -- identical to the Kite chart;
   2. the exchange-anchored snapshot above;
-  3. the tick-built 1-minute candles (last resort, e.g. right after a restart).
+  3. the tick-built 1-minute candles (last resort, e.g. right after a restart),
+     joined onto the previous slot so a high / low already seen is never lost.
+
+A restart or feed drop inside the hour leaves a snapshot that stopped before its
+close. Later 1-minute candles of that slot are folded on top of it, and a slot
+whose close nothing reached is reported in ``stale`` instead of passing for a
+finished value.
 
 All maths is plain floats; this module never touches the network or the DB.
 """
@@ -32,6 +38,8 @@ from app.core.timeframes import IST
 
 SLOT_COUNT = 12          # 09:20 ... 10:15
 SLOT_SECONDS = 300
+FEED_END_GRACE = timedelta(seconds=15)  # feed seen this close to a slot's end = covered
+GAP_AFTER = timedelta(minutes=5)        # nothing this long after a close = a gap, not lag
 OPEN_T = time(9, 15)
 
 # Timeframe label -> index of the slot whose close ends that timeframe.
@@ -64,6 +72,10 @@ class SpTracker:
         self._slot_ts: dict[str, list] = {}
         # symbol -> (o, h, l, c, trade_ts)
         self._live: dict[str, tuple] = {}
+        # newest trade of ANY stock inside each slot, and overall: tells "this
+        # stock did not trade" from "we were not receiving anything"
+        self._feed_ts: list = [None] * SLOT_COUNT
+        self.feed_last: datetime | None = None
         self._dirty = False
 
     # --- writes ---------------------------------------------------------------
@@ -105,11 +117,17 @@ class SpTracker:
                 self._slots = {}
                 self._slot_ts = {}
                 self._live = {}
+                self._feed_ts = [None] * SLOT_COUNT
+                self.feed_last = None
+            if self.feed_last is None or ts > self.feed_last:
+                self.feed_last = ts
             prev = self._live.get(symbol)
             if prev is None or ts >= prev[4]:
                 self._live[symbol] = (*candle, ts)
             idx = int(secs // SLOT_SECONDS)
             if idx < SLOT_COUNT:
+                if self._feed_ts[idx] is None or ts > self._feed_ts[idx]:
+                    self._feed_ts[idx] = ts
                 slots = self._slots.get(symbol)
                 if slots is None:
                     slots = [None] * SLOT_COUNT
@@ -131,6 +149,13 @@ class SpTracker:
         with self._lock:
             return self._live.get(symbol)
 
+    def times(self, symbol: str) -> tuple[list, list, datetime | None]:
+        """(trade time behind each of the stock's slots, newest trade of any
+        stock per slot, newest trade overall). None where unknown."""
+        with self._lock:
+            s = self._slot_ts.get(symbol)
+            return (list(s) if s else [None] * SLOT_COUNT), list(self._feed_ts), self.feed_last
+
     # --- persistence (survives a restart inside the first hour) ----------------
 
     def dump(self) -> tuple[date | None, str | None]:
@@ -139,7 +164,10 @@ class SpTracker:
             if not self._dirty or self.trade_date is None:
                 return self.trade_date, None
             self._dirty = False
-            body = {s: v for s, v in self._slots.items()}
+            body: dict = {s: v for s, v in self._slots.items()}
+            body["_ts"] = {
+                s: [int(t.timestamp()) if t else None for t in v] for s, v in self._slot_ts.items()
+            }
             return self.trade_date, json.dumps(body, separators=(",", ":"))
 
     def load(self, trade_date: date, raw: str) -> int:
@@ -148,6 +176,7 @@ class SpTracker:
             body = json.loads(raw or "{}")
         except ValueError:
             return 0
+        times = body.pop("_ts", None) or {}  # absent in rows saved before Dec 2026
         n = 0
         with self._lock:
             if self.trade_date not in (None, trade_date):
@@ -157,10 +186,17 @@ class SpTracker:
                 if not isinstance(saved, list) or len(saved) != SLOT_COUNT:
                     continue
                 cur = self._slots.setdefault(sym, [None] * SLOT_COUNT)
+                seen = self._slot_ts.setdefault(sym, [None] * SLOT_COUNT)
+                saved_ts = times.get(sym) or [None] * SLOT_COUNT
                 for i, v in enumerate(saved):
                     if cur[i] is None and v:
                         cur[i] = tuple(float(x) for x in v)
                         n += 1
+                        if saved_ts[i]:
+                            ts = datetime.fromtimestamp(saved_ts[i], tz=IST)
+                            seen[i] = ts
+                            if self._feed_ts[i] is None or ts > self._feed_ts[i]:
+                                self._feed_ts[i] = ts
         return n
 
 
@@ -170,15 +206,19 @@ def slots_complete(resolved: dict, trade_date: date) -> bool:
     This is exactly the SP Structure board's own notion of a complete row --
     every finished column shows a number -- so the first-hour repair job can
     ask "is this stock's row still broken?" with the same answer the trader
-    sees. A row for another session, or one with no closed slot yet, is not
-    complete.
+    sees. A slot whose close the feed skipped (``gap``) needs the broker's
+    candles just as much as an empty one; a slot that is only waiting for a
+    lagging feed does not. A row for another session, or one with no closed slot
+    yet, is not complete.
     """
     if resolved.get("date") != trade_date:
         return False
     done = resolved.get("done") or 0
     if done <= 0:
         return False
-    return all(s is not None for s in resolved["slots"][:done])
+    return all(s is not None for s in resolved["slots"][:done]) and not any(
+        resolved.get("gap", [])[:done]
+    )
 
 
 def _fold(minutes: list) -> tuple | None:
@@ -190,11 +230,20 @@ def _fold(minutes: list) -> tuple | None:
     return (o, h, lo, minutes[-1].close)
 
 
+def _extend(candle: tuple, later: tuple) -> tuple:
+    """`candle` continued by `later`: first open, widest range, last close."""
+    return (candle[0], max(candle[1], later[1]), min(candle[2], later[2]), later[3])
+
+
 def resolve_slots(book, tracker: SpTracker | None, symbol: str, now: datetime) -> dict:
     """Best cumulative candle per 5M slot for one stock (see module doc).
 
     Returns ``{"date", "slots": [(o,h,l,c)|None]*12, "src": [str|None]*12,
-    "done": n_finished, "live": (o,h,l,c)|None, "live_slot": idx|None}``.
+    "done": n_finished, "live": (o,h,l,c)|None, "live_slot": idx|None,
+    "stale": [bool]*12, "gap": [bool]*12}``.
+    ``stale``: the slot has closed but no data reaches its close, so its value is
+    an earlier one. ``gap``: stale, and the feed is already past it (or long
+    silent), so only the broker's candles can still fill it.
     A slot is only filled once it has CLOSED (its close time <= now) for
     today's session; an older session in the book is shown complete.
     """
@@ -209,10 +258,18 @@ def resolve_slots(book, tracker: SpTracker | None, symbol: str, now: datetime) -
     elif t_date != trade_date:
         t_slots = [None] * SLOT_COUNT
 
+    t_ts, feed_ts, feed_last = (
+        tracker.times(symbol) if tracker is not None and t_date == trade_date
+        else ([None] * SLOT_COUNT, [None] * SLOT_COUNT, None)
+    )
+
     out = [None] * SLOT_COUNT
     src = [None] * SLOT_COUNT
+    stale = [False] * SLOT_COUNT
+    gap = [False] * SLOT_COUNT
     if trade_date is None:
-        return {"date": None, "slots": out, "src": src, "done": 0, "live": None, "live_slot": None}
+        return {"date": None, "slots": out, "src": src, "done": 0, "live": None,
+                "live_slot": None, "stale": stale, "gap": gap}
 
     today = now.astimezone(IST).date()
     open_dt = IST.localize(datetime.combine(trade_date, OPEN_T))
@@ -225,18 +282,50 @@ def resolve_slots(book, tracker: SpTracker | None, symbol: str, now: datetime) -
         if trade_date == today and close_dt > now:
             break
         # minutes that START before this slot's close
-        while mi < len(minutes) and minutes[mi].start.astimezone(IST) < close_dt:
+        first = mi
+        while mi < len(minutes) and minutes[mi].start < close_dt:
             all_exact = all_exact and exact[mi]
             mi += 1
+        inside = minutes[first:mi]  # this slot's own minutes
         book_c = _fold(minutes[:mi])
-        if book_c is not None and all_exact:
+        # Broker minutes describe this close only if they get there: the slot's
+        # last minute is in, or the broker already has a later one.
+        reaches = bool(inside) and inside[-1].start >= close_dt - timedelta(minutes=1)
+        broker_reaches = book_c is not None and all_exact and (
+            reaches or (mi < len(minutes) and exact[mi]))
+        snap = t_slots[i]
+        if broker_reaches or (book_c is not None and all_exact and snap is None and carried is None):
             out[i], src[i] = book_c, SRC_BROKER
-        elif t_slots[i] is not None:
-            out[i], src[i] = t_slots[i], SRC_EXCHANGE
-        elif book_c is not None:
+        elif snap is not None:
+            out[i], src[i] = snap, SRC_EXCHANGE
+            if t_ts[i] is not None:
+                # Minutes after the snapshot's last trade: it stopped early
+                # (restart / feed drop) and they hold the rest of the slot. The
+                # minute of that trade counts too when it is the broker's.
+                k = next((j for j in range(first, mi) if minutes[j].start > t_ts[i]
+                          or (exact[j] and minutes[j].end > t_ts[i])), mi)
+                if k < mi:
+                    longer = _extend(snap, _fold(minutes[k:mi]))
+                    if longer != snap:
+                        out[i] = longer
+                        src[i] = SRC_EXCHANGE if all(exact[k:mi]) else SRC_TICKS
+        elif inside and carried is not None:
+            out[i] = _extend(carried[0], _fold(inside))
+            if out[i] == carried[0]:
+                src[i] = carried[1]
+            else:
+                src[i] = SRC_BROKER if all_exact else SRC_TICKS
+        elif book_c is not None and carried is None:
             out[i], src[i] = book_c, SRC_TICKS
         elif carried is not None:
             out[i], src[i] = carried
+        if not (broker_reaches or reaches):
+            if feed_ts[i] is not None:
+                stale[i] = feed_ts[i] < close_dt - FEED_END_GRACE
+            else:
+                stale[i] = snap is None and not inside
+            gap[i] = stale[i] and (
+                (feed_last is not None and feed_last >= close_dt) or now - close_dt > GAP_AFTER)
         if out[i] is not None:
             carried = (out[i], src[i])
         done = i + 1
@@ -248,4 +337,5 @@ def resolve_slots(book, tracker: SpTracker | None, symbol: str, now: datetime) -
         if lv is not None and lv[4].astimezone(IST).date() == today:
             live = lv[:4]
             live_slot = done
-    return {"date": trade_date, "slots": out, "src": src, "done": done, "live": live, "live_slot": live_slot}
+    return {"date": trade_date, "slots": out, "src": src, "done": done, "live": live, "live_slot": live_slot,
+            "stale": stale, "gap": gap}

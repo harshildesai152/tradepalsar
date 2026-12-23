@@ -1997,12 +1997,19 @@ async def lifespan(app: FastAPI):
             from app.core.timeframes import IST as _IST_SP
             from app.db.repository import get_system_setting
 
-            from datetime import datetime as _dt_sp
+            from datetime import datetime as _dt_sp, timedelta as _td_sp
 
-            _today = _dt_sp.now(_IST_SP).date()
-            _raw = await get_system_setting(f"sp_slots:{_today.isoformat()}")
-            if _raw:
-                logger.info("SP slots restored from DB: %d", orch.sp_tracker.load(_today, _raw))
+            # Before today's open (or on a weekend / holiday) the board shows the
+            # last session, so its exact slots are restored too; otherwise the
+            # same day's SP changes to tick-built values after a restart.
+            _day = _dt_sp.now(_IST_SP).date()
+            for _back in range(6):
+                _raw = await get_system_setting(f"sp_slots:{_day.isoformat()}")
+                if _raw:
+                    logger.info("SP slots restored from DB: %d (%s)",
+                                orch.sp_tracker.load(_day, _raw), _day)
+                    break
+                _day -= _td_sp(days=1)
         except Exception:
             logger.exception("SP slots restore failed (continuing)")
 

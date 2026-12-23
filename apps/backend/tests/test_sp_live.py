@@ -8,6 +8,7 @@ from app.engine.sp_live import (
     SRC_TICKS,
     SpTracker,
     resolve_slots,
+    slots_complete,
 )
 from app.engine.sp_math import long_short_sp, round_sp, sp
 from tests.conftest import DAY, book_from_minutes, minute_candle
@@ -185,3 +186,83 @@ def test_late_packet_of_a_trade_before_the_close_still_sets_that_close():
     # an older trade arriving even later never overwrites the newer one
     tick(at(9, 20, 5), at(9, 19, 50), 388.90)
     assert t.slots("HINDPETRO")[0][3] == 388.2
+
+
+# --- restart / feed gap inside the first hour --------------------------------
+
+def _feed(t, symbol, h, m, s, ltp, hi, lo, o=100):
+    t.on_quote(symbol, at(h, m, s), ltp, o, hi, lo)
+
+
+def test_times_survive_a_dump_and_old_dumps_without_times_still_load():
+    t = SpTracker()
+    _feed(t, "X", 9, 36, 5, 101, 102, 99)
+    day, raw = t.dump()
+    t2 = SpTracker()
+    assert t2.load(day, raw) == 1
+    assert t2.times("X")[0][4] == at(9, 36, 5) and t2.times("X")[1][4] == at(9, 36, 5)
+    import json
+    old = json.loads(raw); old.pop("_ts")
+    t3 = SpTracker()
+    assert t3.load(day, json.dumps(old)) == 1
+    assert t3.times("X")[0] == [None] * 12
+
+
+def test_slot_cut_short_by_a_restart_is_a_gap_until_broker_minutes_finish_it():
+    # Process died at 09:36:05 and ticks came back at 09:41 -- the 09:40 value
+    # is really the 09:36 one.
+    t = SpTracker()
+    _feed(t, "X", 9, 36, 5, 101, 102, 99)
+    _feed(t, "X", 9, 41, 0, 95, 110, 94)
+    book = _book("X", [minute_candle("X", 9, m, 100, 102, 99, 101) for m in range(15, 37)])
+    r = resolve_slots(book, t, "X", at(9, 42))
+    assert r["stale"][4] and r["gap"][4]
+    assert not slots_complete(r, DAY.date())
+
+    # broker backfill of the hole: high 110 and the real 09:40 close of 96
+    for m in range(36, 40):
+        book.add_minute(minute_candle("X", 9, m, 101, 110, 95, 96), live=False)
+    r = resolve_slots(book, t, "X", at(9, 42))
+    assert r["slots"][4] == (100, 110, 95, 96) and r["src"][4] == SRC_EXCHANGE
+    assert not r["stale"][4]
+
+
+def test_lagging_feed_is_stale_but_not_a_gap():
+    t = SpTracker()
+    _feed(t, "X", 9, 19, 58, 101, 102, 99)
+    _feed(t, "X", 9, 23, 0, 101, 102, 99)      # clock says 09:25:30, feed is behind
+    r = resolve_slots(None, t, "X", at(9, 25, 30))
+    assert r["stale"][:2] == [False, True] and r["gap"][:2] == [False, False]
+    assert slots_complete(r, DAY.date())        # no broker calls for a slow feed
+    assert resolve_slots(None, t, "X", at(9, 32))["gap"][1]  # long silent: a gap
+
+
+def test_stock_that_did_not_trade_carries_its_exact_candle_and_is_not_stale():
+    t = SpTracker()
+    _feed(t, "X", 9, 19, 0, 101, 102, 99)
+    _feed(t, "Y", 9, 19, 59, 50, 51, 49, 50)
+    _feed(t, "Y", 9, 24, 59, 50, 51, 49, 50)
+    book = _book("X", [minute_candle("X", 9, 19, 101, 101, 101, 101)])
+    r = resolve_slots(book, t, "X", at(9, 25, 1))
+    assert r["slots"][1] == (100, 102, 99, 101) and r["src"][1] == SRC_EXCHANGE
+    assert not any(r["stale"])
+
+
+def test_broker_minutes_that_stop_early_do_not_beat_the_exchange_snapshot():
+    book = _book("X", [c for c in _hour("X") if c.start < at(9, 20)], exact_upto=at(9, 20))
+    t = SpTracker()
+    _feed(t, "X", 9, 24, 59, 120, 130, 90)
+    r = resolve_slots(book, t, "X", at(9, 25, 2))
+    assert r["src"][0] == SRC_BROKER
+    assert r["slots"][1] == (100, 130, 90, 120) and r["src"][1] == SRC_EXCHANGE
+
+
+def test_first_hour_minutes_matches_a_plain_scan_over_two_days():
+    from datetime import time
+    mins = _hour("X")
+    nxt = [c.model_copy(update={"start": c.start + timedelta(days=1), "end": c.end + timedelta(days=1)}) for c in mins]
+    late = [minute_candle("X", 10, 15 + i, 1, 1, 1, 1) for i in range(5)]
+    late = [c.model_copy(update={"start": c.start + timedelta(days=1)}) for c in late]
+    book = _book("X", mins + nxt + late)
+    got, exact = book.first_hour_minutes()
+    assert got == book._slice(time(9, 15), time(10, 15)) == nxt and exact == [False] * 60

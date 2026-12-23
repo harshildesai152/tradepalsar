@@ -21,7 +21,7 @@ order and fold them into whatever interval is asked for.
 from __future__ import annotations
 
 import threading
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 from app.core.timeframes import HOUR_CANDLES, IST, MARKET_OPEN, TIMEFRAME_MINUTES, Timeframe
 from app.models.domain import Candle
@@ -220,10 +220,22 @@ class SymbolCandleBook:
 
     def first_hour_minutes(self) -> tuple[list[Candle], list[bool]]:
         """09:15-10:15 one-minute candles of the latest trading date, and for
-        each whether it came from the broker (getCandleData) rather than ticks."""
-        end_minute = MARKET_OPEN.hour * 60 + MARKET_OPEN.minute + 60
-        minutes = self._slice(MARKET_OPEN, time(end_minute // 60, end_minute % 60))
+        each whether it came from the broker (getCandleData) rather than ticks.
+
+        The list is in time order, so the window is found by binary search. The
+        SP Structure board asks for every stock on every poll; converting each
+        stored minute to IST made that one request the size of a small job.
+        """
+        import bisect
+
         with self._lock:
+            m = self._minutes
+            if not m:
+                return [], []
+            start = IST.localize(datetime.combine(m[-1].start.astimezone(IST).date(), MARKET_OPEN))
+            lo = bisect.bisect_left(m, start, key=lambda c: c.start)
+            hi = bisect.bisect_left(m, start + timedelta(hours=1), lo=lo, key=lambda c: c.start)
+            minutes = m[lo:hi]
             exact = [c.start in self._exact for c in minutes]
         return minutes, exact
 

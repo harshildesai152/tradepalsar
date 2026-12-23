@@ -11,11 +11,25 @@ import { MobileBottomNav } from "@/components/ui/MobileBottomNav";
 import { ErrorBanner } from "@/components/ui/ErrorBanner";
 import { SpStructureBoard } from "@/components/sp-structure/SpStructureBoard";
 
-// 15s while the market is open (a 5M candle closes every 5 minutes, so a new
-// SP shows within 15s of the close), 60s otherwise. The endpoint is an
-// in-memory read behind the 5s response cache, so this is cheap for the API.
+// 15s while the market is open, 60s otherwise. During the first hour a poll is
+// also timed for just after each 5-minute close, so the new column shows in ~2s
+// instead of up to 15s later. A failed load is tried again after 5s.
 const POLL_OPEN_MS = 15000;
 const POLL_CLOSED_MS = 60000;
+const RETRY_MS = 5000;
+const AFTER_CLOSE_MS = 2000;
+const FIVE_MIN_MS = 300000;
+
+function nextPollMs(failed) {
+  if (failed) return RETRY_MS;
+  if (!isMarketOpenIST()) return POLL_CLOSED_MS;
+  const now = Date.now();
+  const istMs = (now + 5.5 * 3600000) % 86400000;
+  // 5-minute marks are the same in IST and UTC
+  const toClose = FIVE_MIN_MS - (now % FIVE_MIN_MS) + AFTER_CLOSE_MS;
+  const firstHour = istMs < 10 * 3600000 + 16 * 60000; // until 10:16
+  return firstHour && toClose < POLL_OPEN_MS ? toClose : POLL_OPEN_MS;
+}
 
 export function SpStructureDashboard() {
   const { theme } = useTheme();
@@ -25,46 +39,57 @@ export function SpStructureDashboard() {
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
+  const [updatedAt, setUpdatedAt] = useState(null); // when the board last received data
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const inFlight = useRef(false);
+  const inFlight = useRef(null);
 
+  // Resolves to true when the board got fresh data. Overlapping calls share one request.
   const fetchStructure = useCallback(() => {
-    if (inFlight.current) return Promise.resolve();
-    inFlight.current = true;
-    return apiGet("/api/sp/structure")
+    if (inFlight.current) return inFlight.current;
+    inFlight.current = apiGet("/api/sp/structure")
       .then((res) => {
         if (res && Array.isArray(res.stocks)) {
           setData(res);
           setLoadError(null);
-        } else {
-          setLoadError("The server returned no SP structure data.");
+          setUpdatedAt(Date.now());
+          return true;
         }
+        setLoadError("The server returned no SP structure data.");
+        return false;
       })
       // Keep the last good board on screen but say it is stale -- on a live
       // market screen a silent failure reads as fresh data.
-      .catch(() => setLoadError("Couldn't load live SP structure data."))
+      .catch(() => {
+        setLoadError("Couldn't load live SP structure data.");
+        return false;
+      })
       .finally(() => {
-        inFlight.current = false;
+        inFlight.current = null;
         setIsLoading(false);
       });
+    return inFlight.current;
   }, []);
 
   useEffect(() => {
-    fetchStructure();
     let timer = null;
-    const schedule = () => {
-      timer = setTimeout(() => {
-        fetchStructure();
-        schedule();
-      }, isMarketOpenIST() ? POLL_OPEN_MS : POLL_CLOSED_MS);
+    let stopped = false;
+    const poll = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      fetchStructure().then((ok) => {
+        if (stopped) return;
+        // a hidden tab stops polling; coming back to it loads at once
+        if (timer) clearTimeout(timer);
+        timer = document.visibilityState === "hidden" ? null : setTimeout(poll, nextPollMs(!ok));
+      });
     };
-    schedule();
-    // refresh straight away when the trader comes back to the tab
+    poll();
     const onFocus = () => {
-      if (document.visibilityState === "visible") fetchStructure();
+      if (document.visibilityState === "visible") poll();
     };
     document.addEventListener("visibilitychange", onFocus);
     return () => {
+      stopped = true;
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onFocus);
     };
@@ -105,7 +130,7 @@ export function SpStructureDashboard() {
               <ErrorBanner message={loadError} hint="Showing the last data that loaded." />
             </div>
           )}
-          <SpStructureBoard data={data} error={loadError} loading={isLoading} theme={theme} />
+          <SpStructureBoard data={data} error={loadError} loading={isLoading} updatedAt={updatedAt} theme={theme} />
         </div>
 
         <MobileBottomNav activeId="Scanners" />

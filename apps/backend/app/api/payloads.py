@@ -8,7 +8,7 @@ carries is exactly what ``GET /api/*`` would return for the same state.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
@@ -340,9 +340,17 @@ def build_sp_structure_payload(orch) -> dict:
       slot_ohlc               the cumulative candle behind each value
       slot_src                broker | exchange | ticks
       sp / long / short       the same at 5M/10M/15M/30M/1H (= slots 0/1/2/5/11)
+      stale                   indexes of closed slots whose value is an earlier
+                              one: no price reached that close yet
       live                    the forming value right now (until 10:15)
 
-    Pure in-memory read (no DB); only floats, no candle folding per request.
+    ``pct_change`` / ``last_price`` are None when unknown, never 0: a made-up
+    0.00% drags the sector average and the advance / decline count.
+    ``sectors`` is the average % change of each sector's known stocks, the same
+    rule as Sector Scope. ``feed_delay_s`` (first hour only) is how far the
+    newest price received is behind the clock.
+
+    Pure in-memory read (no DB). Called in a worker thread by the route.
     """
     from app.engine.sp_live import TF_SLOT
     from app.engine.sp_math import BULLISH, BEARISH, long_short_sp, resolve_bias
@@ -355,7 +363,12 @@ def build_sp_structure_payload(orch) -> dict:
 
     trade_date = None
     rows = []
+    sector_pct: dict[str, list[float]] = {}
     for inst in orch.instruments:
+        chg = orch.pct_changes.get(inst.symbol)
+        in_sector = sector_pct.setdefault(inst.sector, [])
+        if chg is not None:
+            in_sector.append(chg)
         r = orch.resolved_slots(inst.symbol, now)
         if r["date"] is not None:
             trade_date = max(trade_date, r["date"]) if trade_date else r["date"]
@@ -412,13 +425,14 @@ def build_sp_structure_payload(orch) -> dict:
                 "long": _tf(slot_long),
                 "short": _tf(slot_short),
                 "rank": rank_by_symbol.get(inst.symbol),
-                "pct_change": round(orch.pct_changes.get(inst.symbol, 0.0), 2),
-                "last_price": orch.last_prices.get(inst.symbol, 0.0),
+                "pct_change": round(chg, 2) if chg is not None else None,
+                "last_price": orch.last_prices.get(inst.symbol) or None,
                 "slot_sp": slot_sp,
                 "slot_long": slot_long,
                 "slot_short": slot_short,
                 "slot_ohlc": slot_ohlc,
                 "slot_src": r["src"][:done],
+                "stale": [i for i in range(done) if r["stale"][i]],
                 "live": live_body,
             }
         )
@@ -427,13 +441,27 @@ def build_sp_structure_payload(orch) -> dict:
     # 09:15-10:15 candles has no SP at all, so without this the page cannot
     # tell "this stock has no SP" from "this stock's first hour is still being
     # recovered" -- the scheduler's sp_first_hour_repair job fills the rest in.
-    covered = sum(1 for r in rows if r["sp"])
+    # A row whose newest finished value is still an old one is not ready either.
+    covered = sum(
+        1 for r in rows if r["sp"] and len(r["slot_sp"]) - 1 not in r["stale"]
+    )
+
+    is_today = trade_date == now.date() if trade_date else False
+    feed_delay = None
+    feed_last = orch.sp_tracker.feed_last
+    if is_today and feed_last is not None and time(9, 15) <= now.time() < time(10, 15):
+        feed_delay = max(0, int((now - feed_last).total_seconds()))
 
     return {
         "trade_date": trade_date.isoformat() if trade_date else None,
-        "is_today": trade_date == now.date() if trade_date else False,
+        "is_today": is_today,
         "slots": SP_STRUCTURE_SLOTS,
         "covered": covered,
+        "feed_delay_s": feed_delay,
+        "sectors": [
+            {"sector": s, "pct_change": round(sum(v) / len(v), 2) if v else None}
+            for s, v in sector_pct.items()
+        ],
         "sp_finalized": orch.state.sp_finalized,
         "active_timeframe": orch.state.sp_view.get("active_timeframe"),
         "updated_at": orch.state.updated_at,
