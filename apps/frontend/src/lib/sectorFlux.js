@@ -1,6 +1,7 @@
 /* /api/sector-flux -> the page's props.
    data   [{ name, series, advancing, declining }]   % vs previous close per 5-minute slot
-   stocks (sector, slot) => [{ symbol, name, change, ltp, volume, avgVolume, spark }] */
+   stocks (sector, slot) => [{ symbol, name, change, ltp, volume, volumeRatio, spark }]
+   volumeRatio = volume so far / the volume normal for that time of day, worked out by the backend */
 export function toPageData(res) {
   if (!res || !Array.isArray(res.sectors)) return { data: null, stocks: null };
   const data = res.sectors.map((s) => ({
@@ -24,7 +25,7 @@ export function toPageData(res) {
           change: st.change[slot],
           ltp: st.ltp[slot],
           volume: st.volume[slot],
-          avgVolume: st.avg_volume || undefined,
+          volumeRatio: st.volume_ratio?.[slot] ?? undefined,
           spark,
         };
       });
@@ -32,35 +33,43 @@ export function toPageData(res) {
 }
 
 /* Put the live point (/api/sector-flux/live: every stock and sector right now, computed by the backend) on the
-   newest 5-minute slot of the day's history. Returns the same object when there is nothing to change.
-   Only when the live point belongs to that slot: a live point for a newer slot means the history must be
-   reloaded first (the caller does that). */
+   day's history. Returns the same object when there is nothing to change.
+   A live point for a newer slot opens that slot: the history only has it once the slot's first minute has
+   closed, and without this the page fell back to older prices for a minute or more, every five minutes.
+   Until then the slots in between, and the volumes, repeat their last reading, as the backend does.
+   A live point older than the history is ignored. */
 export function withLive(res, live) {
-  if (!res || !live || !live.live || live.trade_date !== res.trade_date || live.slot !== res.latest_slot) return res;
-  const n = res.latest_slot;
-  if (n == null || n < 0) return res;
-  let changed = false;
+  if (!res || !live || !live.live || live.trade_date !== res.trade_date) return res;
+  const last = res.latest_slot, n = live.slot;
+  if (last == null || last < 0 || n < last) return res;
+  let changed = n > last || live.phase !== res.phase;
+  const grow = (arr) => (n > last ? [...arr, ...Array(n - last).fill(arr[last])] : arr.slice());
+  const put = (arr, v) => { const a = grow(arr); a[n] = v; return a; };
   const sectors = (res.sectors || []).map((s) => {
-    const l = live.sectors && live.sectors[s.name];
-    if (!l || (s.series[n] === l.change && s.advancing?.[n] === l.advancing && s.declining?.[n] === l.declining)) return s;
+    const l = live.sectors?.[s.name];
+    if (n === last && (!l || (s.series[n] === l.change && s.advancing[n] === l.advancing && s.declining[n] === l.declining))) return s;
     changed = true;
-    const series = s.series.slice(); series[n] = l.change;
-    const advancing = s.advancing ? s.advancing.slice() : s.advancing;
-    const declining = s.declining ? s.declining.slice() : s.declining;
-    if (advancing) advancing[n] = l.advancing;
-    if (declining) declining[n] = l.declining;
-    return { ...s, series, advancing, declining };
+    return {
+      ...s,
+      series: put(s.series, l ? l.change : s.series[last]),
+      advancing: put(s.advancing, l ? l.advancing : s.advancing[last]),
+      declining: put(s.declining, l ? l.declining : s.declining[last]),
+    };
   });
   const stocks = {};
   Object.entries(res.stocks || {}).forEach(([sec, list]) => {
     stocks[sec] = list.map((st) => {
-      const l = live.stocks && live.stocks[st.symbol];
-      if (!l || (st.ltp[n] === l.ltp && st.change[n] === l.change)) return st;
+      const l = live.stocks?.[st.symbol];
+      if (n === last && (!l || (st.ltp[n] === l.ltp && st.change[n] === l.change))) return st;
       changed = true;
-      const ltp = st.ltp.slice(); ltp[n] = l.ltp;
-      const change = st.change.slice(); change[n] = l.change;
-      return { ...st, ltp, change };
+      return {
+        ...st,
+        ltp: put(st.ltp, l ? l.ltp : st.ltp[last]),
+        change: put(st.change, l ? l.change : st.change[last]),
+        volume: grow(st.volume),
+        ...(st.volume_ratio ? { volume_ratio: grow(st.volume_ratio) } : {}),
+      };
     });
   });
-  return changed ? { ...res, sectors, stocks, live_as_of: live.as_of } : res;
+  return changed ? { ...res, sectors, stocks, latest_slot: n, phase: live.phase, market_closed: live.phase === "closed" } : res;
 }

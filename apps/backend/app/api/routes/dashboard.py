@@ -664,16 +664,28 @@ async def sector_performance(
     }
 
 
-# Sector Flux keeps two small in-process caches (one server process on Render):
-#   _SF_RESP  the finished response for ~20 s: every open page polls, so one fold
-#             serves all of them (single-flight under _SF_LOCK)
-#   _SF_DAY   per trade_date: previous-session closes and average daily volume
-#             from the DB -- they do not change during the day
-_SF_RESP: dict[str, tuple[float, dict]] = {}
-# the base and newest reading of every stock in the last build, for /sector-flux/live
+# Sector Flux in-process state (one server process on Render):
+#   _SF_RESP      finished responses, already JSON-encoded and gzipped: every open page
+#                 polls, and encoding ~60k numbers per request blocked the event loop
+#   _SF_GRID      the session on screen as compact minute arrays. Read from the DB once,
+#                 then topped up from the candle books in RAM; re-read every
+#                 _SF_FULL_SECONDS to pick up candles repaired in the DB
+#   _SF_LAST      the base and newest reading of every stock, for /sector-flux/live
+#   _SF_DAY       per trade_date: closes of the session before, average volumes and the
+#                 usual volume curve -- they do not change during the day
+#   _SF_OFFICIAL  per trade_date: the exchange's previous closes, seen on live quotes and
+#                 kept in system_settings, so the numbers do not shift to another base
+#                 when quotes stop after the close or the server restarts
+_SF_RESP: dict[str, dict] = {}
+_SF_GRID: dict[str, object] = {}
 _SF_LAST: dict[str, object] = {}
-_SF_DAY: dict[object, tuple[dict[str, float], dict[str, float]]] = {}
-_SF_LOCK = None  # asyncio.Lock, created on first use (inside the running loop)
+_SF_DAY: dict[object, tuple] = {}
+_SF_OFFICIAL: dict[object, dict[str, float]] = {}
+_SF_OFFICIAL_SAVED: dict[object, dict[str, float]] = {}
+_SF_LOCK = None         # asyncio.Lock, created on first use (inside the running loop)
+_SF_REFRESH = None      # the running background refresh, if any
+_SF_FULL_SECONDS = 600.0
+_SF_STALE_OK = 90.0     # an expired answer this fresh is served while a new one is built
 
 
 @router.get("/sector-flux", tags=["Market"])
@@ -685,217 +697,340 @@ async def sector_flux(request: Request, date: str | None = None):
 
     Response::
 
-        { trade_date, times: ["09:15", ... "15:30"], latest_slot, market_closed,
-          updated_at, benchmark: {name, d1} | null,
+        { trade_date, times: ["09:15", ... "15:30"], latest_slot, market_closed, phase,
+          updated_at, rev, benchmark: {name, d1} | null,
           sectors: [{name, series, advancing, declining}],          # % vs previous close
-          stocks:  {sector: [{symbol, name, prev_close, ltp[], change[], volume[], avg_volume?}]} }
+          stocks:  {sector: [{symbol, name, prev_close, ltp[], change[], volume[],
+                              avg_volume?, volume_ratio?[]}]} }
 
     Every array runs from 09:15 to ``latest_slot``. See ``app/engine/sector_flux.py``.
-    The fold runs in a worker thread (it used to block the event loop for ~3-4 s on
-    a full day) and the response is shared for ~20 s across all open pages.
+    ``rev`` changes only when the content does; it is also the ETag, so an unchanged
+    answer is a 304.
     """
-    import asyncio
-    import time as _mono
     from datetime import date as _date_t
 
-    global _SF_LOCK
+    from fastapi import Response
+
     if date is not None:
         try:
             _date_t.fromisoformat(date)
         except ValueError:
             raise HTTPException(400, f"Invalid date '{date}', expected YYYY-MM-DD")
-    key = date or "latest"
-    hit = _SF_RESP.get(key)
-    if hit and hit[0] > _mono.monotonic():
-        return hit[1]
+    entry = await _sector_flux_entry(request, date)
+    headers = {"ETag": entry["etag"], "Cache-Control": "private, no-cache", "Vary": "Accept-Encoding"}
+    if entry["etag"] in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    if "gzip" in request.headers.get("accept-encoding", ""):
+        return Response(entry["gz"], media_type="application/json",
+                        headers={**headers, "Content-Encoding": "gzip"})
+    import gzip
+    return Response(gzip.decompress(entry["gz"]), media_type="application/json", headers=headers)
+
+
+async def _sector_flux_entry(request: Request, date: str | None) -> dict:
+    """The cached answer for ``date``; builds it when there is none. A recently expired
+    one is returned at once while its replacement is built in the background."""
+    import asyncio
+    import time as _mono
+
+    global _SF_LOCK, _SF_REFRESH
     if _SF_LOCK is None:
         _SF_LOCK = asyncio.Lock()
-    async with _SF_LOCK:
-        hit = _SF_RESP.get(key)               # another request may have just built it
-        if hit and hit[0] > _mono.monotonic():
-            return hit[1]
-        out = await _sector_flux_build(request, date)
-        ttl = 20.0 if not out["market_closed"] else 120.0
-        _SF_RESP[key] = (_mono.monotonic() + ttl, out)
-        if len(_SF_RESP) > 8:                 # a few explicit dates at most
-            for k in sorted(_SF_RESP, key=lambda k: _SF_RESP[k][0])[:-8]:
-                _SF_RESP.pop(k, None)
-        return out
+    key = date or "latest"
+    hit = _SF_RESP.get(key)
+    now = _mono.monotonic()
+    if hit and hit["expires"] > now:
+        return hit
+
+    async def build() -> dict:
+        async with _SF_LOCK:
+            cur = _SF_RESP.get(key)               # another request may have just built it
+            if cur and cur["expires"] > _mono.monotonic():
+                return cur
+            entry = await _sector_flux_build(request, date)
+            _SF_RESP[key] = entry
+            if len(_SF_RESP) > 4:                 # a few explicit dates at most
+                for k in sorted(_SF_RESP, key=lambda k: _SF_RESP[k]["expires"])[:-4]:
+                    if k != "latest":
+                        _SF_RESP.pop(k, None)
+            return entry
+
+    today = datetime.now(_IST).date().isoformat()
+    if hit and hit["trade_date"] == today and now - hit["expires"] <= _SF_STALE_OK:
+        if _SF_REFRESH is None or _SF_REFRESH.done():
+            async def refresh():
+                try:
+                    await build()
+                except Exception:
+                    logging.getLogger(__name__).exception("sector-flux: refresh failed")
+            _SF_REFRESH = asyncio.create_task(refresh())
+        return hit
+    return await build()
+
+
+async def _sf_load_grid(db, trade_date, symbols):
+    """The session's 1-minute candles from the DB, a few stocks at a time (a whole day
+    in one result is ~78k rows, tens of MB on a 512 MB server)."""
+    import asyncio
+
+    from app.db.models import Candle1m
+    from app.engine.sector_flux import DayGrid
+
+    grid = DayGrid()
+    symbols = sorted(symbols)
+    for i in range(0, len(symbols), 40):
+        rows = (
+            await db.execute(
+                select(Candle1m.symbol, Candle1m.start, Candle1m.open, Candle1m.close, Candle1m.volume)
+                .where(Candle1m.trade_date == trade_date, Candle1m.symbol.in_(symbols[i:i + 40]))
+            )
+        ).all()
+        await asyncio.to_thread(grid.add_rows, rows)
+    return grid
+
+
+def _sf_top_up(orch, grid, trade_date) -> None:
+    """Add the newest minutes from the candle books (RAM), which are ahead of the DB."""
+    from app.engine.sector_flux import OPEN_MIN
+
+    back = max(0, OPEN_MIN + grid.newest - 15)      # 15 minutes back: late pieces and repairs
+    since = time(back // 60, back % 60) if grid.newest >= 15 else time(9, 14)
+    for symbol, book in list(orch.books.items()):
+        if book.trading_date == trade_date:
+            grid.add_rows((symbol, c.start, c.open, c.close, c.volume) for c in book.minutes_after(since))
+
+
+async def _sf_day(db, trade_date) -> tuple:
+    """(stored closes of the session before, average full-day volumes, volume curve)."""
+    from sqlalchemy import func
+
+    from app.db.models import Candle1m
+    from app.engine.sector_flux import closing_prices, volume_curve
+
+    day = _SF_DAY.get(trade_date)
+    if day is not None:
+        return day
+    closes: dict[str, float] = {}
+    avg_volume: dict[str, float] = {}
+    curve = None
+    prev_date = (
+        await db.execute(select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date < trade_date))
+    ).scalar_one_or_none()
+    if prev_date is not None:
+        late = to_ist(datetime.combine(prev_date, time(14, 0)))      # the afternoon is enough
+        closes = closing_prices((
+            await db.execute(
+                select(Candle1m.symbol, Candle1m.start, Candle1m.close)
+                .where(Candle1m.trade_date == prev_date, Candle1m.start >= late)
+            )
+        ).all())
+        per_sym: dict[str, list[float]] = {}
+        for sym, _d, vol in (
+            await db.execute(
+                select(Candle1m.symbol, Candle1m.trade_date, func.sum(Candle1m.volume))
+                .where(Candle1m.trade_date < trade_date)
+                .group_by(Candle1m.symbol, Candle1m.trade_date)
+            )
+        ).all():
+            if vol:
+                per_sym.setdefault(sym, []).append(float(vol))
+        avg_volume = {s: sum(v) / len(v) for s, v in per_sym.items()}
+        # traded value per minute over all stocks: ~385 rows per earlier session
+        curve = volume_curve((
+            await db.execute(
+                select(Candle1m.start, func.sum(Candle1m.volume * Candle1m.close))
+                .where(Candle1m.trade_date < trade_date)
+                .group_by(Candle1m.start)
+            )
+        ).all())
+    _SF_DAY[trade_date] = (closes, avg_volume, curve)
+    for k in sorted(_SF_DAY)[:-3]:     # keep the last few sessions only
+        _SF_DAY.pop(k, None)
+    return _SF_DAY[trade_date]
+
+
+def _sf_quotes(request: Request) -> dict:
+    """Fresh live quotes from RAM; {} when there are none."""
+    reader = getattr(request.app.state.data_source, "live_stock_quotes", None)
+    try:
+        return reader() if reader else {}
+    except Exception:
+        logging.getLogger(__name__).exception("sector-flux: live quotes unavailable")
+        return {}
+
+
+async def _sf_official(request: Request, trade_date, now: datetime, symbols) -> dict[str, float]:
+    """{symbol: the exchange's previous close} for ``trade_date``: saved ones, plus what the
+    live quotes carry today. Taken from quotes only before 15:30: once the auction has set
+    today's close, the same field may already hold that instead."""
+    import json
+
+    from app.db import repository
+
+    log = logging.getLogger(__name__)
+    key = f"sfprev:{trade_date.isoformat()}"
+    official = _SF_OFFICIAL.get(trade_date)
+    if official is None:
+        try:
+            saved = json.loads(await repository.get_system_setting(key, "") or "{}")
+            official = {s: float(v) for s, v in saved.items() if v and float(v) > 0}
+        except Exception:
+            log.exception("sector-flux: saved previous closes unreadable")
+            return {}                              # not cached: tried again on the next build
+        _SF_OFFICIAL[trade_date] = official
+        _SF_OFFICIAL_SAVED[trade_date] = dict(official)
+        for k in sorted(_SF_OFFICIAL)[:-3]:
+            _SF_OFFICIAL.pop(k, None)
+            _SF_OFFICIAL_SAVED.pop(k, None)
+    if trade_date == now.date() and time(9, 15) <= now.time() < time(15, 30):
+        for sym, q in _sf_quotes(request).items():
+            if sym in symbols and (q.get("close") or 0.0) > 0:
+                official[sym] = round(float(q["close"]), 2)
+        # nearly every stock has ticked: save (once a day in practice)
+        if official != _SF_OFFICIAL_SAVED.get(trade_date) and len(official) >= 0.8 * len(symbols):
+            try:
+                await repository.set_system_setting(key, json.dumps(official))
+                await repository.prune_system_settings("sfprev:", days=8)
+                _SF_OFFICIAL_SAVED[trade_date] = dict(official)
+            except Exception:
+                log.exception("sector-flux: previous closes not saved")
+    return official
+
+
+def _sf_benchmark(orch) -> dict | None:
+    d1 = orch.index_pct.get("NIFTY 50")
+    if d1 is None or abs(float(d1)) >= 15:           # an index day move beyond 15% is bad data
+        return None
+    return {"name": "NIFTY 50", "d1": round(float(d1), 2)}
 
 
 async def _sector_flux_build(request: Request, date: str | None) -> dict:
     import asyncio
+    import gzip
+    import hashlib
+    import json
+    import time as _mono
     from datetime import date as _date_t
-    from datetime import datetime as _dt
-    from datetime import time as _time
 
     from sqlalchemy import func
 
     from app.db.models import Candle1m
-    from app.engine.sector_flux import build_sector_flux
+    from app.engine.sector_flux import build_sector_flux, session_phase
 
-    now = _dt.now(_IST)
-    explicit = date is not None
-    trade_date = _date_t.fromisoformat(date) if explicit else now.date()
-
+    now = datetime.now(_IST)
+    today = now.date()
     orch = _orch(request)
+    if not orch.instruments:                          # the server has just started
+        raise HTTPException(503, "The server is starting up, please wait a moment.",
+                            headers={"Retry-After": "5"})
     sector_of = {inst.symbol: inst.sector for inst in orch.instruments}
     names = {inst.symbol: inst.name for inst in orch.instruments}
 
     sm = get_sessionmaker()
     async with sm() as db:
-        if not explicit:
-            # today, else the latest session on file (weekend / before the open)
-            latest = (
-                await db.execute(
-                    select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date <= trade_date)
-                )
-            ).scalar_one_or_none()
-            if latest is not None:
-                trade_date = latest
+        if date is not None:
+            trade_date = _date_t.fromisoformat(date)
+        elif any(book.trading_date == today for book in list(orch.books.values())):
+            trade_date = today
+        else:
+            # the latest session on file (weekend / before the open)
+            trade_date = (
+                await db.execute(select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date <= today))
+            ).scalar_one_or_none() or today
 
-        rows = (
-            await db.execute(
-                select(Candle1m.symbol, Candle1m.start, Candle1m.open, Candle1m.close, Candle1m.volume)
-                .where(Candle1m.trade_date == trade_date)
-            )
-        ).all()
+        keep = _SF_GRID if _SF_GRID.get("trade_date") == trade_date else {}
+        grid = keep.get("grid")
+        if grid is None or _mono.monotonic() - keep["full_at"] > _SF_FULL_SECONDS:
+            try:
+                grid = await _sf_load_grid(db, trade_date, sector_of)
+            except Exception:
+                if grid is None:
+                    raise
+                logging.getLogger(__name__).exception("sector-flux: re-read failed, keeping the last candles")
+            if date is None:
+                _SF_GRID.update({"trade_date": trade_date, "grid": grid, "full_at": _mono.monotonic()})
+        prev_close, avg_volume, curve = await _sf_day(db, trade_date)
+    official = await _sf_official(request, trade_date, now, sector_of)
 
-        day = _SF_DAY.get(trade_date)
-        if day is None:
-            prev_close_db: dict[str, float] = {}
-            avg_volume: dict[str, float] = {}
-            prev_date = (
-                await db.execute(select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date < trade_date))
-            ).scalar_one_or_none()
-            if prev_date is not None:
-                # previous session's last close per symbol (the afternoon is enough to find it)
-                late = to_ist(_dt.combine(prev_date, _time(14, 0)))
-                last_rows = (
-                    await db.execute(
-                        select(Candle1m.symbol, Candle1m.start, Candle1m.close)
-                        .where(Candle1m.trade_date == prev_date, Candle1m.start >= late)
-                        .order_by(Candle1m.start)
-                    )
-                ).all()
-                # median of each stock's last five closes: one broken last tick
-                # must not become the whole day's baseline
-                tail: dict[str, list[float]] = {}
-                for sym, _start, close in last_rows:
-                    if close and close > 0:
-                        tail.setdefault(sym, []).append(float(close))
-                for sym, closes in tail.items():
-                    last5 = sorted(closes[-5:])
-                    prev_close_db[sym] = last5[len(last5) // 2]
+    phase = session_phase(now) if trade_date == today else "closed"
+    benchmark = _sf_benchmark(orch) if trade_date == today else None
+    updated = orch.state.updated_at
 
-                # average full-day volume of the sessions on file before this one
-                day_rows = (
-                    await db.execute(
-                        select(Candle1m.symbol, Candle1m.trade_date, func.sum(Candle1m.volume))
-                        .where(Candle1m.trade_date < trade_date)
-                        .group_by(Candle1m.symbol, Candle1m.trade_date)
-                    )
-                ).all()
-                per_sym: dict[str, list[float]] = {}
-                for sym, _d, vol in day_rows:
-                    if vol:
-                        per_sym.setdefault(sym, []).append(float(vol))
-                avg_volume = {s: sum(v) / len(v) for s, v in per_sym.items() if v}
-            day = (prev_close_db, avg_volume)
-            _SF_DAY[trade_date] = day
-            for k in sorted(_SF_DAY)[:-3]:     # keep the last few sessions only
-                _SF_DAY.pop(k, None)
-    prev_close = dict(day[0])
-    avg_volume = day[1]
+    def fold() -> tuple[dict, dict]:
+        # pure CPU: kept off the event loop, JSON and gzip included
+        if trade_date == today:
+            _sf_top_up(orch, grid, trade_date)
+        out = build_sector_flux(grid, prev_close, sector_of, names, avg_volume, official, curve)
+        body = {
+            "trade_date": trade_date.isoformat(),
+            "market_closed": phase == "closed",
+            "phase": phase,
+            "benchmark": benchmark,
+            **out,
+        }
+        rev = hashlib.sha1(json.dumps(body, separators=(",", ":")).encode()).hexdigest()[:16]
+        body["rev"] = rev
+        body["updated_at"] = to_ist(updated).isoformat() if updated else None
+        gz = gzip.compress(json.dumps(body, separators=(",", ":")).encode(), 5)
+        if trade_date == today:
+            stocks = [st for lst in out["stocks"].values() for st in lst]
+            _SF_LAST.update({
+                "trade_date": trade_date,
+                "bases": {st["symbol"]: st["prev_close"] for st in stocks},
+                "last": {st["symbol"]: (st["ltp"][-1], st["change"][-1])
+                         for st in stocks if st["change"][-1] is not None},
+            })
+        return {"trade_date": body["trade_date"], "latest_slot": out["latest_slot"],
+                "etag": f'W/"{rev}"', "gz": gz}
 
-    # Today's session: the exchange's official previous close, streamed on the WS
-    # quote (constant for the day). Used when it agrees with the candle close
-    # within 5% -- a guard against a stale or mis-scaled quote.
-    if trade_date == now.date():
-        reader = getattr(request.app.state.data_source, "live_stock_quotes", None)
-        try:
-            quotes = reader() if reader else {}
-        except Exception:
-            logging.getLogger(__name__).exception("sector-flux: live quotes unavailable")
-            quotes = {}
-        for sym, q in quotes.items():
-            close = q.get("close") or 0.0
-            db = prev_close.get(sym)
-            if close > 0 and (db is None or abs(close / db - 1) <= 0.05):
-                prev_close[sym] = close
-
-    # Only the previous session's close from candle_1m. orch.pct_changes is measured
-    # against today's 09:15 open (not the previous close) and its live prices can be
-    # mis-scaled for a few symbols, which produced sectors at +13,598%.
-
-    # the fold is pure CPU over the whole day's minutes: keep it off the event loop
-    out = await asyncio.to_thread(build_sector_flux, rows, prev_close, sector_of, names, avg_volume)
-    if trade_date == now.date():
-        _SF_LAST.update({
-            "trade_date": trade_date,
-            "bases": {st["symbol"]: st["prev_close"] for lst in out["stocks"].values() for st in lst},
-            "last": {
-                st["symbol"]: (st["ltp"][-1], st["change"][-1])
-                for lst in out["stocks"].values() for st in lst
-                if st["change"] and st["change"][-1] is not None
-            },
-        })
-
-    session_end = to_ist(_dt.combine(trade_date, _time(15, 30)))
-    market_closed = trade_date < now.date() or now >= session_end or out["latest_slot"] >= 75
-
-    benchmark = None
-    if trade_date == now.date():
-        d1 = orch.index_pct.get("NIFTY 50")
-        if d1 is not None and abs(float(d1)) < 15:          # an index day move beyond 15% is bad data
-            benchmark = {"name": "NIFTY 50", "d1": round(float(d1), 2)}
-
-    return {
-        "trade_date": trade_date.isoformat(),
-        "market_closed": market_closed,
-        "updated_at": orch.state.updated_at,
-        "benchmark": benchmark,
-        **out,
-    }
+    entry = await asyncio.to_thread(fold)
+    # live: 20 s; today after the last prints (15:45): 2 min; an earlier session: 30 min
+    ttl = 1800.0 if trade_date < today else 20.0 if now.time() < time(15, 45) else 120.0
+    entry["expires"] = _mono.monotonic() + ttl
+    return entry
 
 
 @router.get("/sector-flux/live", tags=["Market"])
 async def sector_flux_live(request: Request):
     """Every stock and sector right now, for the Sector Flux page's live point.
 
-    Cheap (no DB): the newest prices from the Angel WS quotes in RAM (or the
-    newest 1-minute closes if the WS has nothing fresh), against the same
-    previous closes the /api/sector-flux history uses. The page polls it every
-    few seconds and puts it on the newest 5-minute slot.
+    Cheap: the newest prices from the Angel WS quotes in RAM (or the newest 1-minute
+    closes if the WS has nothing fresh), against the same previous closes the
+    /api/sector-flux history uses. The page polls it every few seconds and puts it on
+    the newest 5-minute slot. Runs to 15:40, so the closing auction's price is shown.
 
-    Response: { live, trade_date, slot, as_of, source: "ws" | "minute",
+    Response: { live, trade_date, slot, phase, as_of, delay_s, source: "ws" | "minute",
+                benchmark: {name, d1} | null,
                 stocks: {symbol: {ltp, change}},
                 sectors: {name: {change, advancing, declining, count}} }
     ``live`` is false outside market hours or when the newest session is not today.
+    ``as_of`` is the exchange time of the newest price; ``delay_s`` how far behind the
+    clock that is (null when unknown).
     """
-    from datetime import datetime as _dt
-    from datetime import time as _time
+    from app.engine.sector_flux import SLOTS, live_snapshot, session_phase, slot_of
 
-    from app.engine.sector_flux import SLOTS, live_snapshot, slot_of
-
-    flux = await sector_flux(request, None)     # cached; also refreshes the bases
-    now = _dt.now(_IST)
-    out = {"live": False, "trade_date": flux["trade_date"], "slot": flux["latest_slot"],
-           "as_of": None, "source": None, "stocks": {}, "sectors": {}}
-    if flux["trade_date"] != now.date().isoformat() or not (_time(9, 15) <= now.time() <= _time(15, 30)):
+    entry = await _sector_flux_entry(request, None)     # cached; also refreshes the bases
+    now = datetime.now(_IST)
+    out = {"live": False, "trade_date": entry["trade_date"], "slot": entry["latest_slot"],
+           "phase": session_phase(now) if entry["trade_date"] == now.date().isoformat() else "closed",
+           "as_of": None, "delay_s": None, "source": None, "benchmark": None, "stocks": {}, "sectors": {}}
+    if entry["trade_date"] != now.date().isoformat() or not (time(9, 15) <= now.time() <= time(15, 40)):
         return out
 
     orch = _orch(request)
+    source = request.app.state.data_source
     sector_of = {inst.symbol: inst.sector for inst in orch.instruments}
-    reader = getattr(request.app.state.data_source, "live_stock_quotes", None)
-    try:
-        quotes = reader() if reader else {}
-    except Exception:
-        logging.getLogger(__name__).exception("sector-flux live: quotes unavailable")
-        quotes = {}
+    quotes = _sf_quotes(request)
     if quotes:
         prices = {s: q["ltp"] for s, q in quotes.items()}
         as_of, src = max(q["as_of"] for q in quotes.values()), "ws"
+        # quotes are stamped when processed; a busy server processes them late
+        try:
+            lag = source.ws_health().get("stock_tick_lag_s")
+        except Exception:
+            lag = None
+        if lag and lag > 0:
+            as_of -= timedelta(seconds=float(lag))
     else:
         prices = {s: p for s, p in orch.last_prices.items() if p and p > 0}
         as_of, src = orch.last_candle_at, "minute"
@@ -906,11 +1041,13 @@ async def sector_flux_live(request: Request):
     snap = live_snapshot(prices, last.get("bases", {}), sector_of, last.get("last"))
     slot = slot_of(now)
     return {
+        **out,
         "live": True,
-        "trade_date": flux["trade_date"],
         "slot": min(SLOTS - 1, slot if slot is not None else 0),
         "as_of": as_of.isoformat() if as_of else None,
+        "delay_s": max(0, round((now - as_of).total_seconds())) if as_of else None,
         "source": src,
+        "benchmark": _sf_benchmark(orch),
         **snap,
     }
 

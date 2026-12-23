@@ -2357,3 +2357,16 @@ async def set_system_setting(key: str, value: str) -> None:
         await session.execute(stmt)
         await session.commit()
 
+
+async def prune_system_settings(prefix: str, days: int) -> None:
+    """Delete settings whose key starts with ``prefix`` and are older than ``days``."""
+    sm = get_sessionmaker()
+    async with sm() as session:
+        await session.execute(
+            delete(models.SystemSetting).where(
+                models.SystemSetting.key.startswith(prefix, autoescape=True),
+                models.SystemSetting.updated_at < datetime.now(timezone.utc) - timedelta(days=days),
+            )
+        )
+        await session.commit()
+

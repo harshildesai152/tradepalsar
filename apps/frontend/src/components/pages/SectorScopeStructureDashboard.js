@@ -31,15 +31,13 @@ const fmtDay = (iso) => {
   }
 };
 
-const LIVE_MS = 3000;   // live prices: one small request every 3 s while the page is open in market hours
+const LIVE_MS = 3000;          // live prices: one small request every 3 s while the page is open in market hours
+const LIVE_KEEP_MS = 20000;    // live requests failing for this long: stop showing the last live prices as current
+const NEW_SLOT_MS = 20000;     // a new 5-minute slot asks for the history early, but not more often than this
+const FIRST_RETRY_MS = 5000;   // nothing on screen yet (e.g. the server is starting): try again soon
+const DELAYED_S = 60;          // prices older than this are labelled as delayed
 
-/* two answers show the same thing when the session, its length, the closed flag and every sector's
-   latest reading match (earlier slots do not change once written) */
-function sameAnswer(a, b) {
-  if (a.trade_date !== b.trade_date || a.latest_slot !== b.latest_slot || a.market_closed !== b.market_closed) return false;
-  const last = (r) => (r.sectors || []).map((s) => `${s.name}:${s.series[s.series.length - 1]}:${(s.advancing || []).slice(-1)}`).join("|");
-  return last(a) === last(b);
-}
+const openStock = (_type, stock) => window.open(`/stock/${encodeURIComponent(stock.symbol)}`, "_blank", "noopener");
 
 export function SectorScopeStructureDashboard() {
   const { theme } = useTheme();
@@ -65,13 +63,15 @@ export function SectorScopeStructureDashboard() {
           if (r.trade_date < cur.trade_date) return;
           if (r.trade_date === cur.trade_date && (r.latest_slot ?? -1) < (cur.latest_slot ?? -1)) return;
           // nothing new (market closed, or the same minute): keep the page exactly as it is
-          if (sameAnswer(r, cur)) return;
+          if (r.rev && r.rev === cur.rev) return;
         }
         shown.current = r;
         setRes(r);
       })
       // keep the last good session on screen, but say it could not refresh
-      .catch(() => alive.current && setError("Couldn't load live sector data."))
+      .catch((e) => alive.current && setError([502, 503, 504].includes(e?.status)
+        ? "The server is starting up. This page keeps trying by itself."
+        : "Couldn't load live sector data."))
       .finally(() => {
         busy.current = false;
         if (alive.current) setLoading(false);
@@ -82,18 +82,24 @@ export function SectorScopeStructureDashboard() {
      market hours, put on the newest 5-minute slot. The full day's history still refreshes every 30 s. */
   const [live, setLive] = useState(null);
   const liveBusy = useRef(false);
+  const liveOkAt = useRef(0);
+  const slotAskedAt = useRef(0);
   const loadLive = useCallback(() => {
     if (liveBusy.current) return;
     liveBusy.current = true;
     apiGet("/api/sector-flux/live")
       .then((l) => {
         if (!alive.current || !l) return;
+        liveOkAt.current = Date.now();
         const cur = shown.current;
-        // a new 5-minute slot has begun: the history needs it before live prices can sit on it
-        if (l.live && cur && l.trade_date === cur.trade_date && l.slot > (cur.latest_slot ?? -1)) load();
-        setLive((p) => (p && p.as_of === l.as_of && p.slot === l.slot && p.live === l.live ? p : l));
+        // a new 5-minute slot (or day) has begun: fetch its history without waiting for the next refresh
+        const behind = cur && (l.trade_date > cur.trade_date || (l.live && l.trade_date === cur.trade_date && l.slot > (cur.latest_slot ?? -1)));
+        if (behind && Date.now() - slotAskedAt.current > NEW_SLOT_MS) { slotAskedAt.current = Date.now(); load(); }
+        const late = (x) => (x.delay_s ?? 0) > DELAYED_S;
+        setLive((p) => (p && p.as_of === l.as_of && p.slot === l.slot && p.live === l.live && p.phase === l.phase && late(p) === late(l) ? p : l));
       })
-      .catch(() => {})            // a missed live tick is fine: the next one comes in a few seconds
+      // one missed live answer is fine; after several, go back to the history rather than show old prices as live
+      .catch(() => { if (alive.current && Date.now() - liveOkAt.current > LIVE_KEEP_MS) setLive(null); })
       .finally(() => { liveBusy.current = false; });
   }, [load]);
 
@@ -115,7 +121,7 @@ export function SectorScopeStructureDashboard() {
       timer = setTimeout(() => {
         if (document.visibilityState === "visible") load();
         schedule();
-      }, pollInterval());
+      }, shown.current ? pollInterval() : FIRST_RETRY_MS);
     };
     schedule();
     const onVisible = () => {
@@ -131,9 +137,16 @@ export function SectorScopeStructureDashboard() {
 
   const shownRes = useMemo(() => withLive(res, live), [res, live]);
   const { data, stocks } = useMemo(() => toPageData(shownRes), [shownRes]);
-  const benchmark = res && res.benchmark ? res.benchmark : undefined;
+  const liveOn = shownRes !== null && live?.live && live.trade_date === res?.trade_date;
+  const benchmark = (liveOn && live.benchmark) || res?.benchmark || undefined;
   const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
   const pastSession = res && res.trade_date && res.trade_date !== today;
+  const feed = useMemo(() => ({
+    phase: shownRes?.phase,
+    asOf: liveOn ? live.as_of : null,
+    delayed: !!liveOn && (live.delay_s ?? 0) > DELAYED_S,
+    offline: !!error,
+  }), [shownRes?.phase, liveOn, live, error]);
 
   return (
     <div className="flex h-screen w-full bg-background text-foreground transition-colors duration-200 overflow-hidden font-sans">
@@ -148,7 +161,7 @@ export function SectorScopeStructureDashboard() {
       <main className="flex-1 flex flex-col min-w-0 bg-background overflow-y-auto pb-16 md:pb-0 relative">
         {pastSession && (
           <div className="mx-4 mt-3 rounded-xl border border-border bg-card px-3 py-2 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-            Market closed · showing the last session, {fmtDay(res.trade_date)}
+            {isMarketOpenIST() ? "No prices for today yet" : "Market closed"} · showing the last session, {fmtDay(res.trade_date)}
           </div>
         )}
         {error && res && (
@@ -163,7 +176,9 @@ export function SectorScopeStructureDashboard() {
           loading={loading && !res}
           error={!res && error ? error : null}
           onRetry={load}
-          marketClosed={!!(res && res.market_closed)}
+          marketClosed={!!shownRes?.market_closed}
+          feed={feed}
+          onStockAction={openStock}
           defaultSkin={theme === "dark" ? "dark" : "light"}
           leading={isCollapsed ? <SidebarExpandButton isCollapsed setIsCollapsed={setIsCollapsed} /> : null}
         />

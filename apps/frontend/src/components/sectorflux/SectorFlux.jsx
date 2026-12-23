@@ -34,7 +34,8 @@ import React, { createContext, Fragment, memo, useCallback, useContext, useEffec
                   without data the page uses its built-in sample, including sample weekly / monthly figures
    other props (all optional)
      loading / error / onRetry      loading skeleton, error card with Retry
-     marketClosed                   true after the close (also assumed once the 15:30 reading is in)
+     marketClosed                   true after the close (also assumed once the 15:30 reading is in, unless feed.phase says otherwise)
+     feed                           { phase: "open" | "auction" | "closed", asOf: ISO time of the newest live price, delayed, offline }
      replayMs                       ms per bar while Sector Flux replays (default 1000)
      currency                       "₹" (LTP column header)
      onStockAction(type, stock, sector)   type "candle" | "chart"
@@ -215,6 +216,12 @@ function spTier(p) {
 }
 /* "15:30" -> "3:30 PM" */
 const to12h = (t) => { const [hh, mm] = t.split(":").map(Number); return `${hh % 12 || 12}:${pad(mm)} ${hh >= 12 ? "PM" : "AM"}`; };
+
+/* ISO time -> "10:17:42 AM" in India time */
+const clockIST = (iso) => {
+  try { return new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true }).format(new Date(iso)).toUpperCase(); }
+  catch (e) { return ""; }
+};
 
 /* live clock in India time; ticks on its own so the page does not re-render every second */
 function Clock() {
@@ -1550,8 +1557,9 @@ function signature(timeline, data) {
   if (!src || !src.length) return "empty";
   const last = hasT ? timeline[timeline.length - 1] : { time: "", data };
   const d = last.data || [];
-  let sum = 0;
-  for (let i = 0; i < d.length; i++) sum += (Number(d[i].change) || 0) * (1 + i);
+  let sum = 0, k = 0;
+  // every frame counts, not only the newest: a repaired earlier reading must reach the chart too
+  (hasT ? timeline : [last]).forEach((f) => (f.data || []).forEach((r) => { sum += (Number(r.change) || 0) * ++k; }));
   return `${hasT ? timeline.length : 0}|${last.time}|${d.length}|${sum.toFixed(4)}`;
 }
 
@@ -2701,7 +2709,7 @@ function Volume() {
 function SectorScope({
   timeline, data, stocks, performance, benchmark, status, error, onRetry,
   sample = false, syncIndex, onIndexChange,
-  onRefresh, refreshMs = 0, staleAfterMs = 120000,
+  onRefresh, refreshMs = 0, staleAfterMs = 120000, late = false,
   onStockAction, onViewAll, onBulkAction,
   sessionEnd = "15:30",
   currency = "₹",
@@ -2998,6 +3006,7 @@ function SectorScope({
   else if (status === "closed") chip = { t: live ? "Closed" : "Replay", cls: "is-replay" };
   else if (!live) chip = { t: "Replay", cls: "is-replay" };
   else if (stale) chip = { t: "Stale", cls: "is-stale" };
+  else if (late) chip = { t: "Delayed", cls: "is-stale" };
   if (demo && chip.t === "Live") chip = { t: "Demo", cls: "is-demo" };
 
   /* ---- misc UI state ---- */
@@ -3049,7 +3058,9 @@ function SectorScope({
   const bench = useMemo(() => {
     const avg = rows.length ? rows.reduce((a, r) => a + r.change, 0) / rows.length : 0;
     const b = benchmark || (demo ? BENCH_DEMO : null);
-    if (!b) return { name: "Sector average", d1: r2(avg), w1: null, m1: null, derived: true };
+    // the index is only known for right now: at an earlier time compare with the sector average of that time,
+    // not a 10:00 sector reading with the index's latest change
+    if (!b || (!demo && safeIdx < N - 1)) return { name: "Sector average", d1: r2(avg), w1: null, m1: null, derived: true };
     const u = demo && N > 1 ? safeIdx / (N - 1) : 1;
     return { name: b.name || "Index", d1: b.d1 != null ? r2(b.d1 * u) : r2(avg), w1: b.w1 != null ? b.w1 : null, m1: b.m1 != null ? b.m1 : null, derived: b.d1 == null };
   }, [benchmark, demo, rows, N, safeIdx]);
@@ -4001,13 +4012,14 @@ function ThemeToggle({ skin, setSkin }) {
   );
 }
 
-function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, replayMs, currency, onStockAction, onViewAll, onBulkAction, loadFonts, skin, setSkin, leading }) {
+function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, feed, replayMs, currency, onStockAction, onViewAll, onBulkAction, loadFonts, skin, setSkin, leading }) {
   const demo = data == null;
 
   /* ---- one data source ---- */
   const sectors = useMemo(() => normalize(data), [data]);
   const latest = Math.max(0, ...sectors.map((s) => s.series.length - 1));
-  const closed = !!marketClosed || latest >= LAST;
+  const phase = feed && feed.phase;
+  const closed = phase ? phase === "closed" : !!marketClosed || latest >= LAST;
 
   /* stocks of a sector at a slot: from the stocks prop, or the built-in sample. Each answer is worked out once
      and remembered, so moving the timeline or opening a tab never recomputes a whole day */
@@ -4206,7 +4218,13 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
   const isLive = cursor === latest;
   const status = demo ? ["Demo", "var(--warn)", "Built-in sample data, not live prices"]
     : !isLive ? ["Replay", "var(--ink-3)", `Showing ${TIMES[cursor]}`]
-    : closed ? ["Post-close", "var(--dn)", "The session has closed"] : ["Live", "var(--up)", "Following the newest reading"];
+    : closed ? ["Post-close", "var(--dn)", "The session has closed"]
+    : feed && feed.offline ? ["Reconnecting", "var(--warn)", "The server did not answer; showing the last data received"]
+    : feed && feed.delayed ? ["Delayed", "var(--warn)", `Newest price: ${clockIST(feed.asOf)}`]
+    : phase === "auction" ? ["Closing auction", "var(--warn)", "Regular trading in F&O stocks ends at 15:15, so prices pause. The auction sets the closing price by 15:35."]
+    : ["Live", "var(--up)", feed && feed.asOf ? `Newest price: ${clockIST(feed.asOf)}` : "Following the newest reading"];
+  // the newest slot is named after its first minute (10:15 covers 10:15-10:19): show the price's own time instead
+  const ltpTime = isLive && !closed && feed && feed.asOf ? clockIST(feed.asOf) : to12h(TIMES[cursor]);
 
   return (
     <>
@@ -4245,7 +4263,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
                 <span className="sp-b-dn">{spDn} down<FaI k="down" /></span>
               </div>
               <div className="sp-item"><FaI k="sort" /> Sorted by change % (high to low)</div>
-              <div className="sp-item"><FaI k="clock" /> LTP <span className="sp-ltp">{to12h(TIMES[cursor])}</span></div>
+              <div className="sp-item"><FaI k="clock" /> LTP <span className="sp-ltp">{ltpTime}</span></div>
             </div>
           </div>
           {spGroups.map(([title, list, k]) => (list.length > 0 || spMost[k] > 0) && (
@@ -4287,7 +4305,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, r
       {/* ---------- the original Sector Scope page, all five tabs ---------- */}
       <div className="sx-scope" ref={scopeRef}>
         {!showScope ? <div className="sx-scope-wait" role="status" aria-label="Loading Sector Scope"><span>Loading Sector Scope…</span></div> : <SectorScopeApp timeline={scopeTimeline} stocks={scopeStocks} performance={performance} benchmark={benchmark}
-          status={!demo && closed ? "closed" : undefined} sample={demo} sessionEnd={TIMES[latest]} currency={currency} theme={scopeTheme}
+          status={!demo && closed ? "closed" : undefined} staleAfterMs={phase === "auction" ? 0 : 120000} late={!!(feed && (feed.delayed || feed.offline))} sample={demo} sessionEnd={TIMES[latest]} currency={currency} theme={scopeTheme}
           onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} bootHash={bootHash} />}
       </div>
       <BackTop pageRef={pageTopRef} cardsRef={cardsRef} scopeRef={scopeRef} originRef={backOrigin} />
@@ -4395,7 +4413,7 @@ function BackTop({ pageRef, cardsRef, scopeRef, originRef }) {
 
 /* ------------------------------ shell: theme, fonts, loading / error / empty ------------------------------ */
 
-export default function SectorFlux({ data, stocks, performance, benchmark, loading = false, error = null, onRetry, marketClosed = false, replayMs = 1000, currency = "₹",
+export default function SectorFlux({ data, stocks, performance, benchmark, loading = false, error = null, onRetry, marketClosed = false, feed = null, replayMs = 1000, currency = "₹",
   onStockAction, onViewAll, onBulkAction, loadFonts = true, defaultSkin = "auto", leading = null }) {
   /* the viewer's own choice wins; without one, the host app's theme (defaultSkin) */
   const [skin, setSkinState] = useState(() => {
@@ -4437,7 +4455,7 @@ export default function SectorFlux({ data, stocks, performance, benchmark, loadi
       </div></div>
     );
   } else {
-    body = <SectorFluxInner data={data} stocks={stocks} performance={performance} benchmark={benchmark} marketClosed={marketClosed} replayMs={replayMs} currency={currency}
+    body = <SectorFluxInner data={data} stocks={stocks} performance={performance} benchmark={benchmark} marketClosed={marketClosed} feed={feed} replayMs={replayMs} currency={currency}
       onStockAction={onStockAction} onViewAll={onViewAll} onBulkAction={onBulkAction} loadFonts={loadFonts} skin={skin} setSkin={setSkin} leading={leading} />;
   }
   const fullPage = !loading && !error && !(Array.isArray(data) && data.length === 0);

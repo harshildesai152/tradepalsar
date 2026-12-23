@@ -1,6 +1,9 @@
 """Sector Flux grid: 5-minute slots, % vs previous close, forward fill, sector average."""
 from datetime import datetime
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from app.engine.sector_flux import SLOTS, TIMES, build_sector_flux, slot_of
 
@@ -88,3 +91,168 @@ def test_live_snapshot_continues_the_series_and_keeps_membership():
     assert "ZZZ" not in snap["stocks"]
     assert snap["sectors"]["IT"] == {"change": 2.0, "advancing": 2, "declining": 0, "count": 2}
     assert snap["sectors"]["BANK"]["count"] == 1
+
+
+def test_session_phases_follow_the_closing_auction():
+    from app.engine.sector_flux import session_phase
+
+    got = [session_phase(_t(h, m)) for h, m in ((9, 14), (9, 15), (15, 14), (15, 15), (15, 34), (15, 35))]
+    assert got == ["pre", "open", "open", "auction", "auction", "closed"]
+
+
+def test_closing_price_is_the_auction_price_unless_it_is_broken():
+    from app.engine.sector_flux import closing_prices
+
+    late = [(m, 100.0) for m in (10, 11, 12, 13, 14)]
+    rows = [("AAA", _t(15, m), c) for m, c in late] + [("AAA", _t(15, 34), 101.5)]
+    rows += [("BBB", _t(15, m), c) for m, c in late] + [("BBB", _t(15, 34), 10150.0)]   # paise
+    assert closing_prices(reversed(rows)) == {"AAA": 101.5, "BBB": 100.0}
+
+
+def test_pick_base_prefers_the_exchange_and_survives_a_split():
+    from app.engine.sector_flux import pick_base
+
+    assert pick_base(101, 100, 99.6) == 100        # the exchange's own close
+    assert pick_base(101, None, 99.6) == 99.6      # none known: the stored one
+    assert pick_base(505, 500, 1000) == 500        # 1:1 bonus: stored close is unadjusted
+    assert pick_base(80, 78, 100) == 78            # demerger, inside the 35% guard
+    assert pick_base(101, 10000, 99.6) == 99.6     # quote in paise
+    assert pick_base(101, 108, 100) == 100         # stale quote, stored one is nearer the open
+    assert pick_base(500, None, 1000) == 500       # nothing usable: the day's open
+
+
+def test_volume_ratio_compares_with_the_same_time_of_day():
+    from app.engine.sector_flux import volume_curve
+
+    # a normal day: 60% by 09:19, 80% by 09:24, the rest at 15:30
+    curve = volume_curve([(_t(9, 15), 60), (_t(9, 20), 20), (_t(15, 30), 20)])
+    assert curve[0] == 0.6 and curve[1] == 0.8 and curve[-1] == 1.0
+    rows = [("AAA", _t(9, m), 100, 100, 120) for m in range(15, 20)]       # 600 of 1000 by 09:19
+    out = build_sector_flux(rows, {"AAA": 100}, SECTOR, avg_volume={"AAA": 1000}, curve=curve)
+    assert out["stocks"]["IT"][0]["volume_ratio"] == [1.0]                 # normal, not 0.6x
+    # the newest slot is one minute old: only a fifth of it is expected so far
+    rows.append(("AAA", _t(9, 20), 100, 100, 40))
+    out = build_sector_flux(rows, {"AAA": 100}, SECTOR, avg_volume={"AAA": 1000}, curve=curve)
+    assert out["stocks"]["IT"][0]["volume_ratio"] == [1.0, 1.0]
+    assert volume_curve([]) is None
+
+
+# --- the routes, on a real (SQLite) database -----------------------------------------------
+
+
+class _Book:
+    def __init__(self, day, candles):
+        self.trading_date, self._c = day, candles
+
+    def minutes_after(self, t):
+        return [c for c in self._c if c.end.time() > t]
+
+
+@pytest.fixture
+def flux_app(tmp_path, monkeypatch):
+    """App with only the dashboard router: yesterday + this morning in the DB, one more
+    minute in RAM, clock fixed at 09:26 on 4 Dec 2026."""
+    import asyncio
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    import app.api.routes.dashboard as dash
+    from app.db import models, repository
+    from app.models.domain import Candle
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/t.db")
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+
+    def row(day, h, m, close, vol=10.0):
+        start = datetime(2026, 12, day, h, m)  # noqa: DTZ001 -- SQLite holds naive IST
+        return models.Candle1m(symbol="AAA", trade_date=start.date(), start=start, open=close,
+                               high=close, low=close, close=close, volume=vol)
+
+    async def seed():
+        async with engine.begin() as c:
+            await c.run_sync(models.Base.metadata.create_all)
+        async with sm() as s:
+            s.add_all([row(3, 15, 14, 99.0), row(3, 15, 34, 100.0), row(4, 9, 15, 101.0), row(4, 9, 20, 102.0)])
+            await s.commit()
+
+    asyncio.run(seed())
+    monkeypatch.setattr(dash, "get_sessionmaker", lambda: sm)
+    monkeypatch.setattr(repository, "get_sessionmaker", lambda: sm)
+    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED"):
+        monkeypatch.setattr(dash, name, {})
+    monkeypatch.setattr(dash, "_SF_LOCK", None)
+    monkeypatch.setattr(dash, "_SF_REFRESH", None)
+
+    clock = {"now": _t(9, 26)}
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"]
+
+    monkeypatch.setattr(dash, "datetime", Clock)
+    ram = Candle(symbol="AAA", start=_t(9, 25), end=_t(9, 26), open=103, high=103, low=103, close=103, volume=10)
+    quotes = {"AAA": {"ltp": 104.0, "close": 100.4, "as_of": _t(9, 26)}}
+    app = FastAPI()
+    app.include_router(dash.router, prefix="/api")
+    app.state.orchestrator = SimpleNamespace(
+        instruments=[SimpleNamespace(symbol="AAA", sector="IT", name="Aaa Ltd")],
+        books={"AAA": _Book(_t(9, 25).date(), [ram])}, index_pct={"NIFTY 50": 0.5},
+        state=SimpleNamespace(updated_at=_t(9, 26)), last_prices={}, last_candle_at=None)
+    app.state.data_source = SimpleNamespace(
+        live_stock_quotes=lambda: quotes, ws_health=lambda: {"stock_tick_lag_s": 12.0})
+    with TestClient(app) as client:
+        yield SimpleNamespace(client=client, clock=clock, quotes=quotes, dash=dash, app=app)
+
+
+def _restart(f):
+    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED"):
+        getattr(f.dash, name).clear()
+
+
+def test_history_uses_ram_minutes_official_close_and_etag(flux_app):
+    r = flux_app.client.get("/api/sector-flux")
+    body = r.json()
+    st = body["stocks"]["IT"][0]
+    assert body["latest_slot"] == 2 and st["ltp"] == [101, 102, 103]       # 09:25 is only in RAM
+    assert st["prev_close"] == 100.4 and st["change"][-1] == 2.59
+    assert body["phase"] == "open" and body["market_closed"] is False
+    assert body["benchmark"] == {"name": "NIFTY 50", "d1": 0.5}
+    again = flux_app.client.get("/api/sector-flux", headers={"If-None-Match": r.headers["etag"]})
+    assert again.status_code == 304 and not again.content
+
+
+def test_live_point_reports_the_exchange_time(flux_app):
+    live = flux_app.client.get("/api/sector-flux/live").json()
+    assert live["live"] and live["slot"] == 2 and live["delay_s"] == 12
+    assert live["stocks"]["AAA"] == {"ltp": 104.0, "change": 3.59}
+    assert live["benchmark"]["d1"] == 0.5
+
+
+def test_the_base_survives_the_close_and_a_restart(flux_app):
+    assert flux_app.client.get("/api/sector-flux").json()["stocks"]["IT"][0]["prev_close"] == 100.4
+    _restart(flux_app)
+    flux_app.quotes.clear()                       # evening: no quotes any more
+    flux_app.clock["now"] = _t(18, 0)
+    body = flux_app.client.get("/api/sector-flux").json()
+    assert body["stocks"]["IT"][0]["prev_close"] == 100.4 and body["market_closed"] is True
+    _restart(flux_app)                            # next morning, before the open
+    flux_app.clock["now"] = datetime(2026, 12, 5, 8, 0, tzinfo=IST)
+    body = flux_app.client.get("/api/sector-flux").json()
+    assert body["trade_date"] == "2026-12-04" and body["stocks"]["IT"][0]["prev_close"] == 100.4
+
+
+def test_a_quote_after_the_auction_never_becomes_the_base(flux_app):
+    flux_app.clock["now"] = _t(15, 36)
+    flux_app.quotes["AAA"]["close"] = 104.0       # the field now holds today's close
+    live = flux_app.client.get("/api/sector-flux/live").json()
+    assert live["live"] and live["slot"] == 75 and live["phase"] == "closed"
+    assert live["stocks"]["AAA"]["change"] == 4.0          # vs 100.0, yesterday's auction price
+
+
+def test_starting_server_says_so_instead_of_an_empty_board(flux_app):
+    flux_app.app.state.orchestrator.instruments = []
+    assert flux_app.client.get("/api/sector-flux").status_code == 503
+    assert flux_app.client.get("/api/sector-flux?date=nope").status_code == 400

@@ -12,22 +12,33 @@ reading (forward fill); before its first candle it has none.
 
 Stock change  = close / previous-session close - 1, in %.
 
+Previous close: the exchange's official one (streamed on the live quote) when it is
+known, else the stored closing price of the session before (``closing_prices``).
+See ``pick_base`` for how the two are checked against the day's open.
+
 Data guards (live data can carry broken points, e.g. a price in paise next to
 rupees, which showed sectors at +13,598%):
   * a 1-minute close more than 40% away from that stock's median close of the
     day is ignored;
-  * the previous close is used only if the day's first open is within 35% of it
+  * a previous close is used only if the day's first open is within 35% of it
     (NSE F&O stocks do not gap that far; a split or a broken close would) --
     otherwise the stock's change runs from its first open of the day.
 Sector change = plain average of its stocks' changes at that slot (Part 1:
                 "sector strength = avg % change of its F&O stocks"), over the
                 stocks that have a reading.
+Volume ratio  = volume so far / the volume normally done by this time of day
+                (average full-day volume x the market's usual volume curve).
+
+Session (F&O stocks, since 3 Aug 2026): continuous trading 09:15-15:15, then the
+closing auction 15:15-15:35, which sets the official closing price. That price
+prints after 15:30 and lands in the last slot.
 
 Pure functions only: the route loads the rows, this module does the maths.
 """
 
 from __future__ import annotations
 
+from array import array
 from collections import defaultdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -44,19 +55,129 @@ TIMES = [f"{(OPEN_MIN + i * SLOT_MIN) // 60:02d}:{(OPEN_MIN + i * SLOT_MIN) % 60
 
 _IST_OFFSET_MIN = 330          # IST is a fixed UTC+05:30 (no daylight saving)
 
+AUCTION_START = 15 * 60 + 15   # continuous trading in F&O stocks ends, closing auction begins
+AUCTION_END = 15 * 60 + 35     # the closing price is out
+LIVE_END = 15 * 60 + 40        # last minute prices are still accepted (late prints)
+AUCTION_BAND = 0.03            # the auction price is limited to +-3% of its reference price
+MINUTES = LIVE_END - OPEN_MIN + 1
 
-def slot_of(start: datetime) -> int | None:
-    """Slot index of a 1-minute candle by its start time (IST); None outside the session.
+
+def session_phase(now: datetime) -> str:
+    """"pre" | "open" | "auction" | "closed" by IST wall clock (weekday not considered)."""
+    m = now.hour * 60 + now.minute
+    if m < OPEN_MIN:
+        return "pre"
+    if m < AUCTION_START:
+        return "open"
+    return "auction" if m < AUCTION_END else "closed"
+
+
+def _minute_of(start: datetime) -> int:
+    """Minutes since 09:15 IST (negative before the open).
 
     Aware times (Postgres) use plain arithmetic on the epoch minute -- astimezone() per
     row was the slowest part of a full-day fold. Naive times are already IST (SQLite)."""
     if start.tzinfo is not None:
-        mins = (int(start.timestamp()) // 60 + _IST_OFFSET_MIN) % 1440 - OPEN_MIN
-    else:
-        mins = start.hour * 60 + start.minute - OPEN_MIN
-    if mins < 0:
+        return (int(start.timestamp()) // 60 + _IST_OFFSET_MIN) % 1440 - OPEN_MIN
+    return start.hour * 60 + start.minute - OPEN_MIN
+
+
+def slot_of(start: datetime) -> int | None:
+    """Slot index of a 1-minute candle by its start time (IST); None before the open."""
+    mins = _minute_of(start)
+    return None if mins < 0 else min(SLOTS - 1, mins // SLOT_MIN)
+
+
+class DayGrid:
+    """One session's 1-minute open / close / volume per stock, in flat arrays.
+
+    A full day of ~210 stocks is about 2 MB here, against tens of MB as rows, so it
+    can stay in memory and take only the newest minutes on each refresh. Writing a
+    minute again replaces it (a repaired candle wins). 0.0 = no candle."""
+
+    __slots__ = ("open", "close", "volume", "newest")
+
+    def __init__(self) -> None:
+        self.open: dict[str, array] = {}
+        self.close: dict[str, array] = {}
+        self.volume: dict[str, array] = {}
+        self.newest = -1                       # newest minute held by any stock
+
+    def add_rows(self, rows) -> None:
+        """rows: iterable of (symbol, start, open, close, volume), any order."""
+        for symbol, start, open_, close, volume in rows:
+            if not close or close <= 0:
+                continue
+            m = _minute_of(start)
+            if m < 0:
+                continue
+            m = min(MINUTES - 1, m)
+            if symbol not in self.close:
+                self.open[symbol] = array("d", bytes(8 * MINUTES))
+                self.volume[symbol] = array("d", bytes(8 * MINUTES))
+                self.close[symbol] = array("d", bytes(8 * MINUTES))
+            self.open[symbol][m] = open_ or 0.0
+            self.close[symbol][m] = close
+            self.volume[symbol][m] = volume or 0.0
+            if m > self.newest:
+                self.newest = m
+
+
+def closing_prices(rows) -> dict[str, float]:
+    """{symbol: closing price} of a session, from its late (symbol, start, close) rows.
+
+    The last price is the closing auction's when it was recorded. One broken last tick
+    must not become the whole next day's baseline, so it is used only within the
+    auction's own 3% band of the median of the last five closes; else that median."""
+    tail: dict[str, list[tuple[datetime, float]]] = defaultdict(list)
+    for symbol, start, close in rows:
+        if close and close > 0:
+            tail[symbol].append((start, float(close)))
+    out = {}
+    for symbol, points in tail.items():
+        points.sort(key=lambda p: p[0])
+        last5 = sorted(c for _, c in points[-5:])
+        mid, last = last5[len(last5) // 2], points[-1][1]
+        out[symbol] = last if abs(last / mid - 1) <= AUCTION_BAND else mid
+    return out
+
+
+def pick_base(day_open: float, official: float | None, stored: float | None) -> float:
+    """The price a stock's change is measured from: its previous close.
+
+    official: the exchange's own; stored: our candles' close of the session before.
+    When they differ by more than 5% it is a corporate action (the exchange adjusts,
+    stored candles do not) or a bad quote; the one nearer today's open is in the
+    scale the stock trades in today. Neither usable: the day's open."""
+    def usable(b):
+        return bool(b) and b > 0 and abs(day_open / b - 1) <= MAX_GAP
+
+    if usable(official):
+        if not stored or stored <= 0 or abs(official / stored - 1) <= 0.05:
+            return official
+        if abs(day_open / official - 1) <= abs(day_open / stored - 1):
+            return official
+    return stored if usable(stored) else day_open
+
+
+def volume_curve(by_minute) -> list[float] | None:
+    """Share of a normal day's trading done by the end of each slot (0..1).
+
+    by_minute: iterable of (start, traded value) over earlier sessions. Trading is heavy
+    at the open and near the close, so "half the day gone" is not "half the volume"."""
+    per_slot = [0.0] * SLOTS
+    for start, value in by_minute:
+        s = slot_of(start)
+        if s is not None and value and value > 0:
+            per_slot[s] += float(value)
+    total = sum(per_slot)
+    if total <= 0:
         return None
-    return min(SLOTS - 1, mins // SLOT_MIN)
+    out, run = [], 0.0
+    for v in per_slot:
+        run += v
+        out.append(run / total)
+    return out
 
 
 def build_sector_flux(
@@ -65,80 +186,82 @@ def build_sector_flux(
     sector_of: dict[str, str],
     names: dict[str, str] | None = None,
     avg_volume: dict[str, float] | None = None,
+    official: dict[str, float] | None = None,
+    curve: list[float] | None = None,
 ) -> dict:
-    """Fold 1-minute rows into the 5-minute grid.
+    """Fold 1-minute candles into the 5-minute grid.
 
-    rows       iterable of (symbol, start, open, close, volume), any order
-    prev_close {symbol: previous session close}; a stock without one falls back
-               to its first open of the day (its change then runs from the open)
-    sector_of  {symbol: sector}; rows of other symbols are ignored
+    rows       a DayGrid, or an iterable of (symbol, start, open, close, volume)
+    prev_close {symbol: stored closing price of the session before}
+    official   {symbol: the exchange's previous close} (optional, preferred)
+    sector_of  {symbol: sector}; other symbols are ignored
     names      {symbol: company name} (optional)
     avg_volume {symbol: average full-day volume of recent sessions} (optional)
+    curve      ``volume_curve`` of recent sessions (optional; without it no ratio)
 
     Returns {"times", "latest_slot", "sectors": [...], "stocks": {sector: [...]}}.
     Every array runs from slot 0 to ``latest_slot`` inclusive.
     """
-    names = names or {}
-    avg_volume = avg_volume or {}
+    names, avg_volume, official = names or {}, avg_volume or {}, official or {}
+    if isinstance(rows, DayGrid):
+        grid = rows
+    else:
+        grid = DayGrid()
+        grid.add_rows(rows)
 
-    close_at: dict[str, dict[int, float]] = defaultdict(dict)
-    vol_at: dict[str, dict[int, float]] = defaultdict(lambda: defaultdict(float))
-    first: dict[str, tuple[datetime, float]] = {}
-    last_start: dict[str, datetime] = {}
-
-    rows = [r for r in rows if r[0] in sector_of and r[3] and r[3] > 0]
-    by_sym: dict[str, list[float]] = defaultdict(list)
-    for r in rows:
-        by_sym[r[0]].append(float(r[3]))
-    median = {}
-    for sym, closes in by_sym.items():
-        closes.sort()
-        median[sym] = closes[len(closes) // 2]
-
-    for symbol, start, open_, close, volume in rows:
-        mid = median[symbol]
-        if abs(float(close) / mid - 1) > MAX_POINT_DEV:      # a broken point, not a price
+    folded = {}          # symbol -> (close per slot, volume per slot, first open)
+    for symbol, closes in list(grid.close.items()):
+        if symbol not in sector_of:
             continue
-        s = slot_of(start)
-        if s is None:
+        seen = sorted(c for c in closes if c > 0)
+        if not seen:
             continue
-        # the last candle of a slot wins, whatever order the rows came in
-        prev = last_start.get((symbol, s))
-        if prev is None or start >= prev:
-            close_at[symbol][s] = float(close)
-            last_start[(symbol, s)] = start
-        vol_at[symbol][s] += float(volume or 0.0)
-        o = float(open_) if open_ and abs(float(open_) / mid - 1) <= MAX_POINT_DEV else float(close)
-        if symbol not in first or start < first[symbol][0]:
-            first[symbol] = (start, o)
+        mid = seen[len(seen) // 2]
+        opens, volumes = grid.open[symbol], grid.volume[symbol]
+        slots, vols, day_open = {}, defaultdict(float), None
+        for m in range(grid.newest + 1):
+            c = closes[m]
+            if c <= 0 or abs(c / mid - 1) > MAX_POINT_DEV:       # none, or a broken point
+                continue
+            s = min(SLOTS - 1, m // SLOT_MIN)
+            slots[s] = c                                          # the slot's last candle wins
+            vols[s] += volumes[m]
+            if day_open is None:
+                o = opens[m]
+                day_open = o if o > 0 and abs(o / mid - 1) <= MAX_POINT_DEV else c
+        if slots:
+            folded[symbol] = (slots, vols, day_open)
 
-    if not close_at:
+    if not folded:
         return {"times": TIMES, "latest_slot": -1, "sectors": [], "stocks": {}}
 
-    latest = max(max(m) for m in close_at.values())
+    latest = max(max(slots) for slots, _, _ in folded.values())
     n = latest + 1
 
+    # volume normally done by the end of each slot; the newest slot is still filling,
+    # so only the minutes it has are counted
+    expected = None
+    if curve:
+        expected = list(curve[:n])
+        if latest < SLOTS - 1:
+            done = min(SLOT_MIN, grid.newest - latest * SLOT_MIN + 1) / SLOT_MIN
+            before = expected[latest - 1] if latest else 0.0
+            expected[latest] = before + (expected[latest] - before) * done
+
     stocks_by_sector: dict[str, list[dict]] = defaultdict(list)
-    for symbol, slots in close_at.items():
-        day_open = first[symbol][1]
-        base = prev_close.get(symbol)
-        if not base or base <= 0 or abs(day_open / base - 1) > MAX_GAP:
-            base = day_open                                   # no usable previous close
-        if not base:
-            continue
-        ltp, chg, cum = [], [], []
+    for symbol, (slots, vols, day_open) in folded.items():
+        base = pick_base(day_open, official.get(symbol), prev_close.get(symbol))
+        avg = avg_volume.get(symbol)
+        ltp, chg, cum, ratio = [], [], [], []
         last_c, total = None, 0.0
         for i in range(n):
-            if i in slots:
-                last_c = slots[i]
-            total += vol_at[symbol].get(i, 0.0)
-            if last_c is None:
-                ltp.append(None)
-                chg.append(None)
-            else:
-                ltp.append(round(last_c, 2))
-                chg.append(round((last_c / base - 1) * 100, 2))
+            last_c = slots.get(i, last_c)
+            total += vols.get(i, 0.0)
+            ltp.append(None if last_c is None else round(last_c, 2))
+            chg.append(None if last_c is None else round((last_c / base - 1) * 100, 2))
             cum.append(int(total))
+            normal = avg * expected[i] if avg and expected else 0.0
+            ratio.append(round(total / normal, 2) if normal > 0 else None)
         row = {
             "symbol": symbol,
             "name": names.get(symbol, ""),
@@ -147,8 +270,10 @@ def build_sector_flux(
             "change": chg,
             "volume": cum,
         }
-        if avg_volume.get(symbol):
-            row["avg_volume"] = int(avg_volume[symbol])
+        if avg:
+            row["avg_volume"] = int(avg)
+            if expected:
+                row["volume_ratio"] = ratio
         stocks_by_sector[sector_of[symbol]].append(row)
 
     sectors = []
