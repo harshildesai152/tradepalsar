@@ -95,10 +95,13 @@ def test_walls_follow_spot_and_say_what_they_do():
     assert p["call_wall"]["state"][-1] == "build" and p["put_wall"]["state"][-1] == "unwind"
     still = chain(**{f"s{s}": (115, [10, 50, 1000], [1, 700, 1]) for s in range(1, 9)})
     assert payload(still)["call_wall"]["state"][-1] == "hold"
+    assert p["atm"][-1] == 110                                    # 115 is as near to 120: the lower one
     # spot on a strike belongs to both sides, spot outside the chain never fails
     assert payload(chain(s1=(110, [9, 99, 1], [1, 99, 9])))["call_wall"]["strike"][1] == 110
-    assert payload(chain(s1=(500, [9, 99, 1], [1, 99, 9])))["call_wall"]["strike"][1] == 120
-    assert payload(chain(s1=(1, [9, 99, 1], [1, 99, 9])))["put_wall"]["strike"][1] == 100
+    p = payload(chain(s1=(500, [9, 99, 1], [1, 99, 9])))
+    assert p["call_wall"]["strike"][1] == 120 and p["atm"][1] == 120
+    p = payload(chain(s1=(1, [9, 99, 1], [1, 99, 9])))
+    assert p["put_wall"]["strike"][1] == 100 and p["atm"][1] == 100
 
 
 def test_max_pain_equals_the_definition():
@@ -259,11 +262,16 @@ def page(tmp_path, monkeypatch):
 
 
 def test_a_day_on_the_page(page):
+    from app.services.oi_buildup import _chains
+
     # before the open: yesterday, and asked again right at 09:15
     page.now = at(9, 10)
     r = page.get().json()
     assert (r["state"], r["trade_date"], r["poll_s"]) == ("pre_open", "2026-12-22", 310)
     assert not r["open_known"] and r["times"][-1] == "15:40"
+    page.now = at(9, 14, 50)                     # the answer must be stale when the page asks again
+    assert page.get().json()["poll_s"] == 20
+    assert all(c.expires - c.built < 20 for c in _chains.values())
 
     # live: stored buckets, the forming one from the stream, change since yesterday's close
     page.now = at(10, 1, 30)

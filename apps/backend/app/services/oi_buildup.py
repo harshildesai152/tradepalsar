@@ -172,7 +172,8 @@ async def _refresh(source, orch, c: _Chain) -> None:
     c.etag = f'"{hashlib.sha256(c.body).hexdigest()[:16]}"'
     c.built = _mono.monotonic()
     if not c.pending:                                # else a bucket arrived meanwhile: refresh again
-        c.expires = c.built + (_TTL_LIVE_S if meta["poll_s"] <= 15 else 30.0)
+        # Never past the moment the page is told to come back (09:15 above all).
+        c.expires = c.built + (_TTL_LIVE_S if meta["poll_s"] <= 15 else min(30.0, meta["poll_s"] - 1))
 
 
 async def _load_day(c: _Chain, now: datetime) -> None:

@@ -361,6 +361,12 @@ def to_json(day: ChainDay, live: tuple[int, float, list] | None, quote: dict | N
             out["state"].append("build" if move > oi * WALL_MOVE else "unwind" if move < -oi * WALL_MOVE else "hold")
         return out
 
+    def nearest(spot: float) -> float | int:
+        i = bisect_left(day.strikes, spot)
+        if i and (i == len(strikes) or spot - strikes[i - 1] <= strikes[i] - spot):
+            i -= 1
+        return strikes[i]
+
     spot = [round(s.spot, 2) if s.spot_known else None for s in slots]
     pcr = [round(s.total_put / s.total_call, 4) if s.total_call else None for s in slots]
     calls = [since_open(s.total_call, slots[0].total_call) for s in slots]
@@ -371,6 +377,7 @@ def to_json(day: ChainDay, live: tuple[int, float, list] | None, quote: dict | N
         "live_slot": live_slot,
         "open_known": known,
         "strikes": strikes,
+        "atm": [nearest(s.spot) for s in slots],
         "real": [int(s.real) for s in slots],
         "spot": spot,
         "spot_change": [moved(v, prev.get("spot"), 2) for v in spot],
