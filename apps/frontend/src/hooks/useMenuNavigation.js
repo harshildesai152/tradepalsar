@@ -34,6 +34,10 @@ let lastPrefetch = 0;
  * - `go(href)` marks the clicked item as pending right away (before the next
  *   page has loaded) and navigates inside a transition, so `pendingHref`
  *   stays set until the new page is on screen.
+ * - `go(href, onSamePage)`: Trade Chat and News open inside the current page
+ *   without changing its path, so a click on the page's own menu item has
+ *   nowhere to navigate. `onSamePage` runs then, to switch the page back to
+ *   its main view.
  * - All menu routes are prefetched once the browser is idle.
  */
 export function useMenuNavigation() {
@@ -72,9 +76,17 @@ export function useMenuNavigation() {
   useEffect(() => () => clearTimeout(safety.current), []);
 
   const go = useCallback(
-    (href) => {
+    (href, onSamePage) => {
       const [path, query] = href.split("?");
-      if (path === pathname && !query) return;
+      if (path === pathname && !query) {
+        if (!onSamePage) return;
+        onSamePage();
+        // Drop a leftover ?tab=... so a refresh keeps the main view.
+        if (new URLSearchParams(window.location.search).has("tab")) {
+          window.history.replaceState(null, "", path);
+        }
+        return;
+      }
       setTarget(href);
       clearTimeout(safety.current);
       // Never leave an item spinning if a navigation is dropped.

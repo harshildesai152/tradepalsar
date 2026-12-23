@@ -4,7 +4,9 @@ import { cn } from "@/lib/utils";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 
 // The mobile bottom tab bar used by the main dashboards. The active tab is
-// supplied by the caller; all three tabs navigate via the router.
+// supplied by the caller; all three tabs navigate via the router. Pages that
+// can show Trade Chat / News inside themselves pass `onReselect` to return to
+// their main view when their own tab is tapped.
 const ITEMS = [
   {
     id: "Dashboard",
@@ -39,7 +41,7 @@ const ITEMS = [
   },
 ];
 
-export function MobileBottomNav({ activeId }) {
+export function MobileBottomNav({ activeId, onReselect }) {
   // Instant tap feedback + background prefetch (same as the sidebar).
   const { go, pendingHref } = useMenuNavigation();
   return (
@@ -51,7 +53,7 @@ export function MobileBottomNav({ activeId }) {
           <button
             key={item.id}
             type="button"
-            onClick={() => go(item.href)}
+            onClick={() => go(item.href, onReselect)}
             aria-busy={isLoading || undefined}
             className={cn(
               "flex flex-col items-center justify-center gap-0.5 py-1 text-[10px] font-extrabold cursor-pointer transition-all duration-150 flex-1 active:scale-95",

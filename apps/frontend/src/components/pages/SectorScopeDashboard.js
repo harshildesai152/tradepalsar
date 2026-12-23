@@ -174,7 +174,7 @@ export function SectorScopeDashboard() {
 
         {/* Footer removed */}
 
-        <MobileBottomNav activeId="Scanners" />
+        <MobileBottomNav activeId="Scanners" onReselect={() => setActiveSidebarTab("Scanners")} />
       </main>
 
     </div>

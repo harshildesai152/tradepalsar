@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 
@@ -18,6 +19,9 @@ const ITEM_HREF = {
   Account: "/account",
   Ops: "/ops",
 };
+
+// Pages that show Trade Chat and News inside themselves (no page change).
+const IN_PAGE_TAB_ROUTES = ["/oianalytics", "/signals", "/sectorscope", "/cz"];
 
 /**
  * Round ">>" button that brings a collapsed menu back. The shared Header shows
@@ -64,6 +68,10 @@ export function Sidebar({
 }) {
   // Instant click feedback + background prefetch of every menu page.
   const { go, pendingHref } = useMenuNavigation();
+  const pathname = usePathname();
+  const opensTabsInPage = IN_PAGE_TAB_ROUTES.includes(pathname);
+  // Trade Chat / News is covering this page's own content.
+  const isInPageTabOpen = activeSidebarTab === "Tip Chat" || activeSidebarTab === "News";
   const [time, setTime] = useState("");
   const [isMarketOpen, setIsMarketOpen] = useState(false);
   const [isOiDropdownOpen, setIsOiDropdownOpen] = useState(
@@ -158,14 +166,14 @@ export function Sidebar({
       label: "OI ANALYTICS",
       number: "01",
       onClick: () => {
-        if (currentPage === "oianalytics" || currentPage === "buildup") {
+        if ((currentPage === "oianalytics" || currentPage === "buildup") && !isInPageTabOpen) {
           const nextState = !isOiDropdownOpen;
           setIsOiDropdownOpen(nextState);
           localStorage.setItem("sidebar_oi_open", String(nextState));
         } else {
           setIsOiDropdownOpen(true);
           localStorage.setItem("sidebar_oi_open", "true");
-          go("/oianalytics");
+          go("/oianalytics", () => setActiveSidebarTab("OI Analytics"));
         }
       },
       icon: (active) => (
@@ -196,14 +204,14 @@ export function Sidebar({
       label: "Sector Overview",
       number: "02",
       onClick: () => {
-        if (currentPage === "sectorscope" || currentPage === "spstructure" || currentPage === "sectorscopestructure") {
+        if ((currentPage === "sectorscope" || currentPage === "spstructure" || currentPage === "sectorscopestructure") && !isInPageTabOpen) {
           const nextState = !isSpDropdownOpen;
           setIsSpDropdownOpen(nextState);
           localStorage.setItem("sidebar_sp_open", String(nextState));
         } else {
           setIsSpDropdownOpen(true);
           localStorage.setItem("sidebar_sp_open", "true");
-          go("/sectorscope");
+          go("/sectorscope", () => setActiveSidebarTab("Scanners"));
         }
       },
       icon: (active) => (
@@ -328,7 +336,7 @@ export function Sidebar({
       label: "TRADE CHAT",
       number: "07",
       onClick: () => {
-        if (["oianalytics", "signals", "sectorscope", "cz"].includes(currentPage)) {
+        if (opensTabsInPage) {
           setActiveSidebarTab("Tip Chat");
         } else {
           go("/oianalytics?tab=Tip Chat");
@@ -379,7 +387,7 @@ export function Sidebar({
       label: "NEWS",
       number: "09",
       onClick: () => {
-        if (["oianalytics", "signals", "sectorscope", "cz"].includes(currentPage)) {
+        if (opensTabsInPage) {
           setActiveSidebarTab("News");
         } else {
           go("/oianalytics?tab=News");
@@ -582,14 +590,10 @@ export function Sidebar({
                 <div className="flex flex-col pl-7 pr-3 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4 animate-fade-in">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (currentPage !== "oianalytics") {
-                        go("/oianalytics");
-                      }
-                    }}
+                    onClick={() => go("/oianalytics", () => setActiveSidebarTab("OI Analytics"))}
                     className={cn(
                       "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      currentPage === "oianalytics" || pendingHref === "/oianalytics"
+                      (currentPage === "oianalytics" && !isInPageTabOpen) || pendingHref === "/oianalytics"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}
@@ -635,14 +639,10 @@ export function Sidebar({
                 <div className="flex flex-col pl-7 pr-3 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4 animate-fade-in">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (currentPage !== "sectorscope") {
-                        go("/sectorscope");
-                      }
-                    }}
+                    onClick={() => go("/sectorscope", () => setActiveSidebarTab("Scanners"))}
                     className={cn(
                       "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      currentPage === "sectorscope" || pendingHref === "/sectorscope"
+                      (currentPage === "sectorscope" && !isInPageTabOpen) || pendingHref === "/sectorscope"
                         ? "text-blue-600 dark:text-blue-400 font-extrabold"
                         : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
                     )}

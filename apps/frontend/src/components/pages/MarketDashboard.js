@@ -438,7 +438,7 @@ export function MarketDashboard() {
             </div>
           )}
         </div>
-        <MobileBottomNav activeId="OI Analytics" />
+        <MobileBottomNav activeId="OI Analytics" onReselect={() => setActiveSidebarTab("OI Analytics")} />
       </main>
     </div>
   );
