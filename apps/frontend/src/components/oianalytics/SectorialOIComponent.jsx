@@ -78,6 +78,7 @@ const minToTime = (t) =>
   `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
 const OPEN_MIN = toMin(MARKET_OPEN);
 const CLOSE_MIN = toMin(MARKET_CLOSE);
+const FINAL_BY_MIN = 17 * 60; // the closing pass (from 15:45) has stored the final OI by then
 // Hourly tick marks along the timeline (10:00 AM ... 03:00 PM)
 const TICKS = [];
 for (let t = 600; t < CLOSE_MIN; t += 60) TICKS.push(t);
@@ -1420,7 +1421,7 @@ function RangeBlock({ g, pts, fmtV }) {
   );
 }
 
-function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
+function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl, tick }) {
   const expKey = expiries.join(",");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1438,7 +1439,7 @@ function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
       .catch((e) => live && setError(e.message))
       .finally(() => live && setLoading(false));
     return () => { live = false; };
-  }, [sector, range, date, expKey, intradayApiUrl]);
+  }, [sector, range, date, expKey, intradayApiUrl, tick]);
 
   const W = measured || 640;
   const MR = W < 560 ? 78 : 96, MT = 16, MB = 32;
@@ -1625,7 +1626,7 @@ function IntradayCard({ sector, range, date, expiries, d, intradayApiUrl }) {
 /* STEP 3 HOOK: individual stock OI will be opened from this screen later,
    with the same { sector, range, date }. Nothing stock-level exists here. */
 
-function SectorDetail({ sector, entry, range, date, expiries, detailApiUrl, intradayApiUrl }) {
+function SectorDetail({ sector, entry, range, date, expiries, detailApiUrl, intradayApiUrl, tick }) {
   const expKey = expiries.join(",");
   const [agg, setAgg] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1640,7 +1641,7 @@ function SectorDetail({ sector, entry, range, date, expiries, detailApiUrl, intr
       .catch((e) => live && setError(e.message))
       .finally(() => live && setLoading(false));
     return () => { live = false; };
-  }, [sector, range, date, expKey, detailApiUrl]);
+  }, [sector, range, date, expKey, detailApiUrl, tick]);
 
   const d = useMemo(() => (agg ? computeSectorDetail(agg) : null), [agg]);
 
@@ -1663,7 +1664,7 @@ function SectorDetail({ sector, entry, range, date, expiries, detailApiUrl, intr
           <DistributionCard sector={sector} d={d} range={range} />
           <OICard side="call" d={d.call} sector={sector} range={range} focus={entry === "call"} />
         </div>
-        <IntradayCard sector={sector} range={range} date={date} expiries={expiries} d={d} intradayApiUrl={intradayApiUrl} />
+        <IntradayCard sector={sector} range={range} date={date} expiries={expiries} d={d} intradayApiUrl={intradayApiUrl} tick={tick} />
         </div>
       )}
     </>
@@ -1684,10 +1685,13 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   const [range, setRange] = useState(() => getCurrentMarketRange(date));
   const [expList, setExpList] = useState([]); // expiries offered: only the live stored list, never placeholders
   const [expiries, setExpiries] = useState([]); // ids of the expiries included (none = all)
+  const [expLoaded, setExpLoaded] = useState(false); // the OI is requested once, after the expiry list is known
+  const [tick, setTick] = useState(0); // re-reads today's data when the range itself does not move
   const [order, setOrder] = useState("ranked");
   const [view, setView] = useState("bull"); // "bull": LONG SECTOR | "bear": SHORT SECTOR | "mix": LONG + SHORT
   const [selected, setSelected] = useState(null); // { sector, entry: "put" | "call" } -> Step 2
   const [raw, setRaw] = useState([]);
+  const [rawFor, setRawFor] = useState(""); // the date / expiries / range start that `raw` belongs to
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const detailRef = useRef(null);
@@ -1704,7 +1708,8 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
           setExpiries(ids);
         }
       })
-      .catch(() => {});
+      .catch(() => {}) // no list: the OI is requested without an expiry filter
+      .finally(() => { if (live) setExpLoaded(true); });
     return () => { live = false; };
   }, []);
 
@@ -1729,16 +1734,26 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
     }
   }, [selected]);
 
+  const rangeRef = useRef(range);
+  useEffect(() => { rangeRef.current = range; }, [range]);
+
   useEffect(() => {
     const todayStr = todayISO();
     if (date !== todayStr) return;
-    let last = getCurrentMarketRange(date);
+    let last = getCurrentMarketRange(date), n = 0;
     const interval = setInterval(() => {
       const prev = last;
       const next = getCurrentMarketRange(date);
       last = next;
+      n += 1;
       // Follow the clock only while the user is on the live range; never undo a range they picked.
-      setRange((r) => (r.from === prev.from && r.to === prev.to && (r.from !== next.from || r.to !== next.to) ? next : r));
+      const r = rangeRef.current;
+      if (r.from === prev.from && r.to === prev.to && (r.from !== next.from || r.to !== next.to)) { setRange(next); return; }
+      // The range stays put (a custom / quick range, or 09:15 - 15:30 after the close): re-read it anyway. After the
+      // close only the final OI is still to come (closing pass from 15:45), so check every 5 minutes until 17:00.
+      const m = istNowMin();
+      if (document.hidden || m < OPEN_MIN || m > FINAL_BY_MIN || (m > CLOSE_MIN && n % 5)) return;
+      setTick((t) => t + 1);
     }, 60000);
     return () => clearInterval(interval);
   }, [date]);
@@ -1751,21 +1766,23 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
   }, [range]);
 
   useEffect(() => {
+    if (!expLoaded) return undefined;
     let live = true;
-    setError(null);
     // Today before 09:15 the window is empty (from = to): nothing stored yet, and the API rejects it.
     if (toMin(queryRange.to) <= toMin(queryRange.from)) {
       setRaw([]);
+      setError(null);
       setLoading(false);
       return;
     }
     setLoading(true);
+    const queryKey = `${date}|${expKey}|${queryRange.from}`;
     fetchSectorOI({ ...queryRange, date, expiries: expKey.split(",") }, apiUrl)
-      .then((d) => live && setRaw(d))
+      .then((d) => { if (live) { setRaw(d); setRawFor(queryKey); setError(null); } })
       .catch((e) => live && setError(e.message))
       .finally(() => live && setLoading(false));
     return () => { live = false; };
-  }, [queryRange, date, expKey, apiUrl]);
+  }, [queryRange, date, expKey, apiUrl, expLoaded, tick]);
 
   const rows = useMemo(() => computeSectors(raw), [raw]);
   // "Data as of" = the snapshot the backend actually used. Live: the timeline's right end stops there.
@@ -1809,14 +1826,16 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
         { l: "NEUTRAL / MIXED", n: rows.filter((r) => r.stocks > 0 && r.bias !== "LONG" && r.bias !== "SHORT").length, c: COLORS.mute },
         tileOf("Strongest build-up", best),
       ];
+  // A failed refresh keeps the last numbers, but only when they answer the same question (never another date's).
+  const keepOnError = !!(raw && raw.length) && rawFor === `${date}|${expKey}|${queryRange.from}`;
   const hasBars = flat.some((c) => c.up || c.down);
   // Why the chart can be empty: no OI change yet (one snapshot so far) vs. a real "no sector fits".
   const noChange = Array.isArray(raw) && raw.length > 0 && raw.every((r) => Number(r.putCur) === Number(r.putPrev) && Number(r.callCur) === Number(r.callPrev));
   const lagMin = isLive && asOfMin != null ? Math.min(istNowMin(), CLOSE_MIN) - asOfMin : 0;
   const emptyMsg = !Array.isArray(raw) || !raw.length
-    ? (isLive ? "No sector OI stored for today yet. The all-stocks sweep runs every ~15 minutes from 09:15; this chart fills in by itself." : "No sector OI stored for this date.")
+    ? (isLive ? "No sector OI stored for today yet. The all-stocks sweep runs every few minutes from 09:15; this chart fills in by itself." : "No sector OI stored for this date.")
     : noChange
-      ? `No OI change yet in this range (data as of ${asOfMin != null ? minToTime(asOfMin) : "n/a"} IST). Sector changes appear after the next all-stocks sweep (~15 min).`
+      ? `No OI change yet in this range (data as of ${asOfMin != null ? minToTime(asOfMin) : "n/a"} IST). Sector changes appear after the next all-stocks sweep.`
       : "No sector matches this scenario in the selected time range.";
   const chartTitle = { bull: "Long sectors", bear: "Short sectors", mix: "Long + Short combined" }[view];
 
@@ -1840,6 +1859,10 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
         <div className="tp-banner" role="status">
           Sector data is from {minToTime(asOfMin)} IST ({lagMin} min ago). The all-stocks OI sweep is running behind (Angel API rate limit); this page updates by itself when new data arrives.
         </div>
+      )}
+
+      {error && keepOnError && (
+        <div className="tp-banner" role="status">Could not refresh sector OI. Showing the last data received; retrying automatically.</div>
       )}
 
       <div className="tp-viewbar">
@@ -1890,8 +1913,8 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
             <span><i style={{ background: S1.call }} />CALL OI</span>
           </div>
         </div>
-        {error ? (
-          <div className="tp-note tp-err">Could not load sector OI. {error}. Check the data source and change the time range to retry.</div>
+        {error && !keepOnError ? (
+          <div className="tp-note tp-err">Could not load sector OI. {error}. {isLive ? "Retrying automatically." : "Change the date or time range to retry."}</div>
         ) : loading && !raw.length ? (
           <div className="tp-note">Loading sector OI...</div>
         ) : !hasBars ? (
@@ -1913,6 +1936,7 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
             expiries={activeExp}
             detailApiUrl={detailApiUrl}
             intradayApiUrl={intradayApiUrl}
+            tick={tick}
           />
         </div>
       )}

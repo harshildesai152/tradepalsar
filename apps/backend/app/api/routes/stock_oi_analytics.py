@@ -28,6 +28,7 @@ from app.engine.stock_oi_calc import (
     SESSION_CLOSE,
     SESSION_OPEN,
     buckets_needing_strikes,
+    previous_close,
     range_summary,
     resolve_baseline,
     side_total,
@@ -237,9 +238,9 @@ async def get_stock_oi(
         "put": summ["put"],
         "pcr": summ["pcr"],
         "spot": last.get("spot") or None,
-        "spotPrevClose": last.get("spot_prev") or None,
+        "spotPrevClose": previous_close(rows, "spot_prev"),
         "fut": last.get("fut") or None,
-        "futPrevClose": last.get("fut_prev") or None,
+        "futPrevClose": previous_close(rows, "fut_prev"),
         "snapshots": len(rows),
         "updateMode": update_mode,
     }
@@ -304,9 +305,9 @@ async def get_stock_series(
         })
 
     # Previous closes of the instruments come from the exchange (`close` field of
-    # the quote). Take the newest non-zero value seen today.
-    spot_prev = next((r["spot_prev"] for r in reversed(rows) if r.get("spot_prev")), None)
-    fut_prev = next((r["fut_prev"] for r in reversed(rows) if r.get("fut_prev")), None)
+    # the quote), never from a row stored after today's close: see previous_close().
+    spot_prev = previous_close(rows, "spot_prev")
+    fut_prev = previous_close(rows, "fut_prev")
     return {
         "symbol": sym,
         "tradeDate": trade_date.isoformat(),

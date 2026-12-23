@@ -14,7 +14,7 @@ import asyncio
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import and_, case, delete, func, select, text
+from sqlalchemy import and_, case, delete, func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1797,7 +1797,6 @@ _STOCK_OI_ALL_COLS = (
     models.StockOptionOI.symbol,
     models.StockOptionOI.bucket,
     models.StockOptionOI.expiry,
-    models.StockOptionOI.strikes,
     models.StockOptionOI.spot,
     models.StockOptionOI.spot_prev,
     models.StockOptionOI.fut,
@@ -1811,6 +1810,9 @@ async def load_stock_option_oi_all(trade_date: date, expiries: list[date] | None
 
     Only the columns the sector aggregation needs (see _STOCK_OI_ALL_COLS);
     call_val / put_val / fut_prev are not read by it and are left in the DB.
+    `strikes` comes back as None: the build reads it for two or three rows per
+    stock only, which load_stock_option_oi_blobs() fetches. Every blob of the day
+    (~200 stocks x 60+ sweeps x ~2 KB) was ~30 MB from the DB on each refresh.
     """
     sm = get_sessionmaker()
     async with sm() as session:
@@ -1831,7 +1833,7 @@ async def load_stock_option_oi_all(trade_date: date, expiries: list[date] | None
             "symbol": r.symbol,
             "bucket": to_ist(r.bucket),
             "expiry": r.expiry,
-            "strikes": r.strikes,
+            "strikes": None,
             "spot": float(r.spot or 0),
             "spot_prev": float(r.spot_prev or 0),
             "fut": float(r.fut or 0),
@@ -1840,6 +1842,38 @@ async def load_stock_option_oi_all(trade_date: date, expiries: list[date] | None
         }
         for r in rows
     ]
+
+
+async def load_stock_option_oi_blobs(rows: list[dict]) -> None:
+    """Fill `strikes` of these load_stock_option_oi_all() rows, in place."""
+    if not rows:
+        return
+    m = models.StockOptionOI
+    want = {(r["symbol"], r["bucket"]): r for r in rows}
+    keys = list(want)
+    sm = get_sessionmaker()
+    async with sm() as session:
+        for i in range(0, len(keys), 300):
+            got = (await session.execute(
+                select(m.symbol, m.bucket, m.strikes).where(
+                    tuple_(m.symbol, m.bucket).in_(keys[i:i + 300])
+                )
+            )).all()
+            for g in got:
+                r = want.get((g.symbol, to_ist(g.bucket)))
+                if r is not None:
+                    r["strikes"] = g.strikes
+
+
+async def stock_option_oi_last_saved(trade_date: date) -> dict[str, datetime]:
+    """symbol -> its newest stored snapshot of the day (the sweep starts with the oldest)."""
+    m = models.StockOptionOI
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (await session.execute(
+            select(m.symbol, func.max(m.bucket)).where(m.trade_date == trade_date).group_by(m.symbol)
+        )).all()
+    return {s: to_ist(b) for s, b in rows if b}
 
 
 def _baseline_dict(r) -> dict:
@@ -2037,17 +2071,24 @@ async def load_stock_option_oi_close(trade_date: date | None = None) -> dict[str
     """Each stock's LAST snapshot row of `trade_date` (default today): its closing OI."""
     sm = get_sessionmaker()
     day = trade_date or _today_ist()
+    m = models.StockOptionOI
     async with sm() as session:
+        # Only each stock's newest row, not the whole day: ~200 rows with their
+        # per-strike blobs instead of 10,000+, which the 512 MB instance cannot hold.
+        newest = (
+            select(m.symbol, func.max(m.bucket).label("bucket"))
+            .where(m.trade_date == day, m.strikes.is_not(None))
+            .group_by(m.symbol)
+            .subquery()
+        )
         rows = (
             await session.execute(
-                _stock_oi_select()
-                .where(models.StockOptionOI.trade_date == day)
-                .order_by(models.StockOptionOI.symbol, models.StockOptionOI.bucket)
+                _stock_oi_select().join(
+                    newest, and_(m.symbol == newest.c.symbol, m.bucket == newest.c.bucket)
+                )
             )
         ).scalars().all()
-    out: dict[str, dict] = {}
-    for r in rows:
-        out[r.symbol] = _stock_oi_row(r)  # ascending order: last write wins
+    out: dict[str, dict] = {r.symbol: _stock_oi_row(r) for r in rows}
     # Only a row taken near the close is a "closing OI". When the collector fell
     # behind (Dec 4: the last stored row was ~11:22), saving it as the close
     # would make the next day's "change vs previous close" silently wrong; with

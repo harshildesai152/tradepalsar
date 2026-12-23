@@ -31,6 +31,7 @@ Otherwise the first snapshot of the day is used and the response says so
 """
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 
 from app.services.stock_oi_ingest import parse_strikes
@@ -148,6 +149,27 @@ def resolve_baseline(baseline: dict | None, rows: list[dict]) -> tuple[dict, str
 
 def _t(row: dict) -> time:
     return row["bucket"].astimezone(IST).time()
+
+
+def previous_close(rows: list[dict], key: str) -> float | None:
+    """Previous-session close of the stock ("spot_prev") or its future ("fut_prev").
+
+    It is one constant for the whole day, sent with every quote as `close`. But
+    once the exchange has closed, Angel rolls that field to TODAY's close, and
+    the closing pass (15:45) stores it in the 15:30 row. Reading the newest row
+    then compared today's close with itself: every stock showed 0.00 % and every
+    sector's price move was 0, so no sector could be Long or Short (Dec 23 2026).
+
+    So only rows from before the close are trusted, and the value most of them
+    carry wins (one odd quote cannot change it). Rows rebuilt from OI history
+    (no premium value) only hold a copy, so they count only when nothing else
+    does. None when there is no such row: "unavailable" is right, today's close
+    is not.
+    """
+    pre = [r for r in rows if r.get(key) and _t(r) < SESSION_CLOSE]
+    live = [r for r in pre if r.get("call_val", 1) or r.get("put_val", 1)]
+    vals = [r[key] for r in (live or pre)]
+    return Counter(vals).most_common(1)[0][0] if vals else None
 
 
 def buckets_needing_strikes(rows: list[dict], t_from: time, t_to: time) -> list:

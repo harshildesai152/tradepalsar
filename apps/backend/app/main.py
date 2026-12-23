@@ -1688,8 +1688,11 @@ async def _consume_feed(app: FastAPI) -> None:
             from app.db import ops_repo as _ops_s
             for sym, rec in accepted.items():
                 _soi_last_saved[sym] = float(rec["call_oi"]) + float(rec["put_oi"])
-                await _ops_s.record_bucket(f"stock_oi_{tier}", sym, bucket, "complete" if n > 0 else "partial",
-                                           rows_stored=1 if n > 0 else 0)
+            if n > 0:
+                await _ops_s.record_complete(f"stock_oi_{tier}", list(accepted), bucket)
+            else:
+                for sym in accepted:
+                    await _ops_s.record_bucket(f"stock_oi_{tier}", sym, bucket, "partial")
             for sym in flagged:
                 await _ops_s.record_bucket(f"stock_oi_{tier}", sym, bucket, "partial",
                                            note="OI jump held for confirmation")
@@ -1756,11 +1759,19 @@ async def _consume_feed(app: FastAPI) -> None:
                     from app.data.angel_pool import angel_budget_share as _share
                     from app.data.angel_pool import angel_priority as _prio_s
 
+                    # Oldest data first. A restart begins a new pass: in a fixed
+                    # order the first stocks were refreshed again each time and
+                    # the last ones went without data for hours.
+                    try:
+                        last_saved = await _repo_s.stock_option_oi_last_saved(now.date())
+                    except Exception:
+                        logger.warning("stock-OI: last-saved lookup failed; default order", exc_info=True)
+                        last_saved = None
                     # Capped share + lowest live priority: other pages first.
                     with _share("stock_oi", settings.stock_oi_budget_share), _prio_s(4):
                         data = await source.fetch_stock_option_oi(
                             _soi_spots(), symbols=_sweep_syms(), on_chunk=_on_chunk,
-                            chunk_size=max(1, settings.stock_oi_save_chunk),
+                            chunk_size=max(1, settings.stock_oi_save_chunk), last_saved=last_saved,
                         )
                     logger.info(
                         "stock-OI sweep%s: %d symbols complete, %d rows saved in %.0fs",

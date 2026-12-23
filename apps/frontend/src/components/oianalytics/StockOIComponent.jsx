@@ -88,6 +88,8 @@ function resolveRange(sel, now = new Date(), live = true, dataEnd = null) {
 function getInitialMarketRange() {
   return FULL;
 }
+// The backend's closing pass (from 15:45) replaces the 15:30 snapshot with the exchange's final OI.
+const FINAL_BY_MIN = 17 * 60, POST_CLOSE_POLL_MS = 5 * 60_000;
 // Trading date as YYYY-MM-DD in IST.
 const istISO = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(d);
 // Default date: today, stepping back over Saturday / Sunday (exchange holidays are not known here).
@@ -132,6 +134,8 @@ async function fetchStockOI(symbol, signal, { from, to }, expiries, date) {
     const res = await apiClient.get(`${STOCK_OI_API_URL}?symbol=${encodeURIComponent(symbol)}&from=${hhmm(from)}&to=${hhmm(to)}${expQ(expiries)}${date ? `&date=${date}` : ""}`, { signal });
     const raw = res.data;
     const call = side(raw?.call), put = side(raw?.put);
+    // The day has snapshots, just none inside the chosen range.
+    if (raw && !raw.asOf && Number(raw.snapshots) > 0) return { emptyRange: true };
     // The API answers "no stored data" with all zeros (200, not 404): that is unavailable, not real zero OI.
     if (call && put && !call.totalOI && !put.totalOI && !call.prevTotalOI && !put.prevTotalOI) return null;
     // asOf = the snapshot bucket the numbers come from (never the browser / server clock)
@@ -265,32 +269,41 @@ function useStockSeries(symbol, expiries, date, live) {
     const ac = new AbortController();
     let alive = true, timer = null, series = null, known = 0; // known: server snapshots already accounted for
     setSt({ status: "loading", series: null });
+    let lastRun = 0;
     const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
     const run = async () => {
+      lastRun = Date.now();
       try {
-        const last = series && series.points.length ? series.points[series.points.length - 1].m : null;
+        let last = series && series.points.length ? series.points[series.points.length - 1].m : null;
+        // The 15:30 snapshot is rewritten with the final OI after the close: ask for it again, not only for newer ones.
+        const reread = last != null && last >= CLOSE_MIN;
+        const held = reread ? known - 1 : known;
+        if (reread) last = CLOSE_MIN - 1;
         let r = await fetchStockSeries(symbol, ac.signal, last, expiries, date);
         if (!alive) return;
         // The backend fills minutes nobody collected (before the first view, an outage) behind the polling cursor:
         // when the day now holds more snapshots than this page has, reload the whole day once.
-        if (r && series && last != null && r.snapshots != null && r.snapshots > known + r.points.length) {
+        if (r && series && last != null && r.snapshots != null && r.snapshots > held + r.points.length) {
           r = await fetchStockSeries(symbol, ac.signal, null, expiries, date);
           if (!alive) return;
           if (r) series = null;
         }
-        if (r) known = last == null || !series ? (r.snapshots ?? r.points.length) : known + r.points.length;
+        if (r) known = last == null || !series ? (r.snapshots ?? r.points.length) : held + r.points.length;
         if (!r || (!series && !r.points.length)) { setSt({ status: "na", series: null }); return; }
         const byMin = new Map((series?.points ?? []).map((p) => [p.m, p]));
         r.points.forEach((p) => byMin.set(p.m, p));
         series = { ...r, points: [...byMin.values()].sort((a, b) => a.m - b.m) };
         setSt({ status: "ok", series });
-        if (series.points[series.points.length - 1].m >= CLOSE_MIN) stop();
+        if (series.points[series.points.length - 1].m >= CLOSE_MIN && istMinutes() >= FINAL_BY_MIN) stop();
       } catch (e) {
         if (alive && e.name !== "AbortError") setSt((s) => ({ ...s, status: "retry" }));
       }
     };
     run();
-    if (live) timer = setInterval(() => { if (!document.hidden) run(); }, POLL_MS); // a past day never changes
+    // a past day never changes; after the close only the final OI is still to come, so check less often
+    if (live) timer = setInterval(() => {
+      if (!document.hidden && (istMinutes() < CLOSE_MIN || Date.now() - lastRun >= POST_CLOSE_POLL_MS)) run();
+    }, POLL_MS);
     const vis = () => { if (!document.hidden && timer) run(); };
     document.addEventListener("visibilitychange", vis);
     return () => { alive = false; ac.abort(); stop(); document.removeEventListener("visibilitychange", vis); };
@@ -1435,7 +1448,7 @@ function Overview({ st }) {
           {kpi("PUT OI (SHARES)", COLORS.green, "#F3FCF8", <span title={fullOI(last.put)}>{fmtOI(last.put)}</span>, chg(last.put - prev.put, prev.put), prev.put > 0 ? <>vs prev close <b>{fmtOI(last.put - prev.put, { sign: true })}</b></> : <>prev close n/a</>)}
           {kpi("CALL OI (SHARES)", COLORS.red, "#FFF5F7", <span title={fullOI(last.call)}>{fmtOI(last.call)}</span>, chg(last.call - prev.call, prev.call), prev.call > 0 ? <>vs prev close <b>{fmtOI(last.call - prev.call, { sign: true })}</b></> : <>prev close n/a</>)}
           {kpi("STOCK PRICE (SPOT)", "#2563EB", "#F3F7FF", last.price != null ? `\u20B9${fmtPx(last.price)}` : "n/a", last.price != null && prev.price != null ? chg(last.price - prev.price, prev.price) : null,
-            last.price != null && prev.price != null ? <>prev day close <b>{"\u20B9"}{fmtPx(prev.price)}</b> ({sgn(last.price - prev.price)}{fmtPx(last.price - prev.price)})</> : <>spot unavailable</>)}
+            last.price != null && prev.price != null ? <>prev day close <b>{"\u20B9"}{fmtPx(prev.price)}</b> ({sgn(last.price - prev.price)}{fmtPx(last.price - prev.price)})</> : last.price != null ? <>prev day close n/a</> : <>spot unavailable</>)}
           {hasFut && last.fut != null && kpi(`FUTURES PRICE${series.futLabel ? ` \u00B7 ${series.futLabel.toUpperCase()}` : ""}`, "#7C3AED", "#F7F3FF", `\u20B9${fmtPx(last.fut)}`, prev.fut != null ? chg(last.fut - prev.fut, prev.fut) : null,
             prev.fut != null ? <>prev day close <b>{"\u20B9"}{fmtPx(prev.fut)}</b> ({sgn(last.fut - prev.fut)}{fmtPx(last.fut - prev.fut)})</> : <>since {hhmm(first.m)}</>)}
           {kpi("DAY PHASE \u00B7 VS PREV CLOSE", phCol, `${phCol}14`, <span className="s4-kpill" style={{ background: phCol }}>{dayPh ? dayPh.label : "N/A"}</span>,
@@ -1487,6 +1500,9 @@ export default function StockOI() {
   // ONE "data as of" for the whole page: the newest snapshot in the series. Every request and every section
   // (cards, distribution, charts, phase bar, timeline) is cut at this bucket, so a metric never shows two values.
   const dataEnd = series.series && series.series.points.length ? series.series.points[series.series.points.length - 1].m : null;
+  // Changes when the newest snapshot is rewritten in place (final OI after the close), so the cards follow the charts.
+  const lastSnap = dataEnd != null ? series.series.points[series.series.points.length - 1] : null;
+  const lastSig = lastSnap && lastSnap.m >= CLOSE_MIN ? `${lastSnap.call}|${lastSnap.put}` : "";
   // Showing an earlier session (no data yet today) is not live: its timeline is the full 09:15 - 15:30 day.
   const viewLive = live && !(series.series && series.series.tradeDate && series.series.tradeDate !== date);
   const range = resolveRange(applied, new Date(), viewLive, dataEnd);
@@ -1537,6 +1553,7 @@ export default function StockOI() {
       try {
         const r = await fetchStockOI(req.symbol, ac.signal, range, expChosen, date);
         if (!alive) return;
+        if (r?.emptyRange) { setData(null); setStatus("norange"); return; }
         setData(r);
         setStatus(r ? "ok" : "na");
       } catch (e) {
@@ -1562,7 +1579,7 @@ export default function StockOI() {
       run();
     }
     return () => { alive = false; ac.abort(); };
-  }, [req, range.from, range.to, expKey, date, live, dataEnd != null || series.status === "na"]);
+  }, [req, range.from, range.to, expKey, date, live, dataEnd != null || series.status === "na", lastSig]);
 
   const onKey = (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setHi((i) => Math.min(i + 1, matches.length - 1)); }
@@ -1589,6 +1606,7 @@ export default function StockOI() {
   const um = data?.updateMode || series.series?.updateMode || null;
   const upd = um ? (um.focus ? `Updates every ${Math.max(1, Math.round((um.focusSeconds || 60) / 60))} min` : `Updates every ~${um.sweepMinutes || 15} min`) : null;
   const lagMin = viewLive && dataEnd != null ? Math.min(istMinutes(), CLOSE_MIN) - dataEnd : 0;
+  const closed = viewLive && istMinutes() > CLOSE_MIN; // today's session is over: nothing is "live" any more
   const nPts = series.series ? series.series.points.length : 0;
   let notice = null;
   if (status === "ok" && data && viewLive) {
@@ -1654,6 +1672,7 @@ export default function StockOI() {
               {status === "retry" ? <span className="s3-live err" role="status">Unable to fetch OI data. Retrying...</span>
                 : status === "ok" && data && data.tradeDate && data.tradeDate !== date ? <span className="s3-live err num" role="status">No data for {date}. Showing {data.tradeDate}</span>
                 : status === "ok" && data && !live ? <span className="s3-live num" role="status">Data for {date} · as of {clockIST(data.asOf)}</span>
+                : status === "ok" && data && closed ? <span className="s3-live num" role="status">Market closed<span style={{ opacity: 0.5 }}>|</span>Data as of {clockIST(data.asOf)} IST</span>
                 : status === "ok" && data ? <span className="s3-live num" role="status"><i />Live<span style={{ opacity: 0.5 }}>|</span>Data as of {clockIST(data.asOf)} IST{upd ? <><span style={{ opacity: 0.5 }}>|</span>{upd}</> : null}</span>
                 : null}
               {status === "ok" && data && data.baselineSource === "first_snapshot" && (
@@ -1664,6 +1683,8 @@ export default function StockOI() {
           {notice && <div className="s3-banner" role="status">{notice}</div>}
           {status === "loading" || (status === "retry" && !data) ? (
             <div className="s3-card s3-note">{status === "loading" ? "Fetching OI data..." : "Unable to fetch OI data. Retrying..."}</div>
+          ) : status === "norange" ? (
+            <div className="s3-card s3-note">No OI snapshot is stored between {t12(range.from)} and {t12(range.to)} IST. Choose a wider time range.</div>
           ) : status === "na" ? (
             <div className="s3-card s3-note">OI data unavailable for this stock.</div>
           ) : data ? (

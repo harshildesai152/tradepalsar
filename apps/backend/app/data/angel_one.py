@@ -1206,6 +1206,7 @@ class AngelOneDataSource:
         on_chunk=None,
         chunk_size: int = 20,
         retry_on_rate_limit: bool = True,
+        last_saved: dict | None = None,
     ) -> dict[str, dict]:
         """Total Call/Put OI per F&O stock for its nearest OPTSTK expiry.
 
@@ -1222,6 +1223,9 @@ class AngelOneDataSource:
         None = every F&O stock (the sweep). Angel has no "total OI per stock"
         field: the total is the sum over every strike, so the cost is one quote
         per contract (50 per call) whatever is stored afterwards.
+
+        `last_saved` (symbol -> time of its newest stored row) fetches the stock
+        with the oldest data first; a stock with no row today comes before all.
 
         `on_chunk(kept, dropped)` (async) is awaited every time `chunk_size`
         more symbols have ALL their batches back, so a long sweep saves as it
@@ -1254,7 +1258,10 @@ class AngelOneDataSource:
         # symbol completes as soon as its own batches are back.
         tok_meta: dict[str, dict] = {}
         last_tok_index: dict[str, int] = {}
-        for symbol, chain in self._stk_opt_chains.items():
+        chains = list(self._stk_opt_chains.items())
+        if last_saved:
+            chains.sort(key=lambda kv: last_saved[kv[0]].timestamp() if kv[0] in last_saved else 0.0)
+        for symbol, chain in chains:
             if wanted is not None and symbol not in wanted:
                 continue
             rows = chain.get("rows") or []
@@ -1295,7 +1302,8 @@ class AngelOneDataSource:
         async def _flush(syms: list[str]) -> None:
             if not syms:
                 return
-            sub_meta = {t: m for t, m in tok_meta.items() if m["symbol"] in set(syms)}
+            chunk_syms = set(syms)
+            sub_meta = {t: m for t, m in tok_meta.items() if m["symbol"] in chunk_syms}
             agg = aggregate_quotes(sub_meta, [quotes[t] for t in sub_meta if t in quotes], settings.angel_oi_unit)
             kept, dropped = complete_only(agg, settings.stock_oi_min_coverage)
             all_dropped.extend(dropped)

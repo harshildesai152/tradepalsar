@@ -104,6 +104,37 @@ async def record_bucket(
         logger.warning("collection ledger write failed for %s/%s @ %s", job, key, bucket, exc_info=True)
 
 
+async def record_complete(job: str, keys: list[str], bucket: datetime, rows_stored: int = 1) -> None:
+    """record_bucket(..., "complete") for many keys of one bucket in ONE statement.
+
+    "complete" is the top status, so nothing can be downgraded and no row has to
+    be read first. The stock-OI sweep used to do a read + a write + a commit per
+    stock, 200+ round trips per pass.
+    """
+    if not keys:
+        return
+    now = datetime.now(IST)
+    try:
+        sm = get_sessionmaker()
+        async with sm() as session:
+            stmt, idx = _upsert_stmt(models.CollectionBucket, ["job", "key", "bucket"])
+            stmt = stmt.values([
+                dict(trade_date=bucket.astimezone(IST).date(), job=job, key=k[:48], bucket=bucket,
+                     status="complete", rows_stored=int(rows_stored), started_at=None,
+                     finished_at=now, note="")
+                for k in dict.fromkeys(keys)
+            ])
+            stmt = stmt.on_conflict_do_update(
+                index_elements=idx,
+                set_={k: getattr(stmt.excluded, k)
+                      for k in ("status", "rows_stored", "started_at", "finished_at", "note")},
+            )
+            await session.execute(stmt)
+            await session.commit()
+    except Exception:
+        logger.warning("collection ledger write failed for %s (%d keys) @ %s", job, len(keys), bucket, exc_info=True)
+
+
 async def recent_keys(job: str, day: date, limit: int = 10) -> list[str]:
     """Keys (symbols) `job` wrote on `day`, oldest last write first.
 

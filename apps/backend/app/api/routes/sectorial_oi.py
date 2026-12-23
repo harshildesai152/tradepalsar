@@ -60,8 +60,9 @@ from app.core.config import get_settings
 from app.db.repository import (
     load_stock_option_oi_all,
     load_stock_option_oi_baselines,
+    load_stock_option_oi_blobs,
 )
-from app.engine.sector_oi_calc import SECTORS, build_metrics, intraday_points
+from app.engine.sector_oi_calc import SECTORS, build_metrics, intraday_points, strike_rows_needed
 from app.engine.stock_oi_calc import SESSION_CLOSE, SESSION_OPEN
 from app.services.sectorial_oi_service import STOCK_SECTOR_MAP, enabled_sectors
 
@@ -162,7 +163,10 @@ async def _metrics(d: _date, t_from: _time, t_to: _time, expiries: list[_date]) 
             _cache_put(key, None)
             return None
         bases = await load_stock_option_oi_baselines(expiries, before=d)
-        m = build_metrics(rows, bases, t_from, t_to, STOCK_SECTOR_MAP)
+        # Blobs only for the rows the build reads, and the build itself off the
+        # event loop, so /api/health and every other page keep answering.
+        await load_stock_option_oi_blobs(strike_rows_needed(rows, t_from, t_to, STOCK_SECTOR_MAP))
+        m = await asyncio.to_thread(build_metrics, rows, bases, t_from, t_to, STOCK_SECTOR_MAP)
         _cache_put(key, m)
         return m
 

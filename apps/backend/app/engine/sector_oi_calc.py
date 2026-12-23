@@ -20,6 +20,7 @@ from typing import Optional
 from app.engine.stock_oi_calc import (
     IST,
     SESSION_OPEN,
+    previous_close,
     resolve_baseline,
     side_total,
     strike_changes,
@@ -56,6 +57,35 @@ def _empty() -> dict:
 
 def _ist_t(dt: datetime) -> _time:
     return dt.astimezone(IST).time()
+
+
+def strike_rows_needed(
+    rows: list[dict], t_from: _time, t_to: _time, sector_map: dict[str, str],
+) -> list[dict]:
+    """The rows whose per-strike blob build_metrics() will actually read.
+
+    Per stock: the day's first row (resolve_baseline's fallback), the last row at
+    or before `t_to`, and the last one before `t_from`. Everything else the build
+    reads is a scalar column, so the other ~95 % of the day's blobs need not be
+    loaded. Keep this in step with build_metrics() below.
+    """
+    by_symbol: dict[str, list] = {}
+    for r in rows:
+        if sector_map.get(r["symbol"]) in SECTORS:
+            by_symbol.setdefault(r["symbol"], []).append(r)
+    out: list[dict] = []
+    for srows in by_symbol.values():
+        srows.sort(key=lambda x: x["bucket"])
+        upto = [r for r in srows if _ist_t(r["bucket"]) <= t_to]
+        if not upto:
+            continue
+        need = [srows[0], upto[-1]]
+        if t_from > SESSION_OPEN:
+            before = [r for r in srows if _ist_t(r["bucket"]) < t_from]
+            if before:
+                need.append(before[-1])
+        out.extend({id(r): r for r in need}.values())
+    return out
 
 
 def build_metrics(
@@ -125,7 +155,7 @@ def build_metrics(
         # compares a 15-minute OI move against a whole day of price. Mid-session
         # ranges price off the last snapshot before the range; a range that starts
         # at (or before) the open prices off the previous close, as it always did.
-        spot_base = (start_row.get("spot") or 0.0) if start_row is not None else (end_row.get("spot_prev") or 0.0)
+        spot_base = (start_row.get("spot") or 0.0) if start_row is not None else (previous_close(srows, "spot_prev") or 0.0)
         if px <= 0:
             excluded.append(sym)  # OI still counted; no price for the sector price change
         if spot > 0 and spot_base > 0:

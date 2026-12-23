@@ -26,7 +26,7 @@ from datetime import date, datetime
 
 from app.core.config import get_settings
 from app.core.timeframes import IST
-from app.engine.stock_oi_calc import resolve_baseline
+from app.engine.stock_oi_calc import previous_close, resolve_baseline
 from app.services.stock_oi_ingest import CLOSE_MINUTE, missing_minutes, overlap_check, rebuild_minutes
 
 logger = logging.getLogger(__name__)
@@ -98,8 +98,8 @@ async def backfill_symbol(source, symbol: str, day: date | None = None, now: dat
                 "(%d minutes compared, median deviation %.2f%%); nothing written", sym, n_cmp, dev,
             )
             return 0
-        spot_prev = next((r["spot_prev"] for r in reversed(rows) if r.get("spot_prev")), 0.0)
-        fut_prev = next((r["fut_prev"] for r in reversed(rows) if r.get("fut_prev")), 0.0)
+        spot_prev = previous_close(rows, "spot_prev") or 0.0
+        fut_prev = previous_close(rows, "fut_prev") or 0.0
         out = {}
         for m in todo:
             rec = rebuilt.get(m)
