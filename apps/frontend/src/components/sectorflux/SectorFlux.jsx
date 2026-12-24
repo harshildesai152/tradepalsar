@@ -2125,7 +2125,7 @@ function StockTable({ label, tone, items, sel, onToggle, onToggleAll, onAction, 
 
 const SectorCard = memo(function SectorCard({
   sector, label, change, rank, total, delta, stocks, spark, selected, flash, currency,
-  hasBulk, onAction, onViewAll, onBulkAction, onBack, register,
+  hasBulk, onAction, onViewAll, onBulkAction, register,
 }) {
   const [mode, setMode] = useState("top"); // "top" | "all" | "bull" | "bear"
   const [sel, setSel] = useState({});
@@ -2181,31 +2181,24 @@ const SectorCard = memo(function SectorCard({
       <header className="ss-phead">
         <div className="ss-ptitle">
           <span className="ss-sdot" style={{ background: tone, boxShadow: `0 0 0 5px var(${change >= 0 ? "--up-soft" : "--dn-soft"})` }} />
-          <div>
-            <h3>{label} sector</h3>
-            <div className="ss-meta2">
-              <span className="ss-rankchip ss-mono" title={`Rank ${rank + 1} of ${total}`}>#{rank + 1}<small>/{total}</small></span>
-              {delta !== 0 && (
-                <span className={`ss-delta ss-mono ${delta > 0 ? "is-up" : "is-dn"}`} title="Places moved since the previous step">
-                  {delta > 0 ? "▲" : "▼"}{Math.abs(delta)}
-                </span>
-              )}
-              <button className={`ss-cnt is-up ss-mono ${mode === "bull" ? "is-on" : ""}`} onClick={() => pickMode("bull")}
-                disabled={up === 0 && mode !== "bull"} aria-pressed={mode === "bull"} title="Show all bullish stocks">▲ {up}</button>
-              <button className={`ss-cnt is-dn ss-mono ${mode === "bear" ? "is-on" : ""}`} onClick={() => pickMode("bear")}
-                disabled={dn === 0 && mode !== "bear"} aria-pressed={mode === "bear"} title="Show all bearish stocks">▼ {dn}</button>
-              {flat > 0 && <span className="ss-cnt is-flat ss-mono">● {flat}</span>}
-            </div>
+          <h3>{label} sector</h3>
+          <div className="ss-pright">
+            <Spark data={spark} w={72} h={26} className="ss-hspark" />
+            <span className="ss-mono ss-pchg" style={{ color: tone }}>{pct(change)}</span>
           </div>
         </div>
-        <div className="ss-pright">
-          <Spark data={spark} w={72} h={26} className="ss-hspark" />
-          <span className="ss-mono ss-pchg" style={{ color: tone }}>{pct(change)}</span>
-          {selected && (
-            <button className="ss-back" onClick={onBack} aria-label="Back to sector chart" title="Back to chart">
-              <IconUp s={14} w={2.6} /> Chart
-            </button>
+        <div className="ss-meta2">
+          <span className="ss-rankchip ss-mono" title={`Rank ${rank + 1} of ${total}`}>#{rank + 1}<small>/{total}</small></span>
+          {delta !== 0 && (
+            <span className={`ss-delta ss-mono ${delta > 0 ? "is-up" : "is-dn"}`} title="Places moved since the previous step">
+              {delta > 0 ? "▲" : "▼"}{Math.abs(delta)}
+            </span>
           )}
+          <button className={`ss-cnt is-up ss-mono ${mode === "bull" ? "is-on" : ""}`} onClick={() => pickMode("bull")}
+            disabled={up === 0 && mode !== "bull"} aria-pressed={mode === "bull"} title="Show all bullish stocks">▲ {up}</button>
+          <button className={`ss-cnt is-dn ss-mono ${mode === "bear" ? "is-on" : ""}`} onClick={() => pickMode("bear")}
+            disabled={dn === 0 && mode !== "bear"} aria-pressed={mode === "bear"} title="Show all bearish stocks">▼ {dn}</button>
+          {flat > 0 && <span className="ss-cnt is-flat ss-mono">● {flat}</span>}
         </div>
         {sorted.length > 0 && (
           <div className="ss-bread" aria-hidden="true">
@@ -3295,7 +3288,7 @@ function SectorScope({
                   delta={prevRank && prevRank[r.sector] != null ? prevRank[r.sector] - r.rank : 0}
                   stocks={stockMap[r.sector] || []} spark={hist[r.sector]} selected={selected === r.sector} flash={flash === r.sector}
                   currency={currency} hasBulk={hasBulk} onAction={onAction} onViewAll={onViewAllCb} onBulkAction={onBulkCb}
-                  onBack={backToChart} register={register} />
+                  register={register} />
               ))}
             </div>
             {visible.length === 0 && (
@@ -3625,7 +3618,7 @@ const CSS = `
 .ss-tab:hover{color:var(--ink)}
 .ss-tab.is-on{background:var(--accent);color:#fff;box-shadow:0 4px 14px -4px var(--accent)}
 .ss-theme:focus-visible,.ss-chipbtn:focus-visible,.ss-tab:focus-visible,.ss-refresh:focus-visible,.ss-viewall:focus-visible,
-.ss-acts button:focus-visible,.ss-back:focus-visible,.ss-switch:focus-visible,.ss-chip:focus-visible,.ss-seg button:focus-visible,
+.ss-acts button:focus-visible,.ss-switch:focus-visible,.ss-chip:focus-visible,.ss-seg button:focus-visible,
 .ss-state button:focus-visible,.ss-bulk button:focus-visible,.ss-play:focus-visible,.ss-speed:focus-visible,.ss-tag:focus-visible,
 button.ss-cnt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
@@ -3778,16 +3771,12 @@ button.ss-cnt:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ss-sc{container-type:inline-size;container-name:sc;padding:22px;gap:16px;scroll-margin-top:calc(var(--ss-sticky,8px) + 84px);min-width:0}
 .ss-sc.is-sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .ss-sc.is-flash{animation:ss-flash 1.5s ease-out}
-.ss-back{
-  display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card2);color:var(--accent);
-  font:inherit;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:6px 11px;border-radius:99px;cursor:pointer;
-}
-.ss-back:hover{border-color:var(--accent)}
 
-.ss-phead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px 16px;padding-bottom:16px;border-bottom:1px solid var(--line)}
-.ss-ptitle{display:flex;align-items:center;gap:16px;min-width:0}
-.ss-ptitle h3{margin:0;font-size:15px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
-.ss-meta2{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
+/* name and change on one line, the counts under it: the change keeps its place however many counts there are */
+.ss-phead{display:flex;flex-direction:column;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.ss-ptitle{display:flex;align-items:center;gap:12px;min-width:0}
+.ss-ptitle h3{margin:0;min-width:0;font-size:15px;font-weight:700;letter-spacing:.03em;text-transform:uppercase}
+.ss-meta2{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ss-rankchip{
   display:inline-flex;align-items:baseline;gap:2px;font-size:12px;font-weight:700;color:#fff;
   background:var(--accent);padding:3px 10px;border-radius:99px;box-shadow:0 4px 10px -4px var(--accent);
@@ -3805,10 +3794,10 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-cnt.is-flat{color:var(--muted);background:var(--hover)}
 .ss-cnt.is-up.is-on{background:var(--up);color:#fff;box-shadow:0 4px 12px -4px var(--up)}
 .ss-cnt.is-dn.is-on{background:var(--dn);color:#fff;box-shadow:0 4px 12px -4px var(--dn)}
-.ss-bread{flex:0 0 100%;display:flex;gap:3px;height:6px}
+.ss-bread{display:flex;gap:3px;height:6px}
 .ss-bread i{display:block;border-radius:99px;min-width:4px}
 .ss-sdot{width:12px;height:12px;border-radius:50%;flex:none;margin:0 5px}
-.ss-pright{display:flex;align-items:center;gap:14px}
+.ss-pright{display:flex;align-items:center;gap:14px;flex:none;margin-left:auto}
 .ss-pchg{font-size:22px;font-weight:700}
 
 .ss-two{display:grid;grid-template-columns:1fr;gap:20px}
