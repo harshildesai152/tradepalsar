@@ -215,8 +215,6 @@ function spTier(p) {
   const abs = Math.abs(p);
   return abs <= 0.25 ? "n1" : abs <= 0.70 ? "n2" : "n3";
 }
-/* "15:30" -> "3:30 PM" */
-const to12h = (t) => { const [hh, mm] = t.split(":").map(Number); return `${hh % 12 || 12}:${pad(mm)} ${hh >= 12 ? "PM" : "AM"}`; };
 
 /* ISO time -> "10:17:42 AM" in India time */
 const clockIST = (iso) => {
@@ -845,37 +843,8 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
   const inn = rotIn(rows), out = rotOut(rows);
 
   return (
-    <div className="ss">
+    <div className="ss" role="region" aria-label="Sector Flux">
       <style>{css}</style>
-
-      <header className="top">
-        <div className="brand">
-          <h2>SF <i>//</i> Sector Flux</h2>
-          <small className="measure" title="Each percentage here is the move inside the range you picked below, not the change since the previous close.">
-            Change % = move from <b className="mono">{TIMES[from]}</b> to <b className="mono">{TIMES[cursor]}</b>
-          </small>
-        </div>
-        <div className="ctrls">
-          <div className="sortc">
-            <span className="sortl">Sort by</span>
-            <div className="seg txt" role="group" aria-label="Sort by">
-              <button aria-pressed={sort === "chg"} onClick={() => setSort("chg")}>Change %</button>
-              <button aria-pressed={sort === "perf"} onClick={() => setSort("perf")}>Performance %</button>
-            </div>
-          </div>
-          <div className="seg" role="group" aria-label="View">
-            <button aria-pressed={view === "table"} onClick={() => setView("table")} title="Table view" aria-label="Table view">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-            </button>
-            <button aria-pressed={view === "grid"} onClick={() => setView("grid")} title="Card view" aria-label="Card view">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><rect x="4" y="4" width="6" height="6" rx="1.5" /><rect x="14" y="4" width="6" height="6" rx="1.5" /><rect x="4" y="14" width="6" height="6" rx="1.5" /><rect x="14" y="14" width="6" height="6" rx="1.5" /></svg>
-            </button>
-            <button aria-pressed={view === "heat"} onClick={() => setView("heat")} title="Heatmap view" aria-label="Heatmap view">
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="4" width="5" height="4" rx="1" /><rect x="9.5" y="4" width="5" height="4" rx="1" opacity=".55" /><rect x="16" y="4" width="5" height="4" rx="1" opacity=".3" /><rect x="3" y="10" width="5" height="4" rx="1" opacity=".4" /><rect x="9.5" y="10" width="5" height="4" rx="1" /><rect x="16" y="10" width="5" height="4" rx="1" opacity=".7" /><rect x="3" y="16" width="5" height="4" rx="1" opacity=".75" /><rect x="9.5" y="16" width="5" height="4" rx="1" opacity=".3" /><rect x="16" y="16" width="5" height="4" rx="1" /></svg>
-            </button>
-          </div>
-        </div>
-      </header>
 
       <section className="band" aria-label="Market summary">
         <div className="seg1">
@@ -925,16 +894,38 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
 
       <section className="desk" aria-label="Time controls">
         <div className="dline">
-          <div className="tfsw tfs">
-              {TFS.map(([l, n]) => (
-                <button key={l} aria-pressed={tf === n} onClick={() => {
-                  setTf(n); setPlaying(false);
-                  const nf = Math.min(Math.floor(from / n) * n, Math.max(0, Math.floor((latest - 1) / n) * n));
-                  const nc = cursor >= latest ? latest : Math.min(latest, Math.ceil(cursor / n) * n);
-                  setFrom(nf); setCursor(nc > nf ? nc : Math.min(latest, nf + n));
-                }}>{l}</button>
-              ))}
+          <div className="dbar">
+            <div className="tfsw tfs">
+                {TFS.map(([l, n]) => (
+                  <button key={l} aria-pressed={tf === n} onClick={() => {
+                    setTf(n); setPlaying(false);
+                    const nf = Math.min(Math.floor(from / n) * n, Math.max(0, Math.floor((latest - 1) / n) * n));
+                    const nc = cursor >= latest ? latest : Math.min(latest, Math.ceil(cursor / n) * n);
+                    setFrom(nf); setCursor(nc > nf ? nc : Math.min(latest, nf + n));
+                  }}>{l}</button>
+                ))}
+              </div>
+            <div className="ctrls">
+              <div className="sortc">
+                <span className="sortl">Sort by</span>
+                <div className="seg txt" role="group" aria-label="Sort by">
+                  <button aria-pressed={sort === "chg"} onClick={() => setSort("chg")} title={`Move from ${TIMES[from]} to ${TIMES[cursor]}, the range picked below, not the change since the previous close`}>Change %</button>
+                  <button aria-pressed={sort === "perf"} onClick={() => setSort("perf")} aria-label="Performance %">Perf<span>ormance</span> %</button>
+                </div>
+              </div>
+              <div className="seg" role="group" aria-label="View">
+                <button aria-pressed={view === "table"} onClick={() => setView("table")} title="Table view" aria-label="Table view">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+                </button>
+                <button aria-pressed={view === "grid"} onClick={() => setView("grid")} title="Card view" aria-label="Card view">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2"><rect x="4" y="4" width="6" height="6" rx="1.5" /><rect x="14" y="4" width="6" height="6" rx="1.5" /><rect x="4" y="14" width="6" height="6" rx="1.5" /><rect x="14" y="14" width="6" height="6" rx="1.5" /></svg>
+                </button>
+                <button aria-pressed={view === "heat"} onClick={() => setView("heat")} title="Heatmap view" aria-label="Heatmap view">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="4" width="5" height="4" rx="1" /><rect x="9.5" y="4" width="5" height="4" rx="1" opacity=".55" /><rect x="16" y="4" width="5" height="4" rx="1" opacity=".3" /><rect x="3" y="10" width="5" height="4" rx="1" opacity=".4" /><rect x="9.5" y="10" width="5" height="4" rx="1" /><rect x="16" y="10" width="5" height="4" rx="1" opacity=".7" /><rect x="3" y="16" width="5" height="4" rx="1" opacity=".75" /><rect x="9.5" y="16" width="5" height="4" rx="1" opacity=".3" /><rect x="16" y="16" width="5" height="4" rx="1" /></svg>
+                </button>
+              </div>
             </div>
+          </div>
           <div className="tl2" onMouseMove={hoverTime} onMouseLeave={() => setTlHover(null)}>
           <span className={`bub lo ${(cursor - from) * slotPx < 56 ? "tight" : ""}`} style={{ left: `calc(12px + (100% - 24px) * ${from / LAST})` }}>{TIMES[from]}</span>
           <span className={`bub hi ${(cursor - from) * slotPx < 56 ? "tight" : ""}`} style={{ left: `calc(12px + (100% - 24px) * ${cursor / LAST})` }}>{TIMES[cursor]}</span>
@@ -1086,11 +1077,7 @@ const css = `.ss *{min-width:0}
 .mono{font-family:'IBM Plex Mono',ui-monospace,monospace;font-variant-numeric:tabular-nums}
 .up{color:var(--up)}.dn{color:var(--dn)}.flat{color:var(--ink-3)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
-.top{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px}
-.brand{display:flex;gap:14px;align-items:center}
 .logo{width:44px;height:44px;border-radius:13px;background:var(--acc);display:grid;place-items:center}
-.brand h1{margin:0;font-size:19px;letter-spacing:.06em;text-transform:uppercase}
-.brand p{margin:2px 0 0;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-2);font-weight:600}
 .ctrls{display:flex;gap:12px;align-items:center}
 .lab{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-2);font-weight:600;display:flex;gap:10px;align-items:center}
 .lab select,.date input{font:inherit;font-size:13px;letter-spacing:.03em;text-transform:none;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--pn2);color:var(--ink)}
@@ -1210,8 +1197,6 @@ const css = `.ss *{min-width:0}
 .sh{letter-spacing:0;text-transform:none;font-size:13px}.sr{grid-template-columns:24px 30px 1fr auto;padding:9px 18px}
 .smid{min-width:0;display:flex;flex-direction:column;gap:7px}.db{position:relative;display:block;height:5px;background:var(--track);border-radius:9px}
 .db::before{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--ink-3)}.db u{position:absolute;top:0;bottom:0;border-radius:9px;background:var(--up)}.db u.dn{background:var(--dn)}
-.top{margin-bottom:18px}.brand h1{font-size:22px;letter-spacing:0;text-transform:none;font-weight:700}
-.brand p{font-size:13px;letter-spacing:0;text-transform:none;color:var(--ink-2);font-weight:500;margin-top:3px}
 .ss .lab{font-size:13px;letter-spacing:0;text-transform:none;font-weight:600}
 .live{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--ink-2);padding:8px 14px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
 .live.on{color:var(--up);border-color:var(--upl);background:var(--upt)}
@@ -1273,8 +1258,9 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .tgl[aria-pressed=true]{background:var(--acct);border-color:var(--accl);color:var(--acc)}
 .wbody.nolist{grid-template-columns:minmax(0,1fr)}
 .desk{padding:10px 18px;margin-bottom:12px}
-.dline{display:flex;align-items:center;gap:22px}
-.dline .tl2{flex:1;min-width:0;padding:26px 0 8px}.dline .dual{margin:0}.dline .ticks{height:12px;margin:6px 12px 0}
+.dline{display:flex;flex-wrap:wrap;align-items:center;gap:12px 22px}
+.dbar{flex:0 0 100%;min-width:0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 22px}
+.dline .tl2{flex:1;min-width:0;margin-left:16px;padding:26px 0 8px}.dline .dual{margin:0}.dline .ticks{height:12px;margin:6px 12px 0}
 .dline .bub{top:0;padding:3px 9px;font-size:12px}
 .dact{display:flex;align-items:center;gap:8px;flex:none}.dline .tfsw,.dline .btn{height:38px}
 .dline .bub.tip{top:auto;bottom:-27px;background:var(--ink);color:var(--bg);border:0;z-index:20;transform:translateX(-50%)}.dline .bub.tip.off{background:var(--faint)}
@@ -1323,7 +1309,7 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .adl,.adr{grid-row:span 2;align-self:center}
 .abar{grid-column:2/4;margin-bottom:0}.adsp{grid-column:1/-1;height:8px}
 .ctrls{gap:14px}.sortc{display:flex;align-items:center;gap:10px}.sortl{font-size:13px;font-weight:600;color:var(--ink-2);white-space:nowrap}
-.ctrls .seg.txt button{width:auto;min-width:36px;padding:0 14px;display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600;white-space:nowrap}
+.ctrls .seg.txt button{width:auto;min-width:36px;padding:0 14px;display:inline-block;font-size:13px;font-weight:600;white-space:nowrap}
 .ctrls .seg.txt button[aria-pressed=true]{color:var(--ink)}
 @media(max-width:560px){.sortl,.ctrls .seg.txt button span{display:none}.ctrls .seg.txt button{padding:0 10px;font-size:12.5px}.sortc{min-width:0}.sortc .seg{width:100%}.sortc .seg button{flex:1;justify-content:center}}
 .no{flex-direction:row;align-items:center;justify-content:flex-start;gap:7px}.no .mv{display:inline-flex;align-items:center;font-size:10.5px;min-width:0}
@@ -1344,19 +1330,12 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .gcard{position:relative;overflow:hidden;padding-top:36px}
 .gc-rk{position:absolute;top:0;left:0;display:flex;align-items:center;gap:7px;height:24px;padding:0 12px 0 14px;border-radius:0 0 12px 0;background:var(--pn3);color:var(--ink-2);font-size:12.5px;line-height:1}
 .gc-rk.top{background:var(--acct);color:var(--acc)}.gc-rk .mv{font-size:10px}
-@media(max-width:900px){.dline{flex-wrap:wrap}.dline .tl2{order:3;flex-basis:100%}}
+@media(max-width:900px){.dline .tl2{flex-basis:calc(100% - 32px);margin-right:16px}.dact{flex:1 1 100%}.dact .btn{flex:1 1 auto;justify-content:center;white-space:nowrap}}
 @media(max-width:1180px){.chartcard>.strip{grid-template-columns:repeat(3,minmax(0,1fr))}.band{grid-template-columns:repeat(2,minmax(0,1fr))}.band>.seg1:first-child{grid-column:1/-1}.seg1{border-top:1px solid var(--line)}.strip{grid-template-columns:repeat(2,minmax(0,1fr))}.foot{grid-template-columns:auto minmax(0,1fr) auto;gap:14px}.stack{display:flex;flex-direction:column}.wbody{grid-template-columns:minmax(0,1fr)}.wside{display:none}.g2{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){.kpis,.readout{grid-template-columns:repeat(2,1fr)}.veil{padding:0}.drawer{border-radius:0}.wmain{padding:4px 14px 24px}.dh{padding:14px}.band{grid-template-columns:minmax(0,1fr)}.grp.push{margin-left:0}.strip{grid-template-columns:repeat(2,minmax(0,1fr))}.hero{display:none}.chartcard{flex-basis:380px}}
-@media(max-width:560px){.ss{padding:14px}.stats{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr)}.ctrls{width:100%;justify-content:space-between}.pill.play{margin-left:0}}
+@media(max-width:560px){.desk{padding:12px}.stats{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr)}.ctrls{width:100%;justify-content:space-between}.pill.play{margin-left:0}}
 @media(prefers-reduced-motion:reduce){.ss *{animation:none!important;transition:none!important}}
 
-.ss>header.top{position:static;padding:0;margin:0 0 14px;background:none}
-.ss .brand{align-items:baseline;gap:10px;flex-wrap:wrap}
-.ss .brand small.measure{color:var(--ink-2)}
-.ss .brand small.measure b{font-weight:700;color:var(--ink)}
-.ss .brand h2{font:700 23px 'Archivo Narrow',sans-serif;letter-spacing:.01em}
-.ss .brand h2 i{font-style:normal;color:var(--acc)}
-.ss .brand small{font:500 12.5px 'IBM Plex Mono',monospace;color:var(--ink-3)}
 .ss h2,.ss h3{font-family:'Archivo Narrow',sans-serif;letter-spacing:.01em}
 .ss .btn,.ctrls .seg.txt button{font-family:'Archivo Narrow',sans-serif;font-weight:600;letter-spacing:.02em}
 .ss .btn{transition:transform .12s,border-color .15s}.ss .btn:hover{border-color:var(--ink-3);transform:translateY(-1px)}
@@ -1366,7 +1345,7 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .tfs button[aria-pressed=true]{color:var(--on)}
 .drawer{border:1px solid var(--line)}
 .ss .tile,.ss .avatar{box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 22%,transparent)}
-@media(max-width:560px){.ss .brand small{display:none}.ctrls .seg.th3{grid-column:1/-1;width:100%}.ctrls .seg.th3 button{flex:1}}
+@media(max-width:560px){.ctrls .seg.th3{grid-column:1/-1;width:100%}.ctrls .seg.th3 button{flex:1}}
 
 /* summary band: breadth + tone | leading | lagging | rotation */
 .band{grid-template-columns:minmax(0,1.5fr) repeat(3,minmax(0,1fr))}
@@ -4295,8 +4274,6 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, f
     : feed && feed.delayed ? ["Delayed", "var(--warn)", `Newest price: ${clockIST(feed.asOf)}`]
     : phase === "auction" ? ["Closing auction", "var(--warn)", "Regular trading in F&O stocks ends at 15:15, so prices pause. The auction sets the closing price by 15:35."]
     : ["Live", "var(--up)", feed && feed.asOf ? `Newest price: ${clockIST(feed.asOf)}` : "Following the newest reading"];
-  // the newest slot is named after its first minute (10:15 covers 10:15-10:19): show the price's own time instead
-  const ltpTime = isLive && !closed && feed && feed.asOf ? clockIST(feed.asOf) : to12h(TIMES[cursor]);
 
   return (
     <>
@@ -4320,27 +4297,17 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, f
       <div className="sx-wrap">
         {/* ---------- Sector Performance cards (the shared Sector Performance HTML) ---------- */}
         <section className="sp" ref={cardsRef} aria-label="Sector performance">
-          <div className="sp-header">
-            <div className="sp-header-left">
-              <div className="sp-logo"><FaI k="chart" /></div>
-              <div className="sp-title">
-                <h1>SECTOR <span>PERFORMANCE</span></h1>
-                <p>Live market sector movement</p>
-              </div>
-            </div>
-            <div className="sp-header-right">
-              <div className="sp-breadth" title={`${spUp} sectors up, ${spDn} down at ${TIMES[cursor]}`}>
-                <span className="sp-b-up"><FaI k="up" />{spUp} up</span>
-                <span className="sp-b-bar" aria-hidden="true"><i style={{ flexGrow: spUp || 0.0001 }} /><i style={{ flexGrow: spDn || 0.0001 }} /></span>
-                <span className="sp-b-dn">{spDn} down<FaI k="down" /></span>
-              </div>
-              <div className="sp-item"><FaI k="sort" /> Sorted by change % (high to low)</div>
-              <div className="sp-item"><FaI k="clock" /> LTP <span className="sp-ltp">{ltpTime}</span></div>
-            </div>
-          </div>
-          {spGroups.map(([title, list, k]) => (list.length > 0 || spMost[k] > 0) && (
+          {spGroups.filter(([, list, k]) => list.length > 0 || spMost[k] > 0).map(([title, list, k], gi) => (
             <div key={k} className={`sp-group sp-g-${k}`}>
-              <div className="sp-gh"><span className="sp-gt">{title}</span><span className="sp-gc">{list.length}</span><span className="sp-gl" /></div>
+              <div className="sp-gh"><span className="sp-gt">{title}</span><span className="sp-gc">{list.length}</span><span className="sp-gl" />
+                {gi === 0 && (
+                  <div className="sp-breadth" title={`${spUp} sectors up, ${spDn} down at ${TIMES[cursor]}`}>
+                    <span className="sp-b-up"><FaI k="up" />{spUp}<em>up</em></span>
+                    <span className="sp-b-bar" aria-hidden="true"><i style={{ flexGrow: spUp || 0.0001 }} /><i style={{ flexGrow: spDn || 0.0001 }} /></span>
+                    <span className="sp-b-dn">{spDn}<em>down</em><FaI k="down" /></span>
+                  </div>
+                )}
+              </div>
               <div className="sp-grid" style={spReserve(k)}>
                 {list.length === 0 && <span className="sp-none">No {k === "bull" ? "bullish" : "bearish"} sectors at {TIMES[cursor]}</span>}
                 {list.map((r) => {
@@ -4620,20 +4587,10 @@ const CSS = `
 .sp{margin-top:14px;padding:12px 14px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line);
   box-shadow:0 1px 0 color-mix(in srgb,var(--ink) 4%,transparent),0 18px 40px -28px rgba(0,0,0,.45);
   --sp-blue:light-dark(#1F6FD1,#4FB0FF)}
-.sp-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 18px;margin:0 0 10px}
-.sp-header-left{display:flex;align-items:center;gap:12px}
-.sp-logo{width:34px;height:34px;border-radius:9px;flex:none;display:flex;align-items:center;justify-content:center;font-size:16px;color:var(--sp-blue);
-  background:color-mix(in srgb,var(--sp-blue) 13%,transparent)}
-.sp-title h1{margin:0;font:700 19px/1.15 'Archivo Narrow',sans-serif;letter-spacing:.02em;color:var(--ink)}
-.sp-title h1 span{color:var(--sp-blue)}
-.sp-title p{margin:1px 0 0;font-size:12.5px;color:var(--ink-3)}
-.sp-header-right{display:flex;align-items:center;flex-wrap:wrap;gap:8px 20px;font-size:12.5px;color:var(--ink-3)}
-.sp-item{display:flex;align-items:center;gap:6px;white-space:nowrap}
-.sp-item .sp-fa{color:var(--sp-blue)}
-.sp-ltp{color:var(--ink);font:600 13px 'IBM Plex Mono',monospace;margin-left:2px}
-.sp-breadth{display:flex;align-items:center;gap:8px;height:32px;padding:0 12px;border-radius:999px;background:var(--pn2);border:1px solid var(--line);font:600 12px 'IBM Plex Mono',monospace}
+.sp-breadth{display:flex;align-items:center;gap:8px;height:26px;padding:0 11px;flex:none;border-radius:999px;background:var(--pn2);border:1px solid var(--line);font:600 12px 'IBM Plex Mono',monospace}
 .sp-b-up,.sp-b-dn{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .sp-b-up{color:var(--up)}.sp-b-dn{color:var(--dn)}
+.sp-breadth em{font-style:normal}
 .sp-b-bar{display:flex;gap:2px;width:90px;height:6px}
 .sp-b-bar i{display:block;border-radius:99px;flex-basis:0;min-width:4px}
 .sp-b-bar i:first-child{background:var(--up)}.sp-b-bar i:last-child{background:var(--dn)}
@@ -4646,7 +4603,7 @@ const CSS = `
 /* bullish / bearish groups */
 .sp-group+.sp-group{margin-top:10px}
 .sp-gh{display:flex;align-items:center;gap:8px;margin:0 0 6px}
-.sp-gt{font:700 12px 'Archivo Narrow',sans-serif;letter-spacing:.08em;text-transform:uppercase}
+.sp-gt{flex:none;white-space:nowrap;font:700 12px 'Archivo Narrow',sans-serif;letter-spacing:.08em;text-transform:uppercase}
 .sp-g-bull .sp-gt{color:var(--up)}.sp-g-bear .sp-gt{color:var(--dn)}
 .sp-gc{min-width:22px;height:20px;padding:0 7px;border-radius:999px;display:inline-flex;align-items:center;justify-content:center;font:600 11.5px 'IBM Plex Mono',monospace;color:#fff}
 .sp-g-bull .sp-gc{background:var(--up)}.sp-g-bear .sp-gc{background:var(--dn)}
@@ -4736,7 +4693,7 @@ const CSS = `
 @keyframes sx-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,currentColor 55%,transparent)}70%{box-shadow:0 0 0 7px transparent}100%{box-shadow:0 0 0 0 transparent}}
 @keyframes sx-shim{0%{background-position:100% 50%}100%{background-position:0 50%}}
 @media(max-width:640px){.sx{--gut:14px}}
-@media(max-width:560px){.sp{padding:10px}.sx-brand p{display:none}.sp-breadth{flex:1 1 100%;justify-content:center}}
+@media(max-width:560px){.sp{padding:10px}.sp-breadth em{display:none}.sp-b-bar{width:40px}.sx-brand p{display:none}}
 /* card text sizes per width (after the base rules so they apply) */
 .sp-name.sp-long{font-size:11px;letter-spacing:0}
 @media(min-width:1281px) and (max-width:1500px){.sp-name{font-size:12px}.sp-name.sp-long{font-size:10px}}
