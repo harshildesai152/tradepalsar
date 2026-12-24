@@ -2695,6 +2695,9 @@ function Volume() {
   }
   const count = (k) => pts.filter((s) => verdict(s)[0] === k).length;
   const hot = [...pts].sort((a, b) => b.vol - a.vol)[0];
+  // four short columns leave big gaps on a wide screen, so there the list is shown as two halves side by side
+  const cut = Math.ceil(flagged.length / 2);
+  const halves = cut < flagged.length ? [flagged.slice(0, cut), flagged.slice(cut)] : [flagged];
 
   return (
     <>
@@ -2716,22 +2719,26 @@ function Volume() {
       <section className="t-block">
         <Scatter pts={pts} act={act} setAct={setAct} onPick={setFocus} />
       </section>
-      <div className="t-table t-vol" role="table" aria-label="Largest moves with their volume reading">
-        <div className="t-tr t-th" role="row"><span role="columnheader">Stock</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-r">Volume</span><span role="columnheader">Reading</span></div>
-        {flagged.length === 0 && <div className="t-empty">No stock moved 1% or more in this selection.</div>}
-        {flagged.map((s) => {
-          const [label, kind, why] = verdict(s);
-          return (
-            <div className={`t-tr is-click ${act === s.symbol ? "is-hot" : ""}`} role="row" key={s.symbol} tabIndex={0}
-              onMouseEnter={() => setAct(s.symbol)} onMouseLeave={() => setAct(null)} onFocus={() => setAct(s.symbol)} onBlur={() => setAct(null)}
-              onClick={() => setFocus(s.sector)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(s.sector); } }}>
-              <span role="cell"><Named symbol={s.symbol}><span className="t-nm"><b title={s.symbol}>{s.symbol}</b><small>{s.label}</small></span></Named></span>
-              <span role="cell" className={`t-r t-n is-${dir(s.change)}`}>{pct(s.change)}</span>
-              <span role="cell" className="t-r t-n">{s.vol.toFixed(1)}×</span>
-              <span role="cell"><i className={`t-tag is-${kind}`} title={why}>{label}</i></span>
-            </div>
-          );
-        })}
+      <div className={`t-table t-vol ${halves.length > 1 ? "is-two" : ""}`} role="table" aria-label="Largest moves with their volume reading">
+        {halves.map((list, h) => (
+          <div className="t-half" role="rowgroup" key={h}>
+            <div className="t-tr t-th" role="row" aria-hidden={h > 0 || undefined}><span role="columnheader">Stock</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-r">Volume</span><span role="columnheader" className="t-r">Reading</span></div>
+            {list.length === 0 && <div className="t-empty">No stock moved 1% or more in this selection.</div>}
+            {list.map((s) => {
+              const [label, kind, why] = verdict(s);
+              return (
+                <div className={`t-tr is-click ${act === s.symbol ? "is-hot" : ""}`} role="row" key={s.symbol} tabIndex={0}
+                  onMouseEnter={() => setAct(s.symbol)} onMouseLeave={() => setAct(null)} onFocus={() => setAct(s.symbol)} onBlur={() => setAct(null)}
+                  onClick={() => setFocus(s.sector)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(s.sector); } }}>
+                  <span role="cell"><Named symbol={s.symbol}><span className="t-nm"><b title={s.symbol}>{s.symbol}</b><small>{s.label}</small></span></Named></span>
+                  <span role="cell" className={`t-r t-n is-${dir(s.change)}`}>{pct(s.change)}</span>
+                  <span role="cell" className="t-r t-n">{s.vol.toFixed(1)}×</span>
+                  <span role="cell" className="t-r"><i className={`t-tag is-${kind}`} title={why}>{label}</i></span>
+                </div>
+              );
+            })}
+          </div>
+        ))}
       </div>
       <Learn>Volume is how much traded compared with a normal day. A move of 1% or more on 1.5 times normal volume or higher shows real participation. The same move on under 0.8 times can fade quickly, so treat it with care. Select a dot or a row to make that stock's sector your focus. Hover a row to find its dot.</Learn>
     </>
@@ -3481,7 +3488,13 @@ const CSS = `
 .t-tr small{display:block;color:var(--muted);font-size:11.5px;font-weight:500;line-height:1.2}
 .t-rs .t-tr{grid-template-columns:40px minmax(90px,1fr) 78px minmax(120px,2fr) 70px 78px}
 .t-bd .t-tr{grid-template-columns:minmax(110px,1.4fr) 80px 90px 110px}
-.t-vol .t-tr{grid-template-columns:minmax(120px,1.4fr) 90px 80px minmax(110px,1fr)}
+.t-vol .t-tr{grid-template-columns:minmax(120px,1.5fr) minmax(70px,.8fr) minmax(56px,.7fr) minmax(104px,1fr)}
+.t-vol .t-tr:not(.t-th){padding-top:7px;padding-bottom:7px}
+.t-half{min-width:0}.t-half+.t-half .t-th{display:none}
+@container app (min-width:1000px){
+  .t-vol.is-two{display:grid;grid-template-columns:1fr 1fr}
+  .t-half+.t-half{border-left:1px solid var(--line)}.t-half+.t-half .t-th{display:grid}
+}
 .t-div{position:relative;height:16px;display:block}
 .t-axis{position:absolute;left:50%;top:-4px;bottom:-4px;width:1px;background:var(--axis)}
 .t-fill{position:absolute;top:3px;bottom:3px;border-radius:4px}
@@ -3529,10 +3542,10 @@ const CSS = `
   .t-rs .t-tr{grid-template-columns:28px minmax(70px,1fr) 70px minmax(60px,1fr) 56px}
   .t-rs .t-tr>:nth-child(6){display:none}
   /* room for a logo and the full symbol */
-  .t-vol .t-tr,.t-bd .t-tr{column-gap:8px;padding:0 12px}
+  .t-vol .t-tr,.t-bd .t-tr{column-gap:8px;padding-left:12px;padding-right:12px}
   .t-vol .t-tr{grid-template-columns:minmax(0,1fr) 56px 46px 84px}
   .t-bd .t-tr{grid-template-columns:minmax(0,1fr) 46px 58px 76px}
-  .t-vol .t-tag{padding:3px 7px;font-size:11px}.t-bd .t-th{font-size:11px}
+  .t-vol .t-tag{padding:3px 6px;font-size:10.5px}.t-bd .t-th{font-size:11px}
   .t-tr .t-named{gap:6px}.t-tr .t-lg>*{width:20px;height:20px}
   .t-kpi-v .t-named{gap:6px}.t-kpi-v .t-lg>*{width:20px;height:20px}.t-kpi-v .t-nm{font-size:17px}
 }
