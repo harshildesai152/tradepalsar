@@ -231,6 +231,20 @@ def test_unconfirmed_zones_are_the_ones_to_ask_the_broker_about(clock):
     assert o.cz_unconfirmed() == []
 
 
+def test_a_break_right_after_a_gap_is_checked(clock):
+    book = ticks((110, 100), (109, 101), upto=at(11, 18))
+    book.add_minute(bar(at(11, 20), 112), live=True)                 # 11:18 and 11:19 were lost
+    o = engine(book)
+    o.run_cz()
+    o.last_prices[S] = 112
+    assert state(o) == [(1, "BREAKOUT")] and o.cz_unconfirmed() == [S]
+    for m, price in ((18, 105), (19, 111), (20, 112)):
+        book.add_minute(bar(at(11, m), price))
+    o.run_cz()
+    assert o.state.cz_events[S][0].breakout_time == at(11, 20)       # the true minute
+    assert o.cz_unconfirmed() == []
+
+
 # --- database ------------------------------------------------------------------------
 
 @pytest.fixture
@@ -297,6 +311,18 @@ def test_the_quick_look_reports_only_a_change(clock):
     o.books[S].add_minute(bar(at(11, 20), 111), live=True)
     job()
     assert told == ["cz", "cz"] and state(o) == [(1, "BREAKOUT")]
+
+
+async def test_a_restart_does_not_write_what_is_stored(db):
+    book, _day = _today_book((110, 100), (109, 101), minutes=125)
+    o = engine(book)
+    o.run_cz()
+    assert await persistence._save_cz(o) == 1
+    repository._cz_written.clear()                                   # the new process
+    fresh = engine(book)
+    fresh.run_cz()
+    await persistence.restore_cz(fresh)
+    assert await persistence._save_cz(fresh) == 0
 
 
 async def test_a_failed_save_keeps_the_corrections(monkeypatch):

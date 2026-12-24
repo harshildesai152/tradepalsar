@@ -1553,6 +1553,10 @@ async def load_cz_events() -> dict[str, list]:
             signal=CZSignal(row.signal),
         )
         result.setdefault(row.symbol, []).append(event)
+        # What we just read is what is stored: the first save after a restart then
+        # writes only the zones that moved, not all of them.
+        _cz_written[(row.trade_date, row.symbol, row.cz_number)] = tuple(
+            _cz_values(row.trade_date, event).values())
 
     return result
 
@@ -1560,6 +1564,23 @@ async def load_cz_events() -> dict[str, list]:
 # (trade_date, symbol, cz_number) -> the values last committed, so a scan that moved
 # one zone writes one row instead of all ~180 (each is a round trip to Neon).
 _cz_written: dict[tuple, tuple] = {}
+
+
+def _cz_values(day: date, e) -> dict:
+    return dict(
+        trade_date=day,
+        symbol=e.symbol,
+        sector=e.sector,
+        cz_number=e.cz_number,
+        base_high=e.base_high,
+        base_low=e.base_low,
+        cz_range=e.cz_range,
+        formation_time=e.formation_time,
+        last_seen_time=e.last_seen_time,
+        breakout_time=e.breakout_time,
+        status=e.status.value,
+        signal=e.signal.value,
+    )
 
 
 async def save_cz_events(cz_by_symbol: dict[str, list], corrections: dict | None = None) -> int:
@@ -1580,20 +1601,7 @@ async def save_cz_events(cz_by_symbol: dict[str, list], corrections: dict | None
         for e in list(events):
             # The date of the candles, not of the clock (as in save_breakouts).
             day = e.formation_time.astimezone(IST).date()
-            values = dict(
-                trade_date=day,
-                symbol=e.symbol,
-                sector=e.sector,
-                cz_number=e.cz_number,
-                base_high=e.base_high,
-                base_low=e.base_low,
-                cz_range=e.cz_range,
-                formation_time=e.formation_time,
-                last_seen_time=e.last_seen_time,
-                breakout_time=e.breakout_time,
-                status=e.status.value,
-                signal=e.signal.value,
-            )
+            values = _cz_values(day, e)
             key = (day, e.symbol, e.cz_number)
             forced = key[1:] in corrections
             if forced or _cz_written.get(key) != tuple(values.values()):
@@ -2587,7 +2595,8 @@ async def load_latest_session_candles() -> tuple[date | None, list[Candle]]:
             .scalars()
             .all()
         )
-    return latest, _candles_from_rows(rows)
+    # Up to ~80k candles: off the event loop, or a restart fails its first health checks.
+    return latest, await asyncio.to_thread(_candles_from_rows, rows)
 
 
 # --- system settings persistence ---------------------------------------------

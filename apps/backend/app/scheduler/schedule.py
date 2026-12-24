@@ -717,17 +717,22 @@ def build_scheduler(
             except Exception:
                 logger.exception("hl-detector: quote fetch failed")
                 return
-            mismatched: list[str] = []
-            for sym, (hi, lo) in feed.items():
-                book = orch.books.get(sym)
-                hl = book.day_high_low() if book is not None else None
-                if hl is None:
-                    continue
-                # Asked already and the day range did not move since: the broker's
-                # candles simply do not contain that price (e.g. a pre-open trade).
-                # Asking again every 2 min kept the same stocks in all ten slots.
-                if (hl[0] < hi - 0.001 or hl[1] > lo + 0.001) and hl_asked.get(sym) != (hi, lo):
-                    mismatched.append(sym)
+            def _compare() -> list[str]:
+                mismatched: list[str] = []
+                for sym, (hi, lo) in feed.items():
+                    book = orch.books.get(sym)
+                    hl = book.day_high_low() if book is not None else None
+                    if hl is None:
+                        continue
+                    # Asked already and the day range did not move since: the broker's
+                    # candles simply do not contain that price (e.g. a pre-open trade).
+                    # Asking again every 2 min kept the same stocks in all ten slots.
+                    if (hl[0] < hi - 0.001 or hl[1] > lo + 0.001) and hl_asked.get(sym) != (hi, lo):
+                        mismatched.append(sym)
+                return mismatched
+
+            # ~210 books: off the event loop, which the health check needs.
+            mismatched = await asyncio.to_thread(_compare)
             to_fix = [s for s in mismatched if s in hl_suspects][:10]
             hl_suspects.clear()
             hl_suspects.update(mismatched)

@@ -653,7 +653,9 @@ class Orchestrator:
         * the last finished minute closed outside an active zone, but no break is
           recorded (our sampled close and the scan disagree);
         * the breaking close is within ``margin_pct`` % of the edge and only
-          tick-sampled, so the real close may well be inside."""
+          tick-sampled, so the real close may well be inside;
+        * the minute before the break is missing (a restart, a feed gap): the zone
+          may have broken in it, so the time shown is too late."""
         today = datetime.now(IST).date()
         out = []
         for sym, evts in list(self.state.cz_events.items()):
@@ -670,7 +672,8 @@ class Orchestrator:
                 minute = book.minute_at(start)
                 edge = e.base_low if e.status is CZStatus.BREAKDOWN else e.base_high
                 if (minute is not None and not book.is_exact(minute.start)
-                        and abs(minute.close - edge) <= e.base_high * margin_pct / 100.0):
+                        and (abs(minute.close - edge) <= e.base_high * margin_pct / 100.0
+                             or book.minute_at(start - timedelta(minutes=1)) is None)):
                     out.append(sym)
                     break
         return out

@@ -38,10 +38,17 @@ def fold(candles: list[Candle]) -> Candle | None:
     """Fold an ordered list of 1-min candles into a single OHLC candle."""
     if not candles:
         return None
-    result = candles[0]
-    for c in candles[1:]:
-        result = result.merge(c)
-    return result
+    first = candles[0]
+    return Candle(
+        symbol=first.symbol,
+        start=first.start,
+        end=candles[-1].end,
+        open=first.open,
+        high=max(c.high for c in candles),
+        low=min(c.low for c in candles),
+        close=candles[-1].close,
+        volume=sum(c.volume for c in candles),
+    )
 
 
 def aggregate_timeframe(candles: list[Candle], minutes: int) -> list[Candle]:
@@ -187,15 +194,29 @@ class SymbolCandleBook:
         yesterday's CZ instead of today's.
         """
         with self._lock:
-            minutes = list(self._minutes)
-        if not minutes:
-            return []
+            minutes = self._minutes
+            if not minutes:
+                return []
+            last = minutes[-1].start
+            if last.tzinfo is not None:
+                return self._between(minutes, last.astimezone(IST).date(), start, end)
+            minutes = list(minutes)
         trading_date = minutes[-1].start.astimezone(IST).date()
         return [
             c
             for c in minutes
             if start <= _ist_time(c.start) < end and c.start.astimezone(IST).date() == trading_date
         ]
+
+    @staticmethod
+    def _between(minutes: list[Candle], day: date, start: time, end: time) -> list[Candle]:
+        """The minutes of `day` starting in [start, end), by binary search: the list is
+        in time order, and converting all of it to IST held the event loop for seconds."""
+        import bisect
+
+        lo = bisect.bisect_left(minutes, IST.localize(datetime.combine(day, start)), key=lambda c: c.start)
+        hi = bisect.bisect_left(minutes, IST.localize(datetime.combine(day, end)), lo=lo, key=lambda c: c.start)
+        return minutes[lo:hi]
 
     # --- Part 2: cumulative "first" SP candles ---------------------------------
 
@@ -259,22 +280,8 @@ class SymbolCandleBook:
         return out
 
     def day_minutes(self) -> list[Candle]:
-        """The latest trading date's minutes, 09:15 onwards, in time order.
-
-        Found by binary search: the CZ scan reads whole days of ~200 stocks, and
-        converting every stored minute to IST for each hour was most of its cost."""
-        import bisect
-
-        with self._lock:
-            m = self._minutes
-            if not m:
-                return []
-            last = m[-1].start
-            if last.tzinfo is not None:
-                day = last.astimezone(IST).date()
-                start = IST.localize(datetime.combine(day, MARKET_OPEN))
-                return m[bisect.bisect_left(m, start, key=lambda c: c.start):]
-        return [c for c in self._current_day_minutes() if _ist_time(c.start) >= MARKET_OPEN]
+        """The latest trading date's minutes, 09:15 onwards, in time order."""
+        return self._slice(MARKET_OPEN, time.max)
 
     def _current_day_minutes(self) -> list[Candle]:
         """Minutes restricted to the most recent trading date in the book.
@@ -287,9 +294,13 @@ class SymbolCandleBook:
         applies this same guard for the SP/hour views.
         """
         with self._lock:
-            minutes = list(self._minutes)
-        if not minutes:
-            return []
+            minutes = self._minutes
+            if not minutes:
+                return []
+            last = minutes[-1].start
+            if last.tzinfo is not None:
+                return self._between(minutes, last.astimezone(IST).date(), time.min, time.max)
+            minutes = list(minutes)
         trading_date = minutes[-1].start.astimezone(IST).date()
         return [c for c in minutes if c.start.astimezone(IST).date() == trading_date]
 
