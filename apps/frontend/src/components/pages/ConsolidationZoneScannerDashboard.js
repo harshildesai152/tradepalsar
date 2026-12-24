@@ -1,15 +1,16 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { cn } from "@/lib/utils";
-import { useTheme } from "@/lib/ThemeContext";
 import { Sidebar } from "@/components/ui/Sidebar";
 import { Header } from "@/components/sectorscope/Header";
 import { TipChat } from "@/components/ui/TipChat";
 import { NewsSectionDashboard } from "@/components/NewsSectionDashboard";
 import { useRouter, usePathname } from "next/navigation";
-import { apiClient } from "@/lib/api";
+import { MobileBottomNav } from "@/components/ui/MobileBottomNav";
+import { apiGet } from "@/lib/api";
 import { pollInterval, formatISTTime } from "@/lib/market";
+import { boardState } from "@/lib/sectors";
 import { useISTClock } from "@/hooks/useISTClock";
 import { useFullStateWebSocket } from "@/hooks/useFullStateWebSocket";
 
@@ -27,6 +28,19 @@ const INDEX_TAB_IDS = INDEX_TABS.map((t) => t.id);
 // here, not to NIFTY (which silently hid every non-NIFTY zone).
 const DEFAULT_INDEX_TAB = "ALL";
 const DEFAULT_CZ_LEVELS = [1];
+const STATUS_IDS = ["BREAKOUT", "BREAKDOWN"];
+
+// The server pushes the zones at least every 30 s while the market runs. With a frame
+// newer than this, a REST poll would only fetch the same data again.
+const PUSH_FRESH_MS = 45000;
+// After a failed load, or while the server is starting.
+const RETRY_MS = 5000;
+
+const CHIP_TONE = {
+  live: ["border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400", "bg-emerald-500 animate-pulse"],
+  warn: ["border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400", "bg-amber-500 animate-pulse"],
+  idle: ["border-border bg-secondary text-muted-foreground", "bg-muted-foreground/50"],
+};
 
 // CZ Range % that fills the row's bar. A zone wider than this pins at 100%.
 // Fixed on purpose: a scale derived from the rows in view would redraw every
@@ -256,19 +270,19 @@ const IST_DAY_LABEL = new Intl.DateTimeFormat("en-GB", {
 });
 
 const formatDateTime = (isoString) => {
-  if (!isoString) return null;
-  try {
-    const date = new Date(isoString);
-    if (isNaN(date.getTime())) return isoString;
-    const timePart = formatISTTime(date);
-    if (IST_DAY_KEY.format(date) === IST_DAY_KEY.format(new Date())) {
-      return timePart;
-    }
-    return `${IST_DAY_LABEL.format(date)}, ${timePart}`;
-  } catch (e) {
-    return isoString;
-  }
+  const date = isoString ? new Date(isoString) : null;
+  if (!date || isNaN(date.getTime())) return null;
+  const timePart = formatISTTime(date);
+  if (IST_DAY_KEY.format(date) === IST_DAY_KEY.format(new Date())) return timePart;
+  return `${IST_DAY_LABEL.format(date)}, ${timePart}`;
 };
+
+// "2026-12-24" -> "24 Dec"
+const formatDay = (isoDay) => IST_DAY_LABEL.format(new Date(`${isoDay}T12:00:00+05:30`));
+
+// Minutes since midnight in India.
+const istMinutes = (ms) => Math.floor((ms / 60000 + 330) % 1440);
+const FIRST_ZONE_MIN = 11 * 60 + 15; // the 2nd 1H candle closes, zones can form
 
 // Split a formatted time into the clock digits and the AM/PM suffix, so the
 // breakout time can be set in two weights -- the digits are the data, the
@@ -284,97 +298,66 @@ const splitMeridiem = (text) => {
   return m ? [m[1], m[2].toUpperCase()] : [String(text), null];
 };
 
-// The WS cz_update frame carries the SAME rows as GET /api/cz (both are built
-// by build_cz_payload), just unfiltered. While the socket is connected we
-// replicate the route's server-side filters here so the table and counts come
-// from the live push; REST stays the safety net when the socket drops.
-const CATEGORY_PARAMS = {
-  NIFTY: "NIFTY",
-  "NON NIFTY": "NON_NIFTY",
-  "NON NIFTY LIQUID": "NON_NIFTY_LIQUID",
-};
-
+// All filters run here, over the full list the server sends: a click answers at once,
+// and the badge counts always come from the same data as the table.
+//   base  -> index tab + CZ level (what the sector tiles and BO/BD badges count)
+//   table -> base + the picked sectors and signals
 function applyCzFilters(rows, { indexTab, czLevels, sectors, statuses }) {
-  const catVal = CATEGORY_PARAMS[indexTab];
-  const czSet = new Set(czLevels);
-  const statusSet = new Set(statuses.map((s) => s.toUpperCase()));
-
-  const base = rows.filter((row) => {
-    if (catVal && row.category !== catVal) return false;
-    if (czSet.size && !czSet.has(row.cz_number)) return false;
-    return true;
-  });
-
-  if (sectors.length === 0 && statusSet.size === 0) return { base, table: base };
-
-  const wantSectors = sectors.map((s) => (s === "BANKING" ? "BANK" : s));
-  const table = base.filter((row) => {
-    const sec = (row.sector || "").toUpperCase();
-    if (wantSectors.length && !wantSectors.includes(sec)) return false;
-    if (statusSet.size && !statusSet.has((row.status || "").toUpperCase())) return false;
-    return true;
-  });
+  const base = rows.filter(
+    (row) =>
+      (indexTab === DEFAULT_INDEX_TAB || row.indexType === indexTab) &&
+      (czLevels.length === 0 || czLevels.includes(row.czNumber))
+  );
+  const table = base.filter(
+    (row) =>
+      (sectors.length === 0 || sectors.includes(row.sector.toUpperCase())) &&
+      (statuses.length === 0 || statuses.includes(row.status))
+  );
   return { base, table };
 }
 
-// Helper to map and sanitize raw response data. Pure over its input, so the
-// same rows from either REST or the WS frame produce identical table rows.
-function mapRawData(rawResponse) {
-  let rawResponseObj = rawResponse;
-  if (typeof rawResponseObj === "string") {
-    try {
-      rawResponseObj = JSON.parse(rawResponseObj);
-    } catch (e) {
-      throw new Error("Failed to parse response as JSON: " + e.message);
-    }
-  }
+const timeOf = (iso) => (iso ? Date.parse(iso) || null : null);
 
-  if (rawResponseObj && !Array.isArray(rawResponseObj)) {
-    const errMsg = rawResponseObj.detail || rawResponseObj.message || rawResponseObj.error || rawResponseObj.msg || rawResponseObj.err;
-    if (errMsg) {
-      throw new Error(errMsg);
-    }
-  }
+// One API row (REST or WS, same shape) -> one table row.
+function toTableRow(item) {
+  const sector = item.sector || "OTHER";
+  const formationTs = timeOf(item.formation_time);
+  const breakoutTs = timeOf(item.breakout_time);
+  return {
+    symbol: item.symbol || "",
+    sector: sector.toUpperCase() === "BANK" ? "BANKING" : sector,
+    range: parseFloat(item.cz_range) || 0,
+    formationTime: formatDateTime(item.formation_time),
+    breakoutTime: formatDateTime(item.breakout_time),
+    formationTs,
+    breakoutTs,
+    // most recent event: the formation, or the breakout / breakdown after it
+    lastActivityTs: Math.max(formationTs || 0, breakoutTs || 0),
+    indexType: CATEGORY_LABELS[item.category] || "NON NIFTY",
+    czNumber: item.cz_number || 1,
+    level: `CZ${item.cz_number || 1}`,
+    status: (item.status || "").toUpperCase(),
+  };
+}
 
-  const rawData = Array.isArray(rawResponseObj) 
-    ? rawResponseObj 
-    : (Array.isArray(rawResponseObj?.data) 
-      ? rawResponseObj.data 
-      : (Array.isArray(rawResponseObj?.cz)
-        ? rawResponseObj.cz
-        : (Array.isArray(rawResponseObj?.result) ? rawResponseObj.result : [])));
-  
-  return rawData.map((item) => {
-    const symbol = item.symbol || "";
-    const indexType = CATEGORY_LABELS[item.category] || "NON NIFTY LIQUID";
+const SORT_VALUE = {
+  recent: (row) => row.lastActivityTs || null,
+  symbol: (row) => row.symbol,
+  range: (row) => row.range,
+  formationTime: (row) => row.formationTs,
+  breakoutTime: (row) => row.breakoutTs,
+};
 
-    const rawSector = item.sector || "OTHER";
-    const sectorMapped = rawSector.toUpperCase() === "BANK" ? "BANKING" : rawSector;
-    
-    return {
-      symbol: symbol,
-      logo: symbol.toLowerCase(),
-      sector: sectorMapped,
-      range: parseFloat(item.cz_range) || 0,
-      formationTime: formatDateTime(item.formation_time),
-      breakoutTime: formatDateTime(item.breakout_time),
-      formationTimeRaw: item.formation_time || null,
-      breakoutTimeRaw: item.breakout_time || null,
-      // most recent event (formation or breakout/breakdown); ISO strings sort chronologically
-      lastActivityRaw: [item.formation_time, item.breakout_time].filter(Boolean).sort().pop() || null,
-      // Same instant as a number, so "newest event on top" compares real time
-      // (not ISO text, which mis-orders values with/without fractional secs).
-      lastActivityTs: Math.max(
-        0,
-        ...[item.formation_time, item.breakout_time]
-          .map((t) => (t ? Date.parse(t) : NaN))
-          .filter((n) => !Number.isNaN(n))
-      ),
-      indexType,
-      level: `CZ${item.cz_number || 1}`,
-      status: item.status || "",
-    };
-  });
+// Rows without a value (a zone that has not broken has no BO/BD time) stay at the
+// bottom in both directions.
+function compareRows(a, b, field, direction) {
+  const valA = SORT_VALUE[field](a);
+  const valB = SORT_VALUE[field](b);
+  if ((valA == null) !== (valB == null)) return valA == null ? 1 : -1;
+  if (valA !== valB && valA != null) return (valA < valB ? -1 : 1) * (direction === "asc" ? 1 : -1);
+  // Equal keys (e.g. many zones formed at the same 1H close): fixed
+  // tie-break so rows never shuffle between refreshes / live frames.
+  return a.symbol.localeCompare(b.symbol) || a.czNumber - b.czNumber;
 }
 
 export function ConsolidationZoneScannerDashboard() {
@@ -412,7 +395,9 @@ export function ConsolidationZoneScannerDashboard() {
     // Only CZ 1-3 exist; a junk value produced an empty result set with no
     // explanation.
     const cz = params.get("cz");
-    if (cz) {
+    if (cz === "ALL") {
+      setSelectedCzLevels([]);
+    } else if (cz) {
       const levels = cz
         .split(",")
         .map(Number)
@@ -429,7 +414,7 @@ export function ConsolidationZoneScannerDashboard() {
 
     const status = params.get("status");
     if (status) {
-      setSelectedStatuses(status.split(",").filter(Boolean));
+      setSelectedStatuses(status.split(",").filter((x) => STATUS_IDS.includes(x)));
     }
 
     setIsInitialized(true);
@@ -443,9 +428,8 @@ export function ConsolidationZoneScannerDashboard() {
     if (selectedIndexTab) {
       params.set("index", selectedIndexTab);
     }
-    if (selectedCzLevels && selectedCzLevels.length > 0) {
-      params.set("cz", selectedCzLevels.join(","));
-    }
+    // No level picked shows every level; say so, or a reload falls back to CZ1.
+    params.set("cz", selectedCzLevels.length > 0 ? selectedCzLevels.join(",") : "ALL");
     if (selectedSectors && selectedSectors.length > 0) {
       params.set("sector", selectedSectors.join(","));
     }
@@ -457,9 +441,11 @@ export function ConsolidationZoneScannerDashboard() {
     const currentSearch = window.location.search.replace(/^\?/, "");
 
     if (newSearch !== currentSearch) {
-      router.replace(`${pathname}?${newSearch}`, { scroll: false });
+      // Only the address changes. A router navigation would also ask the server for
+      // this same page again on every click.
+      window.history.replaceState(null, "", `${pathname}?${newSearch}`);
     }
-  }, [selectedIndexTab, selectedCzLevels, selectedSectors, selectedStatuses, isInitialized, pathname, router]);
+  }, [selectedIndexTab, selectedCzLevels, selectedSectors, selectedStatuses, isInitialized, pathname]);
 
   // Only ALL means "no index filter". NIFTY was previously treated as a
   // no-op default, so "Clear filters" switched the board from ALL to NIFTY --
@@ -482,16 +468,12 @@ export function ConsolidationZoneScannerDashboard() {
     setSelectedStatuses([]);
   };
 
-  // Dynamic list loaded from API (REST safety net; WS frames override below)
-  const [restStocksData, setRestStocksData] = useState([]);
-  const [restCountsData, setRestCountsData] = useState([]); // Base category-filtered data for accurate counts
+  // Last good /api/cz answer: { rows, updatedAt, status }. The live board comes from the
+  // push below; REST is the first load and the safety net.
+  const [rest, setRest] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [lastUpdated, setLastUpdated] = useState("");
-  // Failed polls in a row -> retry sooner than the next scheduled poll, with
-  // a backoff so an outage does not turn into a request flood.
-  const failStreakRef = useRef(0);
-  const retryTimerRef = useRef(null);
+  const [loadError, setLoadError] = useState(null);
+  const [now, setNow] = useState(0);
 
   // Sorting States
   const [sortField, setSortField] = useState("recent"); // recent, symbol, range, formationTime, breakoutTime
@@ -504,174 +486,131 @@ export function ConsolidationZoneScannerDashboard() {
     }
   }, [activeSidebarTab, router]);
 
-  // Fetch CZ data from API
-  const fetchCzData = async (showLoading = false) => {
-    if (showLoading) setIsLoading(true);
-    // Deliberately NOT clearing `error` here. Clearing on entry made the
-    // banner flash off and back on with every retry during an outage; it is
-    // cleared on success instead, which is the only moment it stops being true.
-    if (retryTimerRef.current) {
-      clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    try {
-      // Build base params (category and cz)
-      const baseParams = new URLSearchParams();
-      if (selectedIndexTab) {
-        const categoryMap = {
-          "NIFTY": "NIFTY",
-          "NON NIFTY": "NON_NIFTY",
-          "NON NIFTY LIQUID": "NON_NIFTY_LIQUID"
-        };
-        const categoryVal = categoryMap[selectedIndexTab];
-        if (categoryVal) baseParams.append("category", categoryVal);
-      }
-      
-      if (selectedCzLevels && selectedCzLevels.length > 0) {
-        baseParams.append("cz", selectedCzLevels.join(","));
-      }
+  // Live push: the backend sends the full /api/cz list over /ws whenever the engine
+  // state changes.
+  const live = useFullStateWebSocket();
 
-      // Build full params (base + sector + status)
-      const fullParams = new URLSearchParams(baseParams);
-      if (selectedSectors.length > 0) {
-        const sectorVals = selectedSectors.map((s) => (s === "BANKING" ? "BANK" : s));
-        fullParams.append("sector", sectorVals.join(","));
-      }
-      
-      const activeStatuses = [...selectedStatuses];
-      if (activeStatuses.length > 0) {
-        fullParams.append("status", activeStatuses.join(","));
-      }
+  // Resolves to true when it got data. Rows already on screen are never cleared: after a
+  // failure they are the last known truth, and the status chip says that they are old.
+  const fetchCz = useCallback(
+    () =>
+      apiGet("/api/cz")
+        .then((res) => {
+          if (!Array.isArray(res?.cz) || res.status?.ready === false) {
+            setLoadError("The server is starting up.");
+            return false;
+          }
+          setRest({
+            rows: res.cz,
+            updatedAt: res.updated_at,
+            status: res.status ? { ...res.status, receivedAt: Date.now() } : null,
+          });
+          setLoadError(null);
+          return true;
+        })
+        .catch(() => {
+          setLoadError("Can't reach the server.");
+          return false;
+        })
+        .finally(() => setIsLoading(false)),
+    []
+  );
 
-      const isSameCall = selectedSectors.length === 0 && activeStatuses.length === 0;
+  // Whichever of the two is newer. The last push stays in memory while the socket is down,
+  // and right after it reconnects, so "connected" says nothing about which one to show.
+  const data = useMemo(() => {
+    if (!live.cz) return rest;
+    const pushed = {
+      rows: live.cz,
+      updatedAt: live.czUpdatedAt,
+      status: live.czStatus ? { ...live.czStatus, receivedAt: live.czReceivedAt } : null,
+    };
+    return rest && Date.parse(rest.updatedAt) > Date.parse(pushed.updatedAt) ? rest : pushed;
+  }, [rest, live.cz, live.czUpdatedAt, live.czStatus, live.czReceivedAt]);
 
-      if (isSameCall) {
-        const res = await apiClient.get(`/api/cz?${fullParams.toString()}`);
-        const mapped = mapRawData(res.data);
-        setRestStocksData(mapped);
-        setRestCountsData(mapped);
-      } else {
-        const [countsRes, tableRes] = await Promise.all([
-          apiClient.get(`/api/cz?${baseParams.toString()}`),
-          apiClient.get(`/api/cz?${fullParams.toString()}`)
-        ]);
-        setRestCountsData(mapRawData(countsRes.data));
-        setRestStocksData(mapRawData(tableRes.data));
-      }
-      
-      const now = new Date();
-      const options = {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: true,
-      };
-      setLastUpdated(now.toLocaleTimeString("en-US", options));
-      failStreakRef.current = 0;
-      setError(null);
-    } catch (err) {
-      console.error("Error fetching CZ data:", err);
-      setError(err.message || "Failed to load Consolidation Zone data.");
-      // Come back sooner than the next scheduled poll (30s live / 60s closed),
-      // backing off so a long outage does not become a request flood:
-      // 3s, 6s, 12s, 24s, then every 30s.
-      failStreakRef.current += 1;
-      const delay = Math.min(30000, 3000 * 2 ** (failStreakRef.current - 1));
-      retryTimerRef.current = setTimeout(() => fetchCzData(false), delay);
-    } finally {
-      setIsLoading(false);
-      setIsRefreshing(false);
-    }
-  };
+  const liveRef = useRef(live);
+  useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
 
-  // Drop any pending retry when the component goes away, so a backgrounded
-  // page does not wake up and fire a stale request.
-  useEffect(() => () => {
-    if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+  const loop = useRef(null);
+  useEffect(() => {
+    let timer = null;
+    let stopped = false;
+    const visible = () => document.visibilityState === "visible";
+    const pushIsFresh = () =>
+      liveRef.current.connected && Date.now() - liveRef.current.czReceivedAt < PUSH_FRESH_MS;
+
+    // One loop: nothing is fetched while the tab is hidden or the push is fresh.
+    const run = async (force) => {
+      clearTimeout(timer);
+      let ok = true;
+      if (visible() && (force || !pushIsFresh())) ok = await fetchCz();
+      if (stopped) return;
+      clearTimeout(timer);
+      timer = setTimeout(run, ok ? pollInterval() : RETRY_MS);
+    };
+    loop.current = run;
+    run(true);
+
+    const onVisible = () => {
+      if (visible()) run();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [fetchCz]);
+
+  // The socket dropped or came back (server restart, network): ask at once, so that the
+  // zones are current or the chip says they are not.
+  const wasConnected = useRef(false);
+  useEffect(() => {
+    if (wasConnected.current) loop.current?.(true);
+    else if (live.connected) wasConnected.current = true; // first connect: a load is already on its way
+  }, [live.connected]);
+
+  // Clock for the status chip.
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    tick();
+    const id = setInterval(tick, 5000);
+    return () => clearInterval(id);
   }, []);
 
-  // Fetch data on filter changes and handle auto-refresh polling
-  useEffect(() => {
-    if (!isInitialized) return;
-    // Debounce filter-driven refetches: clicking chips that toggle two filters
-    // in the same tick used to fire two full fetches (one per setState). The
-    // cleanup below cancels the pending timeout so rapid filter changes
-    // collapse into a single request. The poll interval is unaffected.
-    const debounce = setTimeout(() => {
-      fetchCzData(true);
-    }, 300);
-    // Adaptive cadence (REST safety net only -- the live board comes from the
-    // /ws cz_update frame): 30s while the market is live, 60s when closed.
-    // The backend scans CZ every 15s, so the socket is always the faster path;
-    // this poll just keeps the table moving if the socket drops.
-    const intervalMs = pollInterval();
-    let apiInterval = null;
-    if (intervalMs > 0) {
-      apiInterval = setInterval(() => {
-        fetchCzData(false);
-      }, intervalMs);
-    }
-    return () => {
-      clearTimeout(debounce);
-      if (apiInterval) clearInterval(apiInterval);
-      // Also drop a retry queued by a failed poll: it closed over the OLD
-      // filters, so letting it land would briefly paint the previous
-      // filter's rows over the ones just requested.
-      if (retryTimerRef.current) {
-        clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-    };
-  }, [selectedIndexTab, selectedCzLevels, selectedStatuses, selectedSectors, isInitialized]);
-
-  // Hard Refresh Handler calls API directly
   const handleRefresh = () => {
     setIsRefreshing(true);
-    fetchCzData(false);
+    Promise.resolve(loop.current?.(true)).finally(() => setIsRefreshing(false));
   };
 
-  // Live push: the backend broadcasts the full /api/cz array over /ws whenever
-  // the engine state changes. While connected, derive the table and the BO/BD +
-  // sector counts from that payload (same filters the REST route applies
-  // server-side); fall back to the REST snapshot when the socket drops so a
-  // flat market / dropped connection never freezes the scanner on stale rows.
-  const live = useFullStateWebSocket();
-  const liveCzRows = live.connected && Array.isArray(live.cz) ? live.cz : null;
+  // How live the rows really are.
+  const status = data?.status ?? null;
+  const reachable = live.connected || !loadError;
+  const beforeStart = now > 0 && istMinutes(now) < FIRST_ZONE_MIN;
+  const feed = boardState(status, { reachable, now });
+  const chip = feed.tone === "live" && beforeStart ? { tone: "idle", label: "Starts at 11:15" } : feed;
+  const [chipClass, dotClass] = CHIP_TONE[chip.tone];
+  const oldSession = status?.session_date && status.session_date !== status.trade_date ? status.session_date : null;
+  const dataTime = status?.as_of
+    ? formatISTTime(new Date(status.as_of), true)
+    : oldSession
+      ? formatDay(oldSession)
+      : "--";
 
-  const liveData = useMemo(() => {
-    if (!liveCzRows) return null;
-    const { base, table } = applyCzFilters(liveCzRows, {
-      indexTab: selectedIndexTab,
-      czLevels: selectedCzLevels,
-      sectors: selectedSectors,
-      statuses: selectedStatuses,
-    });
-    return { countsData: mapRawData(base), stocksData: mapRawData(table) };
-  }, [liveCzRows, selectedIndexTab, selectedCzLevels, selectedSectors, selectedStatuses]);
-
-  // Effective rows: WS-derived while connected, REST snapshot otherwise.
-  const countsData = liveData ? liveData.countsData : restCountsData;
-  const stocksData = liveData ? liveData.stocksData : restStocksData;
-
-  // WS data arrives before the first REST round-trip finishes, so once a frame
-  // has been seen the spinner is pointless -- there are rows on screen already.
-  const effectiveLoading = isLoading && !liveData;
-
-  // A fetch failure is only worth taking the table away for when there is
-  // nothing left to show. The backend is one small instance that restarts
-  // from time to time; during those seconds the socket drops and the REST
-  // poll fails, and the scanner used to replace every row with a red
-  // "Error loading data: Network Error" and then quietly refill a few
-  // seconds later. The zones on screen are still the last known truth, so
-  // they stay up and are marked stale instead -- the footer's "Last updated"
-  // already says how old they are.
-  // Non-empty rows are themselves the proof that a fetch once succeeded --
-  // restStocksData starts empty -- so this needs no extra "have we loaded"
-  // flag (and a ref must not be read during render anyway).
-  const hasRowsToShow = liveData ? true : restStocksData.length > 0;
-  const blockingError = liveData || hasRowsToShow ? null : error;
-  // Backend unreachable, but we still have zones from the last good fetch.
-  const isReconnecting = !!error && !liveData && hasRowsToShow;
+  // Everything the page shows comes from one list, so table and counts always agree.
+  const allRows = useMemo(() => (data?.rows ?? []).map(toTableRow), [data]);
+  const { base: countsData, table: stocksData } = useMemo(
+    () =>
+      applyCzFilters(allRows, {
+        indexTab: selectedIndexTab,
+        czLevels: selectedCzLevels,
+        sectors: selectedSectors,
+        statuses: selectedStatuses,
+      }),
+    [allRows, selectedIndexTab, selectedCzLevels, selectedSectors, selectedStatuses]
+  );
 
   // Zone count per sector, straight from the current category/CZ dataset.
   const sectorCounts = useMemo(() => {
@@ -721,20 +660,11 @@ export function ConsolidationZoneScannerDashboard() {
       ? countsData.filter((s) => selectedSectors.includes((s.sector || "").toUpperCase()))
       : countsData;
 
-    // Count on `status` ALONE -- the exact predicate the Breakout/Breakdown
-    // chips send to the server (`?status=BREAKOUT`) and that applyCzFilters
-    // uses for the WS rows. The old version also counted any row that merely
-    // carried a breakoutTime, so a zone whose status was not BREAKOUT still
-    // bumped the badge: the chip could read 29 and then show 28 rows when
-    // clicked. The engine already mirrors status to the signal direction, so
-    // status is the single source of truth for both.
+    // Count on `status` alone, the same test the Breakout / Breakdown chips filter on:
+    // a badge that reads 29 must show 29 rows when clicked.
     rows.forEach((s) => {
-      const status = (s.status || "").toUpperCase();
-      if (status === "BREAKOUT") {
-        boCount++;
-      } else if (status === "BREAKDOWN") {
-        bdCount++;
-      }
+      if (s.status === "BREAKOUT") boCount++;
+      else if (s.status === "BREAKDOWN") bdCount++;
     });
 
     return {
@@ -743,56 +673,29 @@ export function ConsolidationZoneScannerDashboard() {
     };
   }, [countsData, selectedSectors]);
 
-  // Time column header follows the selected BO/BD filter (BO takes priority when both are selected)
-  const timeColumnLabel = selectedStatuses.includes("BREAKOUT")
-    ? "BREAKOUT TIME"
-    : selectedStatuses.includes("BREAKDOWN")
-      ? "BREAKDOWN TIME"
-      : "BO / BD TIME";
+  // The time column is named after the picked signal; with both or none it holds both.
+  const timeColumnLabel =
+    selectedStatuses.length !== 1
+      ? "BO / BD TIME"
+      : selectedStatuses[0] === "BREAKOUT"
+        ? "BREAKOUT TIME"
+        : "BREAKDOWN TIME";
 
-  // Sort and search query filter computation
+  // Search, then sort
   const filteredStocks = useMemo(() => {
-    let result = stocksData.filter((stock) => {
-      if (searchQuery) {
-        const query = searchQuery.toLowerCase();
-        return (
-          stock.symbol.toLowerCase().includes(query) ||
-          stock.sector.toLowerCase().includes(query)
-        );
-      }
-      return true;
-    });
-
-    // Sorting implementation
-    result.sort((a, b) => {
-      let valA, valB;
-      if (sortField === "recent") {
-        // newest formation / breakout / breakdown first; older rows keep their order
-        valA = a.lastActivityTs || 0;
-        valB = b.lastActivityTs || 0;
-      } else if (sortField === "symbol") {
-        valA = a.symbol;
-        valB = b.symbol;
-      } else if (sortField === "range") {
-        valA = a.range;
-        valB = b.range;
-      } else if (sortField === "formationTime") {
-        valA = a.formationTimeRaw || ""; // raw ISO sorts chronologically
-        valB = b.formationTimeRaw || "";
-      } else if (sortField === "breakoutTime") {
-        valA = a.breakoutTimeRaw || "9999"; // non-breakouts to bottom (ISO < "9999")
-        valB = b.breakoutTimeRaw || "9999";
-      }
-
-      if (valA < valB) return sortDirection === "asc" ? -1 : 1;
-      if (valA > valB) return sortDirection === "asc" ? 1 : -1;
-      // Equal keys (e.g. many zones formed at the same 1H close): fixed
-      // tie-break so rows never shuffle between refreshes / live frames.
-      return a.symbol.localeCompare(b.symbol) || a.level.localeCompare(b.level);
-    });
-
-    return result;
+    const query = searchQuery.trim().toLowerCase();
+    return stocksData
+      .filter((row) => !query || row.symbol.toLowerCase().includes(query) || row.sector.toLowerCase().includes(query))
+      .sort((a, b) => compareRows(a, b, sortField, sortDirection));
   }, [stocksData, searchQuery, sortField, sortDirection]);
+
+  const emptyText = allRows.length
+    ? "No stock matches current filters."
+    : status?.phase === "closed"
+      ? "No consolidation zones in the last session."
+      : beforeStart
+        ? "The first zones form at 11:15, when the second hourly candle closes."
+        : "No consolidation zone has formed today so far.";
 
   // Handle Sort trigger
   const handleSort = (field) => {
@@ -1112,21 +1015,20 @@ export function ConsolidationZoneScannerDashboard() {
                     <span className="text-[11px] font-black uppercase text-muted-foreground tracking-wider">
                       Live Scanner Feed
                     </span>
-                    {/* Says what is actually true: live, or showing the last
-                        known zones while the backend is unreachable. The rows
-                        stay on screen either way. */}
-                    {isReconnecting ? (
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 text-[8.5px] font-black tracking-wider uppercase"
-                        title="Can't reach the scanner. Showing the last known zones and retrying automatically."
-                      >
-                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                        RECONNECTING
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-600 dark:text-emerald-400 text-[8.5px] font-black tracking-wider uppercase">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping"></span>
-                        SCANNING
+                    {/* Says what is actually true: live, late, closed or reconnecting.
+                        The rows stay on screen in every case. */}
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[10px] font-black tracking-wider uppercase",
+                        chipClass
+                      )}
+                    >
+                      <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
+                      {chip.label}
+                    </span>
+                    {oldSession && (
+                      <span className="text-[11px] font-semibold text-muted-foreground">
+                        Zones of the last session, {formatDay(oldSession)}
                       </span>
                     )}
                   </div>
@@ -1135,7 +1037,7 @@ export function ConsolidationZoneScannerDashboard() {
                   <div className="relative max-w-xs w-full group">
                     <input
                       type="text"
-                      placeholder="Search symbol, company..."
+                      placeholder="Search symbol or sector..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       className="w-full bg-secondary/35 hover:bg-secondary/55 focus:bg-background border border-border/80 rounded-xl pl-9.5 pr-8 py-2 text-xs font-extrabold text-foreground placeholder-muted-foreground/70 focus:outline-none focus:border-primary/50 focus:ring-4 focus:ring-primary/10 transition-all duration-300 shadow-2xs"
@@ -1224,7 +1126,7 @@ export function ConsolidationZoneScannerDashboard() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60 text-xs font-bold text-foreground">
-                      {effectiveLoading ? (
+                      {isLoading && !data ? (
                         <tr>
                           <td colSpan="7" className="text-center py-12 text-muted-foreground font-semibold">
                             <div className="flex items-center justify-center gap-2">
@@ -1236,12 +1138,12 @@ export function ConsolidationZoneScannerDashboard() {
                             </div>
                           </td>
                         </tr>
-                      ) : blockingError ? (
+                      ) : loadError && !data ? (
                         <tr>
                           <td colSpan="7" className="py-12 text-center">
                             <div className="flex flex-col items-center gap-2">
                               <span className="text-sm font-bold text-foreground">
-                                Can&apos;t reach the scanner right now
+                                {loadError}
                               </span>
                               <span className="text-xs font-semibold text-muted-foreground">
                                 Retrying automatically&hellip;
@@ -1259,12 +1161,11 @@ export function ConsolidationZoneScannerDashboard() {
                       ) : filteredStocks.length === 0 ? (
                         <tr>
                           <td colSpan="7" className="text-center py-12 text-muted-foreground font-semibold">
-                            No stock matches current filters.
+                            {emptyText}
                           </td>
                         </tr>
                       ) : (
                         filteredStocks.map((stock, idx) => {
-                          const isBroken = stock.status === "BREAKOUT" || stock.status === "BREAKDOWN" || !!stock.breakoutTime;
                           const isBreakdown = stock.status === "BREAKDOWN";
                           const isBreakout = stock.status === "BREAKOUT";
                           return (
@@ -1287,6 +1188,10 @@ export function ConsolidationZoneScannerDashboard() {
                                   <StockLogo symbol={stock.symbol} size="lg" />
                                   <span className="text-sm font-extrabold uppercase tracking-tight text-foreground">
                                     {stock.symbol}
+                                  </span>
+                                  {/* A stock can be listed once per zone (CZ1, CZ2, CZ3) */}
+                                  <span className="rounded-md border border-border bg-secondary/60 px-1.5 py-0.5 text-[10px] font-black text-muted-foreground">
+                                    {stock.level}
                                   </span>
                                 </div>
                               </td>
@@ -1311,7 +1216,7 @@ export function ConsolidationZoneScannerDashboard() {
                                   formationTime: that would read as a break
                                   that never happened. */}
                               <td className="px-5 py-4.5">
-                                {isBroken && stock.breakoutTime ? (
+                                {stock.breakoutTime && (isBreakout || isBreakdown) ? (
                                   (() => {
                                     const [clock, meridiem] = splitMeridiem(stock.breakoutTime);
                                     return (
@@ -1370,7 +1275,7 @@ export function ConsolidationZoneScannerDashboard() {
                                 <div className="flex flex-col w-20">
                                   <span className={cn(
                                     "text-xs font-extrabold font-mono tabular-nums",
-                                    isBreakdown ? "text-rose-600" : "text-emerald-600"
+                                    isBreakdown ? "text-rose-600" : isBreakout ? "text-emerald-600" : "text-foreground"
                                   )}>
                                     {stock.range.toFixed(2)}%
                                   </span>
@@ -1381,7 +1286,8 @@ export function ConsolidationZoneScannerDashboard() {
                                     <div
                                       className={cn(
                                         "h-full rounded-full transition-all duration-500",
-                                        isBreakdown ? "bg-rose-500" : "bg-emerald-500"
+                                        // blue = still consolidating, as in the strategy
+                                        isBreakdown ? "bg-rose-500" : isBreakout ? "bg-emerald-500" : "bg-blue-500"
                                       )}
                                       style={{
                                         width: `${Math.max(0, Math.min(100, (stock.range / RANGE_BAR_FULL_PCT) * 100))}%`,
@@ -1406,14 +1312,6 @@ export function ConsolidationZoneScannerDashboard() {
                                     </svg>
                                   </button>
 
-                                  {/* Actions Menu */}
-                                  <button className="p-1.5 rounded-lg border border-transparent hover:border-border hover:bg-secondary text-muted-foreground hover:text-foreground cursor-pointer transition-colors">
-                                    <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-                                      <circle cx="12" cy="5" r="1.5" />
-                                      <circle cx="12" cy="12" r="1.5" />
-                                      <circle cx="12" cy="19" r="1.5" />
-                                    </svg>
-                                  </button>
                                 </div>
                               </td>
                             </tr>
@@ -1445,7 +1343,7 @@ export function ConsolidationZoneScannerDashboard() {
                       <svg className={cn("w-3.5 h-3.5", isRefreshing && "animate-spin text-primary")} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
                         <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 1121.21 7.89M21 8h-5V3" />
                       </svg>
-                      <span>Last updated: {lastUpdated || "--"}</span>
+                      <span>Last updated: {dataTime}</span>
                     </button>
                   </div>
                 </div>
@@ -1453,9 +1351,8 @@ export function ConsolidationZoneScannerDashboard() {
             </div>
           )}
         </div>
+        <MobileBottomNav activeId="Scanners" />
       </main>
-
-
     </div>
   );
 }

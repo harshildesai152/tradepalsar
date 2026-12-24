@@ -20,11 +20,24 @@ import logging
 import threading
 from datetime import date, datetime, time, timedelta
 
-from app.core.timeframes import CZ_START, IST, MARKET_CLOSE, Timeframe
+from app.core.timeframes import (
+    CZ_FINAL_SCAN,
+    CZ_LAST_HOUR_SCAN,
+    CZ_START,
+    HOUR_CANDLES,
+    IST,
+    MARKET_CLOSE,
+    Timeframe,
+)
 from app.engine.aggregator import SymbolCandleBook
 from app.engine.breakout_filter import build_breakout_filter
 from app.engine.sp_live import TF_SLOT, SpTracker, resolve_slots
-from app.engine.cz_engine import evaluate_symbol_cz, latest_cz_per_number, same_cz_zone
+from app.engine.cz_engine import (
+    evaluate_symbol_cz,
+    has_cz_close_call,
+    latest_cz_per_number,
+    same_cz_zone,
+)
 from app.engine.prev_close import PrevCloses
 from app.engine.sector_scope import (
     compute_sector_strength,
@@ -33,7 +46,7 @@ from app.engine.sector_scope import (
 )
 from app.engine.oi_engine import aggregate_sector_oi, build_stock_oi
 from app.engine.sp_engine import build_sp_snapshot
-from app.models.domain import Candle, Instrument, MarketDirection
+from app.models.domain import Candle, CZStatus, Instrument, MarketDirection
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +137,17 @@ class Orchestrator:
         # broadcasts and saves.
         self.cz_changed: bool = True
         self._last_cz_signature = None
+        # The exchange's day (high, low) at each 1H close: symbol -> (date, [6]).
+        # Frozen once our ticks are past that close, and stored for restarts.
+        self._cz_marks: dict[str, tuple[date, list]] = {}
+        self._cz_marks_unsaved = False
+        # Zones of today that were on the page and are not any more, or whose
+        # break was withdrawn: (symbol, cz_number) -> what the DB row must say
+        # now (None = zone gone). Drained by the next save.
+        self.cz_corrections: dict[tuple[str, int], object] = {}
+        # True while the server rebuilds today from the DB after a (re)start: the
+        # zones are incomplete then, and must not be scanned, saved or shown.
+        self.restoring = False
         # Prev-day OI baseline (symbol -> OI at last session close), used to
         # compute the OI change that drives buildup classification. Seeded from
         # the DB on startup; falls back to the session's first OI reading.
@@ -557,20 +581,124 @@ class Orchestrator:
 
     # --- Part 4: Consolidation Zone (independent) -----------------------------
 
-    def run_cz(self) -> None:
-        cz: dict[str, list] = {}
+    # The timed scan and the ones after a candle repair can overlap; both rewrite
+    # state.cz_events from what they read of it.
+    _cz_lock = threading.Lock()
+
+    def run_cz(self, force: bool = False) -> None:
+        """Rescan every stock's zones. ``force``: also while the server is starting."""
+        if self.restoring and not force:
+            self.cz_changed = False
+            return
+        with self._cz_lock:
+            self._scan_cz()
+
+    def _day_marks(self, symbol: str, today: date, closes: list[datetime], reach) -> list:
+        """The exchange's day (high, low) at each 1H close of today, None where unknown."""
+        day, marks = self._cz_marks.get(symbol, (None, None))
+        if day != today:
+            marks = [None] * len(closes)
+            self._cz_marks[symbol] = (today, marks)
+        for i, close in enumerate(closes):
+            if marks[i] is None and reach is not None and reach[0] >= close:
+                marks[i] = self.sp_tracker.hour_mark(symbol, i)
+                self._cz_marks_unsaved |= marks[i] is not None
+        zone = self._breakout_zones.get(symbol)     # exact 09:15-10:15, kept over restarts
+        if zone is not None and zone[0] == today:
+            return [zone[1:3], *marks[1:]]
+        return list(marks)
+
+    def dump_cz_marks(self) -> tuple[date, str] | None:
+        """(day, JSON) of today's hour marks when there are new ones to save."""
+        if not self._cz_marks_unsaved:
+            return None
+        self._cz_marks_unsaved = False
+        rows = dict(self._cz_marks)
+        day = max(d for d, _ in rows.values())
+        return day, json.dumps({s: m for s, (d, m) in rows.items() if d == day and any(m)},
+                               separators=(",", ":"))
+
+    def load_cz_marks(self, day: date, raw: str) -> int:
+        """Restore marks saved earlier in `day`: hours that closed before a restart
+        keep their exact high / low."""
+        n = 0
+        for sym, saved in json.loads(raw or "{}").items():
+            marks = [(float(m[0]), float(m[1])) if m else None for m in saved]
+            if len(marks) == len(HOUR_CANDLES):
+                self._cz_marks.setdefault(sym, (day, marks))
+                n += 1
+        return n
+
+    def cz_close_calls(self) -> list[str]:
+        """Stocks with a zone decision that one missed tick could flip."""
+        from app.engine.sp_live import hour_close
+
         today = datetime.now(IST).date()
+        closes = [hour_close(today, i) for i in range(len(HOUR_CANDLES))]
+        out = []
+        for inst in self.instruments:
+            book = self.books.get(inst.symbol)
+            if book is None or book.trading_date != today:
+                continue
+            marks = self._day_marks(inst.symbol, today, closes, None)
+            if has_cz_close_call(inst.symbol, inst.sector, book, day_marks=marks):
+                out.append(inst.symbol)
+        return out
+
+    def cz_unconfirmed(self, margin_pct: float = 0.1) -> list[str]:
+        """Stocks on the page whose zone the broker's candle should settle now:
+
+        * the last finished minute closed outside an active zone, but no break is
+          recorded (our sampled close and the scan disagree);
+        * the breaking close is within ``margin_pct`` % of the edge and only
+          tick-sampled, so the real close may well be inside."""
+        today = datetime.now(IST).date()
+        out = []
+        for sym, evts in list(self.state.cz_events.items()):
+            book = self.books.get(sym)
+            if book is None or book.last_price <= 0 or book.trading_date != today:
+                continue
+            for e in evts:
+                if e.breakout_time is None:
+                    if not e.base_low <= book.last_price <= e.base_high:
+                        out.append(sym)
+                        break
+                    continue
+                start = e.breakout_time - timedelta(minutes=1)
+                minute = book.minute_at(start)
+                edge = e.base_low if e.status is CZStatus.BREAKDOWN else e.base_high
+                if (minute is not None and not book.is_exact(minute.start)
+                        and abs(minute.close - edge) <= e.base_high * margin_pct / 100.0):
+                    out.append(sym)
+                    break
+        return out
+
+    def _scan_cz(self) -> None:
+        from app.engine.sp_live import hour_close
+
+        cz: dict[str, list] = {}
+        now = datetime.now(IST)
+        today = now.date()
+        old = self.state.cz_events
+        if not any(b.trading_date == today for b in list(self.books.values())) and not any(
+            e.formation_time.astimezone(IST).date() == today for evts in old.values() for e in evts
+        ):
+            # No trading today (holiday), or not yet: keep the last session's zones.
+            self.cz_changed = False
+            return
         # Terminal states are sticky: once a BREAKOUT/BREAKDOWN has been shown it
-        # must not vanish (e.g. a later candle repair nudging the 1M close back
-        # inside the zone). The engine is direction-neutral and deterministic,
-        # so when it DOES report a break for the same zone, its (broker-exact)
-        # result wins; the prior break is only kept when the engine now says the
-        # zone is still active. "Same zone" = same CZ number AND same base, so a
-        # stale break is never pasted onto a different zone.
+        # does not vanish because a tick-built candle was merged with a late tick.
+        # The engine is direction-neutral and deterministic, so when it DOES
+        # report a break for the same zone, its result wins; the prior break is
+        # only kept when the engine now says the zone is still active. The one
+        # exception: the broker's own candle for the breaking minute is in, and
+        # it closed inside the zone. Then there was no break. "Same zone" = same
+        # CZ number AND same base, so a stale break is never pasted onto a
+        # different zone.
         _TERMINAL = frozenset(("BREAKOUT", "BREAKDOWN"))
         prev_terminal: dict[tuple[str, int], object] = {
             (e.symbol, e.cz_number): e
-            for evts in self.state.cz_events.values()
+            for evts in old.values()
             for e in evts
             if e.status.value in _TERMINAL
         }
@@ -579,42 +707,57 @@ class Orchestrator:
         # rebuild — symbols outside self.instruments (replay subset), or with no
         # book / no fresh events. Recompute below overwrites per symbol.
         # Yesterday's events are dropped here on day rollover.
-        for sym, evts in self.state.cz_events.items():
+        for sym, evts in old.items():
             carried = [
                 e for e in evts if e.formation_time.astimezone(IST).date() == today
             ]
             if carried:
                 cz[sym] = carried
+        closes = [hour_close(today, i) for i in range(len(HOUR_CANDLES))]
+        settled = self._settled(now)
+        clock_now = now.time()
         for inst in self.instruments:
             book = self.books.get(inst.symbol)
-            if book is None:
-                continue
+            if book is None or book.trading_date != today:
+                continue        # nothing of today yet -> keep the carried events
             clock = book.latest_minute_end()
             # clock is already a time in IST (from _ist_time), compare directly.
             # No 1m data before CZ_START → keep the carried-forward events above.
             if clock is None or clock < CZ_START:
                 continue
+            reach = settled(inst.symbol) if settled is not None else None
+            if reach is not None and clock_now >= CZ_LAST_HOUR_SCAN:
+                # Trading stopped at 15:15 (auction), so no later trade will ever
+                # confirm the last hour's final minute. The clock does.
+                reach = (max(reach[0], closes[-1]), reach[1])
+            marks = self._day_marks(inst.symbol, today, closes, reach)
+            if clock_now >= CZ_FINAL_SCAN:
+                reach = None    # same for the 15:30 close: every stored minute counts
             # Every stock is scanned for both directions; the sector's live
             # bullish/bearish state is deliberately NOT an input to CZ.
-            # Memoised on (book revision, sector): rescanning identical candles
-            # can only give the identical answer, so only books that actually
-            # printed or repaired a minute are walked again. This is what makes
-            # a sub-minute scan cadence affordable.
+            # Memoised on everything the result depends on: the candles (book
+            # revision), how many of the newest minutes are not complete yet, and
+            # the exchange's hour marks. Rescanning the same input can only give
+            # the same answer, so only books that printed or repaired a minute
+            # are walked again. This is what makes a sub-minute scan affordable.
             # `today` is part of the key as well: the cached list is already
             # date-filtered, so a book that printed no new candle across a day
             # rollover must never serve yesterday's events as today's.
-            key = (book.revision, inst.sector, today)
+            key = (book.revision, inst.sector, today, tuple(marks),
+                   book.unsettled(reach[0]) if reach is not None else 0)
             hit = self._cz_scan_cache.get(inst.symbol)
             if hit is not None and hit[0] == key:
                 cached = hit[1]
             else:
-                events = evaluate_symbol_cz(inst.symbol, inst.sector, book)
+                events = evaluate_symbol_cz(inst.symbol, inst.sector, book, day_marks=marks, reach=reach)
                 # Only keep events from today to prevent stale carry-over
                 # when books still hold yesterday's rehydrated candles.
                 todays_events = [
                     e for e in events if e.formation_time.astimezone(IST).date() == today
                 ]
-                cached = latest_cz_per_number(todays_events) if todays_events else []
+                # [] = judged, no zone; None = no 1st hour in the book yet
+                cached = latest_cz_per_number(todays_events) if todays_events else (
+                    [] if book.hour_candle(0) is not None else None)
                 self._cz_scan_cache[inst.symbol] = (key, cached)
             if cached:
                 # Copy before the sticky-terminal merge below: the cached list
@@ -627,12 +770,13 @@ class Orchestrator:
                         prior is not None
                         and e.status.value not in _TERMINAL
                         and same_cz_zone(prior, e)
+                        and not book.is_exact(prior.breakout_time - timedelta(minutes=1))
                     ):
                         e.status = prior.status
                         e.signal = prior.signal
                         e.breakout_time = prior.breakout_time
                 cz[inst.symbol] = collapsed
-            elif book.hour_candle(0) is not None:
+            elif cached is not None:
                 # Engine had a valid base (1st hour closed) and formed nothing:
                 # its verdict is authoritative for this symbol. Purge any
                 # DB-restored/carried ghost — a zone the old partial-hour logic
@@ -641,30 +785,65 @@ class Orchestrator:
                 cz.pop(inst.symbol, None)
             # else: no valid base yet (book rehydrating) -> keep carried events.
         self.state.cz_events = cz
+        self._note_cz_moves(old, cz, today)
         self._log_cz_summary(cz)
 
         # Only report "state moved" when the CZ rows actually moved.
         #
         # _touch() is not free: it bumps state.updated_at, which wakes the
         # full-state broadcaster into rebuilding the ~200-stock payload + the
-        # CZ payload + SP meta and pushing all three, and the scheduler then
-        # persists every zone as its own upsert (~116 round-trips to Neon).
-        # That was tolerable once a minute; at the 15s scan cadence it ran
-        # four times a minute and starved the event loop on a 0.1-CPU / 512Mi
-        # instance -- Render killed the service on "health check timed out"
-        # every few minutes on 2026-12-17.
+        # CZ payload + SP meta and pushing all three. At the 15s scan cadence
+        # that ran four times a minute and starved the event loop on a 0.1-CPU /
+        # 512Mi instance -- Render killed the service on "health check timed
+        # out" every few minutes on 2026-12-17.
         #
-        # The scan itself is cheap now (memoised per book revision), so the
-        # cadence can stay at 15s as long as the EXPENSIVE half only runs when
-        # there is something new to send. Net effect: a breakout is still
-        # broadcast within ~15s of printing, and a quiet minute now costs
-        # nothing at all -- strictly less work than the old once-a-minute scan,
-        # which rebuilt and re-persisted everything even when nothing changed.
+        # The scan itself is cheap (memoised per book revision), so the cadence
+        # can stay at 15s as long as the EXPENSIVE half only runs when there is
+        # something new to send.
         signature = self._cz_signature(cz)
         self.cz_changed = signature != getattr(self, "_last_cz_signature", None)
         if self.cz_changed:
             self._last_cz_signature = signature
             self._touch()
+
+    def _note_cz_moves(self, old: dict[str, list], cz: dict[str, list], today: date) -> None:
+        """Log what a trader sees change, with its delay, and remember the stored
+        rows that are no longer true (see ``cz_corrections``)."""
+        def rows(state):
+            return {(e.symbol, e.cz_number): e for evts in state.values() for e in evts
+                    if e.formation_time.astimezone(IST).date() == today}
+
+        before, after = rows(old), rows(cz)
+        gone, withdrawn, fresh = [], [], []
+        for key, e in before.items():
+            cur = after.get(key)
+            if cur is None:
+                self.cz_corrections[key] = None
+                gone.append(f"{e.symbol} CZ{e.cz_number}")
+            elif e.breakout_time is not None and cur.breakout_time is None:
+                self.cz_corrections[key] = cur
+                withdrawn.append(f"{e.symbol} CZ{e.cz_number} {e.breakout_time.astimezone(IST):%H:%M}")
+        for key, e in after.items():
+            prev = before.get(key)
+            if prev is None:
+                self.cz_corrections.pop(key, None)
+            if e.breakout_time is not None and (prev is None or prev.breakout_time is None):
+                self.cz_corrections.pop(key, None)
+                fresh.append(e)
+        if gone:
+            logger.info("CZ: %d zone(s) removed (candles corrected): %s", len(gone), ", ".join(gone[:20]))
+        if withdrawn:
+            logger.info("CZ: %d break(s) withdrawn (the minute closed inside the zone): %s",
+                        len(withdrawn), ", ".join(withdrawn[:20]))
+        if len(fresh) > 15 or not before:       # just restarted, or an hour of repairs
+            if fresh:
+                logger.info("CZ: %d breaks on the page", len(fresh))
+            return
+        now = datetime.now(IST)
+        for e in fresh:
+            logger.info("CZ: %s CZ%d %s closed %s, on the page %.0fs later", e.symbol, e.cz_number,
+                        e.status.value, e.breakout_time.astimezone(IST).strftime("%H:%M"),
+                        (now - e.breakout_time).total_seconds())
 
     @staticmethod
     def _cz_signature(cz: dict[str, list]):

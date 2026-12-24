@@ -258,6 +258,24 @@ class SymbolCandleBook:
                     out.append(c)
         return out
 
+    def day_minutes(self) -> list[Candle]:
+        """The latest trading date's minutes, 09:15 onwards, in time order.
+
+        Found by binary search: the CZ scan reads whole days of ~200 stocks, and
+        converting every stored minute to IST for each hour was most of its cost."""
+        import bisect
+
+        with self._lock:
+            m = self._minutes
+            if not m:
+                return []
+            last = m[-1].start
+            if last.tzinfo is not None:
+                day = last.astimezone(IST).date()
+                start = IST.localize(datetime.combine(day, MARKET_OPEN))
+                return m[bisect.bisect_left(m, start, key=lambda c: c.start):]
+        return [c for c in self._current_day_minutes() if _ist_time(c.start) >= MARKET_OPEN]
+
     def _current_day_minutes(self) -> list[Candle]:
         """Minutes restricted to the most recent trading date in the book.
 
@@ -302,6 +320,26 @@ class SymbolCandleBook:
         """Did the broker (getCandleData) write this minute, rather than our ticks?"""
         with self._lock:
             return start in self._exact
+
+    def minute_at(self, start: datetime) -> Candle | None:
+        """The stored minute that begins at `start`."""
+        import bisect
+
+        with self._lock:
+            i = bisect.bisect_left(self._minutes, start, key=lambda c: c.start)
+            found = self._minutes[i] if i < len(self._minutes) else None
+        return found if found is not None and found.start == start else None
+
+    def exact_count(self) -> int:
+        """How many of the latest day's minutes are the broker's own."""
+        day = self.day_minutes()
+        with self._lock:
+            return sum(c.start in self._exact for c in day)
+
+    def all_exact(self, candles: list[Candle]) -> bool:
+        """Were all of these stored minutes written by the broker (getCandleData)?"""
+        with self._lock:
+            return all(c.start in self._exact for c in candles)
 
     def unsettled(self, upto: datetime) -> int:
         """How many of the newest minutes may still change: they end after `upto`

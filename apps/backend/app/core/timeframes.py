@@ -69,6 +69,10 @@ CZ_START = time(11, 15)
 # Last 1-min close the CZ breakout/breakdown scan considers (the 15:29-15:30
 # candle). The six 1H candles end at 15:15; breaks after that still count.
 CZ_SCAN_END = time(15, 30)
+# Regular trading in F&O stocks ends at 15:15 (closing auction), so no later trade
+# confirms that the 15:15 and 15:30 closes are complete. From these times on they are.
+CZ_LAST_HOUR_SCAN = time(15, 17)
+CZ_FINAL_SCAN = time(15, 32)
 
 # The six 1H candle boundaries (start, end) used by the CZ engine.
 HOUR_CANDLES: list[tuple[time, time]] = [

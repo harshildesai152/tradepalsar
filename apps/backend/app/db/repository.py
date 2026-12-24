@@ -1520,7 +1520,10 @@ async def load_cz_events() -> dict[str, list]:
         rows = (
             (
                 await session.execute(
-                    select(models.CZEventRow).where(models.CZEventRow.trade_date == latest_date)
+                    select(models.CZEventRow).where(
+                        models.CZEventRow.trade_date == latest_date,
+                        models.CZEventRow.status != "EXPIRED",
+                    )
                 )
             )
             .scalars()
@@ -1554,58 +1557,94 @@ async def load_cz_events() -> dict[str, list]:
     return result
 
 
-async def save_cz_events(cz_by_symbol: dict[str, list]) -> None:
-    sm = get_sessionmaker()
+# (trade_date, symbol, cz_number) -> the values last committed, so a scan that moved
+# one zone writes one row instead of all ~180 (each is a round trip to Neon).
+_cz_written: dict[tuple, tuple] = {}
+
+
+async def save_cz_events(cz_by_symbol: dict[str, list], corrections: dict | None = None) -> int:
+    """Upsert today's zones; returns how many rows were written.
+
+    ``corrections``: rows that are no longer true, (symbol, cz_number) -> the event
+    as it is now (a break that was withdrawn) or None (the zone itself was wrong:
+    the row is kept but marked EXPIRED, which ``load_cz_events`` leaves out).
+    """
     today = _today_ist()
+    corrections = corrections or {}
     _TERMINAL_CZ = frozenset(("BREAKOUT", "BREAKDOWN"))
+    pending = []
     # Snapshot first: the startup DB restore can still be adding symbols to
     # this same dict while a scheduled save runs ("dictionary changed size
     # during iteration" failed that save, seen once on a restart).
-    snapshot = [list(events) for events in list(cz_by_symbol.values())]
-    async with sm() as session:
-        for events in snapshot:
-            for e in events:
-                stmt, idx = _upsert_stmt(models.CZEventRow, ["trade_date", "symbol", "cz_number"])
-                values = dict(
-                    trade_date=today,
-                    symbol=e.symbol,
-                    sector=e.sector,
-                    cz_number=e.cz_number,
-                    base_high=e.base_high,
-                    base_low=e.base_low,
-                    cz_range=e.cz_range,
-                    formation_time=e.formation_time,
-                    last_seen_time=e.last_seen_time,
-                    breakout_time=e.breakout_time,
-                    status=e.status.value,
-                    signal=e.signal.value,
+    for events in list(cz_by_symbol.values()):
+        for e in list(events):
+            # The date of the candles, not of the clock (as in save_breakouts).
+            day = e.formation_time.astimezone(IST).date()
+            values = dict(
+                trade_date=day,
+                symbol=e.symbol,
+                sector=e.sector,
+                cz_number=e.cz_number,
+                base_high=e.base_high,
+                base_low=e.base_low,
+                cz_range=e.cz_range,
+                formation_time=e.formation_time,
+                last_seen_time=e.last_seen_time,
+                breakout_time=e.breakout_time,
+                status=e.status.value,
+                signal=e.signal.value,
+            )
+            key = (day, e.symbol, e.cz_number)
+            forced = key[1:] in corrections
+            if forced or _cz_written.get(key) != tuple(values.values()):
+                pending.append((key, values, forced))
+    expired = [k for k, now_is in corrections.items() if now_is is None]
+    if not pending and not expired:
+        return 0
+
+    tbl = models.CZEventRow.__table__
+    async with get_sessionmaker()() as session:
+        for _key, values, forced in pending:
+            stmt, idx = _upsert_stmt(models.CZEventRow, ["trade_date", "symbol", "cz_number"])
+            # A non-terminal save must not wipe a break already committed for
+            # the SAME zone (e.g. a candle repair briefly re-emitting ACTIVE),
+            # unless the scan withdrew that break on purpose (``forced``).
+            # But when the row's base differs, it is a different zone under
+            # the same CZ number: then the new status replaces the old one,
+            # otherwise a stale BREAKOUT would be glued onto the new base.
+            stmt = stmt.values(**values)
+            set_ = {
+                k: values[k]
+                for k in values
+                if k not in ("trade_date", "symbol", "cz_number")
+            }
+            if values["status"] not in _TERMINAL_CZ and not forced:
+                same_base = and_(
+                    tbl.c.base_high == stmt.excluded.base_high,
+                    tbl.c.base_low == stmt.excluded.base_low,
                 )
-                # A non-terminal save must not wipe a break already committed for
-                # the SAME zone (e.g. a candle repair briefly re-emitting ACTIVE).
-                # But when the row's base differs, it is a different zone under
-                # the same CZ number: then the new status replaces the old one,
-                # otherwise a stale BREAKOUT would be glued onto the new base.
-                terminal = values["status"] in _TERMINAL_CZ
-                stmt = stmt.values(**values)
-                set_ = {
-                    k: values[k]
-                    for k in values
-                    if k not in ("trade_date", "symbol", "cz_number")
-                }
-                if not terminal:
-                    tbl = models.CZEventRow.__table__
-                    same_base = and_(
-                        tbl.c.base_high == stmt.excluded.base_high,
-                        tbl.c.base_low == stmt.excluded.base_low,
+                for k in ("status", "signal", "breakout_time"):
+                    set_[k] = case(
+                        (and_(same_base, tbl.c.status.in_(tuple(_TERMINAL_CZ))), tbl.c[k]),
+                        else_=stmt.excluded[k],
                     )
-                    for k in ("status", "signal", "breakout_time"):
-                        set_[k] = case(
-                            (and_(same_base, tbl.c.status.in_(tuple(_TERMINAL_CZ))), tbl.c[k]),
-                            else_=stmt.excluded[k],
-                        )
-                stmt = stmt.on_conflict_do_update(index_elements=idx, set_=set_)
-                await session.execute(stmt)
+            await session.execute(stmt.on_conflict_do_update(index_elements=idx, set_=set_))
+        for symbol, number in expired:
+            await session.execute(
+                tbl.update()
+                .where(and_(tbl.c.trade_date == today, tbl.c.symbol == symbol, tbl.c.cz_number == number))
+                .values(status="EXPIRED", signal="FORMATION", breakout_time=None)
+            )
         await session.commit()
+
+    live_days = {today, *(key[0] for key, _v, _f in pending)}
+    for stale in [k for k in _cz_written if k[0] not in live_days]:
+        del _cz_written[stale]
+    for key, values, _forced in pending:
+        _cz_written[key] = tuple(values.values())
+    for symbol, number in expired:
+        _cz_written.pop((today, symbol, number), None)
+    return len(pending) + len(expired)
 
 
 async def load_breakouts() -> list:

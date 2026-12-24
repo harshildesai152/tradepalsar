@@ -78,7 +78,11 @@ while candles stay inside the same base. **Direction-neutral, every stock, any
 sector:** the first 1-minute close strictly **above the base high** is a
 BREAKOUT, strictly **below the base low** a BREAKDOWN (sector bullish/bearish is
 not an input). The scan runs to 15:30, so breaks after the 6th candle (15:15)
-count. The break's 1H candle becomes the new base and the counter advances
+count. A minute (and so an hour) is judged only once it is complete. Hour
+highs/lows come from the broker's minutes or, for new day extremes, from the
+exchange's own day high/low at each hour close (`day_marks`, stored as
+`czmarks:DATE`); tick-built candles fill the rest. A shown break is withdrawn only
+when the broker's candle for that minute closed inside the zone. The break's 1H candle becomes the new base and the counter advances
 (CZ1 → CZ2 → …). A non-inside candle with no active CZ just becomes the new base.
 Fully deterministic — unit-tested against the documented TATACONSUMER cases.
 

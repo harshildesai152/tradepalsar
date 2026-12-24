@@ -41,6 +41,7 @@ SLOT_SECONDS = 300
 FEED_END_GRACE = timedelta(seconds=15)  # feed seen this close to a slot's end = covered
 GAP_AFTER = timedelta(minutes=5)        # nothing this long after a close = a gap, not lag
 OPEN_T = time(9, 15)
+HOUR_COUNT = 6           # 10:15 ... 15:15: the closes of the six 1H candles (CZ)
 
 # Timeframe label -> index of the slot whose close ends that timeframe.
 TF_SLOT = {"5M": 0, "10M": 1, "15M": 2, "30M": 5, "1H": 11}
@@ -48,6 +49,11 @@ TF_SLOT = {"5M": 0, "10M": 1, "15M": 2, "30M": 5, "1H": 11}
 SRC_BROKER = "broker"      # getCandleData minutes (exact)
 SRC_EXCHANGE = "exchange"  # exchange day OHLC + LTP from live ticks
 SRC_TICKS = "ticks"        # our own tick-built 1-minute candles
+
+
+def hour_close(trade_date: date, idx: int) -> datetime:
+    """IST datetime at which the idx-th 1H candle closes (10:15 for 0 ... 15:15 for 5)."""
+    return IST.localize(datetime.combine(trade_date, OPEN_T)) + timedelta(hours=idx + 1)
 
 
 def slot_close(trade_date: date, idx: int) -> datetime:
@@ -77,6 +83,10 @@ class SpTracker:
         self._feed_ts: list = [None] * SLOT_COUNT
         self.feed_last: datetime | None = None
         self._dirty = False
+        # symbol -> the exchange's day (high, low) as of the last trade inside each
+        # 1H candle, and the newest trade of any stock inside it (see hour_mark)
+        self._hours: dict[str, list] = {}
+        self._hour_feed: list = [None] * HOUR_COUNT
 
     # --- writes ---------------------------------------------------------------
 
@@ -119,11 +129,22 @@ class SpTracker:
                 self._live = {}
                 self._feed_ts = [None] * SLOT_COUNT
                 self.feed_last = None
+                self._hours = {}
+                self._hour_feed = [None] * HOUR_COUNT
             if self.feed_last is None or ts > self.feed_last:
                 self.feed_last = ts
             prev = self._live.get(symbol)
             if prev is None or ts >= prev[4]:
                 self._live[symbol] = (*candle, ts)
+            hour = int(secs // 3600)
+            if hour < HOUR_COUNT:
+                if self._hour_feed[hour] is None or ts > self._hour_feed[hour]:
+                    self._hour_feed[hour] = ts
+                marks = self._hours.get(symbol)
+                if marks is None:
+                    marks = self._hours[symbol] = [None] * HOUR_COUNT
+                if marks[hour] is None or ts >= marks[hour][2]:
+                    marks[hour] = (high, low, ts)
             idx = int(secs // SLOT_SECONDS)
             if idx < SLOT_COUNT:
                 if self._feed_ts[idx] is None or ts > self._feed_ts[idx]:
@@ -148,6 +169,20 @@ class SpTracker:
     def live(self, symbol: str) -> tuple | None:
         with self._lock:
             return self._live.get(symbol)
+
+    def hour_mark(self, symbol: str, idx: int) -> tuple[float, float] | None:
+        """The exchange's day (high, low) at the close of the idx-th 1H candle.
+
+        None when we cannot vouch for it: the stock sent nothing in that hour, or
+        the feed was down when the hour closed. The caller makes sure our tick
+        processing is past the close."""
+        with self._lock:
+            marks, seen, day = self._hours.get(symbol), self._hour_feed[idx], self.trade_date
+        if marks is None or marks[idx] is None or seen is None or day is None:
+            return None
+        if seen < hour_close(day, idx) - FEED_END_GRACE:
+            return None
+        return marks[idx][:2]
 
     def times(self, symbol: str) -> tuple[list, list, datetime | None]:
         """(trade time behind each of the stock's slots, newest trade of any

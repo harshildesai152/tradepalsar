@@ -333,25 +333,35 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
     }
 
 
-def _symbol_category(orch, symbol: str) -> str:
-    inst = next((i for i in orch.instruments if i.symbol == symbol), None)
-    if inst is None:
-        return "NON_NIFTY"
-    if inst.is_nifty:
-        return "NIFTY"
-    if inst.is_liquid:
-        return "NON_NIFTY_LIQUID"
-    return "NON_NIFTY"
+def cz_status(orch, now: datetime) -> dict:
+    """How live the CZ page is: ``board_status`` plus
+
+    - ``ready``         False while the server is starting: the zones are incomplete
+    - ``session_date``  the day the zones are from (the last session's stay up before
+                        11:00, on weekends and on holidays); None without zones
+    """
+    days = [e.formation_time for evts in list(orch.state.cz_events.values()) for e in evts[:1]]
+    status = board_status(orch, now)
+    status.pop("judged")
+    return {
+        **status,
+        "ready": not orch.restoring and bool(orch.instruments),
+        "session_date": to_ist(max(days)).date().isoformat() if days else None,
+    }
 
 
 async def build_cz_payload(orch) -> list[dict]:
     """Every CZ event as a dict with the frontend ``category`` attached,
-    sorted most-recent first (breakouts/breakdowns before formations)."""
+    broken zones first, each group oldest first."""
+    category = {
+        i.symbol: "NIFTY" if i.is_nifty else "NON_NIFTY_LIQUID" if i.is_liquid else "NON_NIFTY"
+        for i in orch.instruments
+    }
     out = []
-    for events in orch.state.cz_events.values():
+    for events in list(orch.state.cz_events.values()):
         for e in events:
             row = e.model_dump()
-            row["category"] = _symbol_category(orch, e.symbol)
+            row["category"] = category.get(e.symbol, "NON_NIFTY")
             out.append(row)
     # Coerce any naive datetime to IST before comparing: a single offset-naive
     # value (e.g. a DB-rehydrated event) would otherwise raise TypeError and

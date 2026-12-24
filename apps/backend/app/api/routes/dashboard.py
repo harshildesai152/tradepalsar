@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from app.api.payloads import (
     build_cz_payload,
+    cz_status,
     build_oi_payload,
     build_sp_structure_payload,
     build_stocks_payload,
@@ -373,6 +374,10 @@ async def cz_overall(
             "category": want_cat,
         },
         "count": len(out),
+        # The engine state these rows are from, and how live it is: the page shows
+        # the newer of this answer and the last pushed frame.
+        "updated_at": orch.state.updated_at,
+        "status": cz_status(orch, datetime.now(_IST)),
         "cz": out,
     }
 

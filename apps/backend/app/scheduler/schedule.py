@@ -8,8 +8,8 @@ Schedule (all IST, weekdays):
   10:15  -> SP 1H FINAL rank
   10:15-15:59 (every 15s)    -> Breakout Filter scan
   10:15-11:16 (every 5s)     -> quick Breakout scan, pushes only a new break
-  11:15-15:15 (every 5 min)  -> Consolidation Zone scan
-  10:08-15:08 (hourly, :08)  -> pre-sweep: books+DB broker-exact before :15 calcs
+  11:00-15:59 (every 15s)    -> Consolidation Zone scan (:10 :25 :40 :55)
+  10:08-15:08 (hourly, :08)  -> pre-sweep: books+DB broker-exact before :15 calcs (6 min)
   09:25-15:30 (every 2 min)  -> high/low differ-detector: targeted repairs
   15:35  -> post-close reconcile: overwrite today's candles from getCandleData
   16:00  -> EOD: OI baseline snapshot + candle TTL cleanup
@@ -470,15 +470,16 @@ def build_scheduler(
     # run_cz is now memoised per book revision (see Orchestrator._cz_scan_cache),
     # so these four passes a minute only rescan symbols that printed a new or
     # repaired candle: a repeat pass over unchanged books measured 247x cheaper
-    # than a cold one. The :00 pass still does most of the work (that is when
-    # the whole universe prints its minute) and can overrun into the :15 slot,
-    # which max_instances=1 + coalesce then skip rather than queue -- so the
-    # realistic worst case is ~30s and the typical case ~15s, against up to
-    # ~76s before.
+    # than a cold one.
+    #
+    # Not on the minute itself: the stored minute is complete some 5-10 s later, so
+    # a scan at :00 found nothing new, and it ran together with the breakout,
+    # sector, MPI and DMPE jobs -- the moment the 0.1-CPU instance misses health
+    # checks. :10 sees the new minute at once.
     scheduler.add_job(
         job("cz", orch.run_cz),
         CronTrigger(
-            day_of_week="mon-fri", hour="11-15", minute="*", second="0,15,30,45", timezone=IST
+            day_of_week="mon-fri", hour="11-15", minute="*", second="10,25,40,55", timezone=IST
         ),
         id="cz",
         max_instances=1,
@@ -559,9 +560,18 @@ def build_scheduler(
     # CZ bases) compute on broker-exact candles AT their scheduled time. Only the
     # just-closed hour is pulled -- earlier hours were made exact by prior sweeps
     # and are unchanged -- so a 15:08 sweep fetches ~1h of candles, not ~6h.
-    # Started at :08 so the paced sweep (plus 429 backoffs) finishes well before
-    # :15. The final few minutes of the hour stay WS-built (they haven't closed
-    # yet) -- the detector below heals those within ~4 minutes.
+    # Started at :08 and cut off at :14. The final few minutes of the hour stay
+    # WS-built (they haven't closed yet) -- the detector below heals those.
+    #
+    # The cut-off matters: on 24 Dec 2026 the 10:08 sweep, throttled to ~20 s a
+    # stock, held the lock past 11:23. Until then no other repair ran, including
+    # the CZ close-call one at 11:16, and its candles were lost in the restart
+    # because they are saved at the end. So: a budget, the stocks with the fewest
+    # exact minutes first (each sweep gets on where the last one stopped), and
+    # the high-water mark moves only when every stock was really fetched.
+    PRE_SWEEP_BUDGET_S = 6 * 60
+    PRE_SWEEP_BATCH = 15
+
     async def _pre_sweep():
         if source is None or not hasattr(source, "fetch_historical_candles"):
             return
@@ -575,14 +585,34 @@ def build_scheduler(
             if frm is None:
                 swept = True  # books already broker-exact through now
             else:
+                failed = getattr(source, "failed_candle_fetches", None)
+                failed_before = len(failed) if failed is not None else 0
+
+                def _by_need() -> list[str]:
+                    done = {sym: book.exact_count() for sym, book in list(orch.books.items())}
+                    return sorted((i.symbol for i in orch.instruments), key=lambda sym: done.get(sym, 0))
+
+                async def _fetch_all():
+                    order = await asyncio.to_thread(_by_need)
+                    for i in range(0, len(order), PRE_SWEEP_BATCH):
+                        await source.fetch_historical_candles(
+                            frm, now, symbols=order[i:i + PRE_SWEEP_BATCH],
+                            on_candles=_repair_sink(collected), pace=0.45)
+
                 try:
-                    total = await source.fetch_historical_candles(
-                        frm, now, on_candles=_repair_sink(collected), pace=0.45)
+                    complete = False
+                    try:
+                        await asyncio.wait_for(_fetch_all(), timeout=PRE_SWEEP_BUDGET_S)
+                        complete = failed is None or len(failed) == failed_before
+                    except asyncio.TimeoutError:
+                        pass
                     await _save_chunked(collected)
-                    _advance_hwm(now, now)
-                    logger.info("pre-sweep: %d candles reconciled into books+DB "
-                                "(from %s)", total, frm.strftime("%H:%M"))
-                    swept = True
+                    if complete:
+                        _advance_hwm(now, now)
+                    logger.info("pre-sweep: %d candles of %d stocks reconciled into books+DB "
+                                "(from %s)%s", len(collected), len({c.symbol for c in collected}),
+                                frm.strftime("%H:%M"), "" if complete else "; the rest next time")
+                    swept = bool(collected)
                 except Exception:
                     logger.exception("pre-sweep failed")
         if swept and now.time() >= CZ_START:
@@ -665,35 +695,14 @@ def build_scheduler(
             hl_suspects.clear()
             hl_suspects.update(mismatched)
 
-            # CZ breakout candidates: an ACTIVE zone whose live price has already
-            # crossed its base edge but has NO break recorded. That means the
-            # WS-sampled 1-min close missed the crossing, so the live CZ scan
-            # won't fire until the hourly :08 pre-sweep rewrites the candle
-            # (breakout shows ~10 min late at its true time). Refetch these NOW,
-            # broker-exact, so the break surfaces within the 2-min detector
-            # cadence. Not debounced (unlike hl suspects): the cross is already
-            # confirmed by the live price, so one hit is enough.
-            cz_candidates: list[str] = []
-            for sym, evts in orch.state.cz_events.items():
-                book = orch.books.get(sym)
-                if book is None:
-                    continue
-                ltp = book.last_price
-                if ltp <= 0:
-                    continue
-                for e in evts:
-                    if e.status.value in ("BREAKOUT", "BREAKDOWN"):
-                        continue  # already broken
-                    # Direction-neutral, like the CZ engine: a cross of EITHER
-                    # edge is a candidate (breakout above HIGH, breakdown
-                    # below LOW), whatever the sector is doing.
-                    if ltp > e.base_high or ltp < e.base_low:
-                        cz_candidates.append(sym)
-                        break
-
-            # hl repairs + cz candidates, deduped, capped to protect the API
-            # budget (the account pool still spaces every call).
-            to_fix = list(dict.fromkeys(to_fix + cz_candidates))[:15]
+            # CZ zones the broker's candle should settle now (see cz_unconfirmed):
+            # a crossed edge without a recorded break would otherwise wait for the
+            # hourly sweep, and a break a few paise past the edge could be false
+            # until then. Not debounced (unlike hl suspects): one hit is enough.
+            # They get at least half of the slots; the cap protects the API budget
+            # (the account pool still spaces every call).
+            cz_candidates = await asyncio.to_thread(orch.cz_unconfirmed)
+            to_fix = list(dict.fromkeys(cz_candidates[:8] + to_fix + cz_candidates[8:]))[:15]
             if not to_fix:
                 return
             frm = now.replace(hour=9, minute=15, second=0, microsecond=0)
@@ -745,6 +754,7 @@ def build_scheduler(
     # breakout that never happened. Re-fetch just those symbols broker-exact a
     # minute after the close and re-run CZ, so the scanner shows the true
     # decision within ~1-2 minutes. Cheap: a handful of symbols, capped.
+    CZ_REPAIR_BATCH = 8
     cz_repair_running = False
 
     async def _cz_close_call_repair():
@@ -758,39 +768,28 @@ def build_scheduler(
             return
         cz_repair_running = True
         try:
-            from app.engine.cz_engine import has_cz_close_call
-
-            def _find() -> list[str]:
-                out = []
-                for inst in orch.instruments:
-                    book = orch.books.get(inst.symbol)
-                    if book is None or book.hour_candle(0) is None:
-                        continue
-                    if has_cz_close_call(inst.symbol, inst.sector, book):
-                        out.append(inst.symbol)
-                return out
-
-            suspects = await asyncio.to_thread(_find)
+            suspects = await asyncio.to_thread(orch.cz_close_calls)
             if not suspects:
+                logger.info("cz close-call repair: every zone decision is clear")
                 return
-            to_fix = suspects[:40]
+            # In small batches: at the throttled 10-20 s a stock, 40 of them take
+            # minutes. Each batch goes on the page at once, and the lock is free in
+            # between for the other repairs.
             frm = now.replace(hour=9, minute=15, second=0, microsecond=0)
-            fixed = False
-            async with sweep_lock:
+            logger.info("cz close-call repair: %d close call(s): %s", len(suspects), ", ".join(suspects[:40]))
+            for i in range(0, len(suspects[:40]), CZ_REPAIR_BATCH):
+                batch = suspects[i:min(i + CZ_REPAIR_BATCH, 40)]
                 collected: list = []
-                try:
-                    await source.fetch_historical_candles(
-                        frm, now, symbols=to_fix, on_candles=_repair_sink(collected), pace=0.3)
-                    await _save_chunked(collected)
-                    fixed = True
-                except Exception:
-                    logger.exception("cz close-call repair failed for %s", to_fix)
-            if fixed:
+                async with sweep_lock:
+                    try:
+                        await source.fetch_historical_candles(
+                            frm, now, symbols=batch, on_candles=_repair_sink(collected), pace=0.3)
+                        await _save_chunked(collected)
+                    except Exception:
+                        logger.exception("cz close-call repair failed for %s", batch)
+                        continue
                 await asyncio.to_thread(orch.run_cz)
-                logger.info(
-                    "cz close-call repair: %d close call(s), re-fetched %s",
-                    len(suspects), to_fix,
-                )
+                logger.info("cz close-call repair: re-fetched %s", batch)
                 if on_update:
                     on_update("cz")
                 if on_persist:

@@ -37,15 +37,14 @@ async def persist_for(event: str, orch) -> None:
             if await repo.save_breakouts(orch.state.breakout_filter) == 0:
                 return
         elif event == "cz":
-            # Runs every 15s now. save_cz_events upserts every zone as its own
-            # round-trip (~116 of them), so re-saving an unchanged scan four
-            # times a minute is what pushed the instance past its health-check
-            # budget. run_cz sets cz_changed when the rows actually moved; a
-            # quiet scan touches the DB zero times and writes no app-log row
-            # either, exactly as the breakout filter above does.
-            if not getattr(orch, "cz_changed", True):
+            # Runs every 15s. run_cz sets cz_changed when the rows actually moved,
+            # and save_cz_events writes only those; a quiet scan touches the DB zero
+            # times and writes no app-log row either, like the breakout filter above.
+            await save_cz_marks(orch)
+            if not (getattr(orch, "cz_changed", True) or orch.cz_corrections):
                 return
-            await repo.save_cz_events(orch.state.cz_events)
+            if await _save_cz(orch) == 0:
+                return
         await repo.log_event("INFO", event, f"updated_at={orch.state.updated_at}")
     except Exception:
         # Persistence must never take down the live engine.
@@ -68,6 +67,90 @@ async def save_breakout_zones(orch) -> None:
     except Exception:
         orch._zones_unsaved = True       # the next scan tries again
         logger.exception("saving breakout zones failed")
+
+
+CZ_MARKS_KEY = "czmarks:"            # + ISO date: the exchange's day high / low at each 1H close
+
+
+async def save_cz_marks(orch) -> None:
+    """Keep the day's exact hour marks: without them a restart judged the zones of the
+    hours before it on tick-built candles again (24 Dec 2026: 80 stocks, then 59)."""
+    found = orch.dump_cz_marks()
+    if found is None:
+        return
+    day, raw = found
+    try:
+        await repo.set_system_setting(f"{CZ_MARKS_KEY}{day.isoformat()}", raw)
+        await repo.prune_system_settings(CZ_MARKS_KEY, days=8)
+    except Exception:
+        orch._cz_marks_unsaved = True    # the next scan tries again
+        logger.exception("saving CZ hour marks failed")
+
+
+async def load_cz_marks(orch, day) -> int:
+    raw = await repo.get_system_setting(f"{CZ_MARKS_KEY}{day.isoformat()}")
+    return orch.load_cz_marks(day, raw) if raw else 0
+
+
+async def _save_cz(orch) -> int:
+    corrections, orch.cz_corrections = orch.cz_corrections, {}
+    try:
+        return await repo.save_cz_events(orch.state.cz_events, corrections)
+    except Exception:
+        orch.cz_corrections = {**corrections, **orch.cz_corrections}
+        raise
+
+
+async def restore_cz(orch) -> None:
+    """After a restart: join the stored zones with what the engine just recomputed.
+
+    The engine's verdict stands wherever its candles reach. From the DB come only a
+    break recorded for a zone the engine still sees as active (its candles may end
+    before the break), zones formed after its last candle, and -- when today has no
+    zones yet -- the last session's. A stored zone of today that the engine should see
+    but does not was wrong, and is retired instead of being shown until the next scan.
+    """
+    from datetime import datetime, timedelta
+
+    from app.core.timeframes import IST
+    from app.engine.cz_engine import same_cz_zone
+
+    stored = await repo.load_cz_events()
+    if not stored:
+        return
+    today = datetime.now(IST).date()
+    zones = dict(orch.state.cz_events)
+    kept = stale = 0
+    for sym, events in stored.items():
+        if events[0].formation_time.astimezone(IST).date() != today:
+            zones.setdefault(sym, events)       # the last session
+            continue
+        book = orch.books.get(sym)
+        seen_to = book.latest_minute_end() if book is not None and book.trading_date == today else None
+        by_num = {e.cz_number: e for e in zones.get(sym, [])}
+        for old in events:
+            now_is = by_num.get(old.cz_number)
+            if now_is is None:
+                if seen_to is not None and seen_to >= old.formation_time.astimezone(IST).time():
+                    orch.cz_corrections[(sym, old.cz_number)] = None
+                    stale += 1
+                else:
+                    by_num[old.cz_number] = old
+                    kept += 1
+            elif (
+                old.breakout_time is not None
+                and now_is.breakout_time is None
+                and same_cz_zone(old, now_is)
+                and not book.is_exact(old.breakout_time - timedelta(minutes=1))
+            ):
+                now_is.status, now_is.signal = old.status, old.signal
+                now_is.breakout_time = old.breakout_time
+                kept += 1
+        if by_num:
+            zones[sym] = [by_num[n] for n in sorted(by_num)]
+    orch.state.cz_events = zones
+    logger.info("CZ after restart: %d stocks with zones, %d row(s) kept from the DB, %d stale row(s) retired",
+                len(zones), kept, stale)
 
 
 async def load_breakout_zones(orch, day) -> int:

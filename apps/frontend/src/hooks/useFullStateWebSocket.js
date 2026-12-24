@@ -26,7 +26,7 @@ import { buildWebSocketUrl } from "./useWebSocket";
  *
  * Returns:
  *   { connected, indices, indicesStale, feedSource, stocks, stocksUpdatedAt,
- *     cz, sp, oi, oiUpdatedAt, lastUpdated }
+ *     cz, czUpdatedAt, czStatus, czReceivedAt, sp, oi, oiUpdatedAt, lastUpdated }
  */
 const EMPTY = Object.freeze({
   connected: false,
@@ -40,6 +40,9 @@ const EMPTY = Object.freeze({
   spFinalized: false,
   activeTimeframe: "1H", // from stocks_update or sp_update frames
   cz: null,
+  czUpdatedAt: null,
+  czStatus: null, // how live the zones are (see /api/cz "status")
+  czReceivedAt: 0, // Date.now() of the last cz_update
   sp: null,
   oi: null,
   oiUpdatedAt: null,
@@ -99,8 +102,12 @@ function handleMessage(event) {
       }
       break;
     case "cz_update":
-      if (Array.isArray(data.cz)) {
+      // ready === false: the server is starting and its zones are still incomplete
+      if (Array.isArray(data.cz) && data.status?.ready !== false) {
         snapshot.cz = data.cz;
+        snapshot.czUpdatedAt = data.updated_at || null;
+        snapshot.czStatus = data.status || null;
+        snapshot.czReceivedAt = now.getTime();
         snapshot.lastUpdated = now;
         emit();
       }

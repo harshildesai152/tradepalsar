@@ -17,6 +17,7 @@ from datetime import datetime
 import pytest
 
 import tests.conftest as cf
+from app.engine.aggregator import SymbolCandleBook
 from app.engine.cz_engine import (
     CZEvent,
     evaluate_symbol_cz,
@@ -213,6 +214,14 @@ def today(monkeypatch):
     return now
 
 
+def _ticks(symbol, minutes):
+    """The same candles, but built from our own ticks instead of the broker's."""
+    book = SymbolCandleBook(symbol)
+    for c in minutes:
+        book.add_minute(c, live=True)
+    return book
+
+
 def _orch(symbol, minutes, sector="PHARMA"):
     orch = Orchestrator()
     orch.instruments = [Instrument(symbol=symbol, token="1", sector=sector, is_nifty=True)]
@@ -246,9 +255,16 @@ def test_sticky_break_kept_only_for_same_zone(today):
 
     # Same zone recorded as broken earlier -> stays broken.
     orch = _orch("ABC", m)
+    orch.books = {"ABC": _ticks("ABC", m)}
     orch.state.cz_events = {"ABC": [prior(1109)]}
     orch.run_cz()
     assert orch.state.cz_events["ABC"][0].status is CZStatus.BREAKOUT
+
+    # ... unless the broker's own candle of that minute closed inside the zone.
+    orch.books["ABC"].add_minute(next(c for c in m if (c.start.hour, c.start.minute) == (11, 29)))
+    orch.run_cz()
+    assert orch.state.cz_events["ABC"][0].status is CZStatus.ACTIVE
+    assert ("ABC", 1) in orch.cz_corrections        # the stored row follows
 
     # Different base (stale zone) -> NOT pasted on; engine verdict stands.
     orch = _orch("ABC", m)
@@ -281,14 +297,16 @@ from app.engine.cz_engine import has_cz_close_call  # noqa: E402
 def test_close_call_when_hour_low_is_next_to_base_low():
     # AUBANK-like: 1st 977.70/948.00, 2nd low 948.40 (0.04% away) -> close call.
     m = _hours([(977.7, 948.0), (955.0, 948.4), (954.0, 950.0)])
-    assert has_cz_close_call(S, "BANK", book_from_minutes(S, m))
+    assert has_cz_close_call(S, "BANK", _ticks(S, m))
+    assert not has_cz_close_call(S, "BANK", book_from_minutes(S, m))   # broker candles: settled
 
 
 def test_no_close_call_when_decisions_are_clear():
     m = _hours([(1109, 1100), (1105, 1103), (1106, 1102.5)])
-    assert not has_cz_close_call(S, "FMCG", book_from_minutes(S, m))
+    assert not has_cz_close_call(S, "FMCG", _ticks(S, m))
 
 
 def test_close_call_when_breaking_close_barely_past_edge():
     m = _put(_hours([(1109, 1100), (1105, 1103), (1110, 1102.5)]), 11, 40, 1109.5)
-    assert has_cz_close_call(S, "FMCG", book_from_minutes(S, m))
+    assert has_cz_close_call(S, "FMCG", _ticks(S, m))
+    assert not has_cz_close_call(S, "FMCG", book_from_minutes(S, m))

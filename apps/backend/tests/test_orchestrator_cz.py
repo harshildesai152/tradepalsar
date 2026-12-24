@@ -5,11 +5,21 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
+import tests.conftest as cf
 from app.core.timeframes import IST
 from app.engine.orchestrator import Orchestrator
 from app.models.domain import CZSignal, CZStatus, Instrument
 from app.engine.cz_engine import CZEvent
 from tests.conftest import book_from_minutes, fill_hour
+
+
+@pytest.fixture(autouse=True)
+def today(monkeypatch):
+    """Candles of TODAY: a book that holds another day says nothing about today's zones."""
+    now = datetime.now(IST)
+    monkeypatch.setattr(cf, "DAY", datetime(now.year, now.month, now.day))
 
 
 def _ghost(symbol: str) -> CZEvent:
@@ -59,8 +69,3 @@ def test_run_cz_keeps_carried_while_book_rehydrating():
     # No valid base yet -> engine can't reconcile, carried event kept.
     assert orch.state.cz_events.get("REHYD") == [ghost]
 
-
-if __name__ == "__main__":
-    test_run_cz_purges_ghost_when_engine_has_base()
-    test_run_cz_keeps_carried_while_book_rehydrating()
-    print("ok")

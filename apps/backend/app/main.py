@@ -215,7 +215,7 @@ async def _consume_feed(app: FastAPI) -> None:
                         orch.run_sector_scope()
                         orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
                         orch.run_breakout_filter()
-                        orch.run_cz()
+                        orch.run_cz(force=True)
                         orch.run_mpi()
                         orch.run_dmpe()
 
@@ -239,73 +239,13 @@ async def _consume_feed(app: FastAPI) -> None:
                 logger.info("Seeded prev-day OI baseline for %d symbols", len(baseline))
         except Exception:
             logger.exception("OI baseline seed failed (will self-seed intraday)")
-        # CZ DB restore: merge DB rows for any symbol the engine missed (book had
-        # no 1m data yet) — not just when state is completely empty, because partial
-        # engine output previously caused these symbols to be silently skipped.
-        # Filters to today's events; if none exist (weekend/pre-open), falls back
-        # to the latest available so the API never shows empty CZ after a restart.
+        # CZ DB restore: today's rows the recompute could not judge yet, or the last
+        # session's before today's zones start, so the API is never empty after a restart.
         try:
-            from datetime import datetime as _dt3
-            from app.core.timeframes import IST as _IST3
-
-            db_cz = await repository.load_cz_events()
-            if db_cz:
-                added = 0
-                today = _dt3.now(_IST3).date()
-                _TERMINAL3 = frozenset(("BREAKOUT", "BREAKDOWN"))
-                for sym, events in db_cz.items():
-                    if sym not in orch.state.cz_events:
-                        # Prefer today's events; fall back to any available
-                        # (yesterday's) for weekend/pre-open display.
-                        filtered = [
-                            e for e in events if e.formation_time.astimezone(_IST3).date() == today
-                        ]
-                        orch.state.cz_events[sym] = filtered or events
-                        added += 1
-                    else:
-                        # Ratchet: keep a break already recorded today when the
-                        # startup recompute reports the SAME zone (number + base)
-                        # as still active. A DB row whose base differs is a stale
-                        # zone and is not pasted onto the engine's event.
-                        from app.engine.cz_engine import same_cz_zone as _same_zone
-
-                        by_num = {e.cz_number: e for e in orch.state.cz_events[sym]}
-                        changed = False
-                        for db_e in events:
-                            if db_e.status.value not in _TERMINAL3:
-                                continue
-                            if db_e.formation_time.astimezone(_IST3).date() != today:
-                                continue
-                            ex = by_num.get(db_e.cz_number)
-                            if (
-                                ex is not None
-                                and ex.status.value not in _TERMINAL3
-                                and _same_zone(db_e, ex)
-                            ):
-                                ex.status = db_e.status
-                                ex.signal = db_e.signal
-                                ex.breakout_time = db_e.breakout_time
-                                changed = True
-                            elif ex is None:
-                                # Only restore a zone the engine could not have
-                                # seen (its candles end before the zone formed).
-                                # Otherwise the engine's verdict is authoritative
-                                # and the DB row is a stale zone.
-                                _bk = orch.books.get(sym)
-                                _clk = _bk.latest_minute_end() if _bk is not None else None
-                                _ft = db_e.formation_time.astimezone(_IST3).time()
-                                if _clk is None or _clk < _ft:
-                                    by_num[db_e.cz_number] = db_e
-                                    changed = True
-                        if changed:
-                            orch.state.cz_events[sym] = sorted(
-                                by_num.values(), key=lambda e: e.cz_number
-                            )
-                            added += 1
-                if added:
-                    logger.info("CZ merged/ratcheted from DB for %d symbols", added)
+            await persistence.restore_cz(orch)
         except Exception:
-            logger.exception("CZ DB restore failed (continuing with empty CZ)")
+            logger.exception("CZ DB restore failed (continuing with the recomputed zones)")
+        orch.restoring = False
         # Breakout filter DB restore, only for stocks the recompute above could not
         # judge (no exact 09:15-10:15 zone yet). For the others its answer stands:
         # the table is never cleaned, so it also holds breaks that were withdrawn
@@ -693,9 +633,13 @@ async def _consume_feed(app: FastAPI) -> None:
         app.state.state_dirty = state_dirty
 
     async def broadcast_full_state():
+        from datetime import datetime as _dt_ws
+
+        from app.core.timeframes import IST as _IST_WS
         from app.api.payloads import (
             build_cz_payload,
             build_oi_payload,
+            cz_status,
             build_sp_meta,
             build_stocks_payload,
         )
@@ -759,6 +703,7 @@ async def _consume_feed(app: FastAPI) -> None:
                             {
                                 "event": "cz_update",
                                 "updated_at": state_ts,
+                                "status": cz_status(orch, _dt_ws.now(_IST_WS)),
                                 "cz": await build_cz_payload(orch),
                             }
                         )
@@ -2087,6 +2032,16 @@ async def lifespan(app: FastAPI):
                 logger.info("Breakout zones restored from DB: %d", _n)
         except Exception:
             logger.exception("breakout zones restore failed (continuing)")
+        try:
+            from app.db.persistence import load_cz_marks
+
+            _n = await load_cz_marks(orch, _dt_sp.now(_IST_SP).date())
+            if _n:
+                logger.info("CZ hour marks restored from DB: %d stocks", _n)
+        except Exception:
+            logger.exception("CZ hour marks restore failed (continuing)")
+        # Until _consume_feed has rebuilt today from the DB, the zones are incomplete.
+        orch.restoring = True
 
     # The scheduler runs jobs in a worker THREAD (no event loop there), so the
     # broadcast must be marshalled onto the main loop via call_soon_threadsafe --

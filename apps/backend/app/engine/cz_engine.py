@@ -31,12 +31,28 @@ close is 11:15 (hence CZ never acts before 11:15).
             candle becomes the NEW rolling base and we keep checking. The first
             inside candle after that is still CZ1 (delayed).
 
+Where the numbers come from. Our 1-minute candles are sampled from ticks, so an
+hour folded from them can miss its true high / low and turn "outside" into
+"inside" (or back). Two better sources are used when they are there:
+
+  * minutes the broker wrote (getCandleData) are taken as they are;
+  * ``day_marks``: the exchange's own day high / low at each hour close. The
+    1st hour IS the day so far, so its base is exact; a later hour that moved
+    the day high (low) has exactly that high (low).
+
+A minute counts only once it is complete (``reach``, as in the Breakout Filter):
+with the feed running behind, a stored candle can end in the middle of its
+minute, and its "close" is then no close at all.
+
 Deterministic and pure given the day's hour candles + minute candles, so it is
 unit-tested against the documented TATACONSUMER cases.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from datetime import datetime, time
+from typing import NamedTuple
 
 from pydantic import BaseModel
 
@@ -74,10 +90,13 @@ def is_inside(base: Candle, candle: Candle) -> bool:
     return candle.high < base.high and candle.low > base.low
 
 
-def _ist_time(dt: datetime) -> time:
-    if dt.tzinfo is not None:
-        dt = dt.astimezone(IST)
-    return dt.time()
+class _Hour(NamedTuple):
+    """One closed 1H candle. ``*_exact``: the value is the exchange's / broker's own."""
+    end: datetime
+    high: float
+    low: float
+    high_exact: bool
+    low_exact: bool
 
 
 class _CZStateMachine:
@@ -86,15 +105,25 @@ class _CZStateMachine:
     """
 
     def __init__(
-        self, symbol: str, sector: str, book: SymbolCandleBook, margin_pct: float | None = None
+        self,
+        symbol: str,
+        sector: str,
+        book: SymbolCandleBook,
+        margin_pct: float | None = None,
+        day_marks: Sequence[tuple[float, float] | None] | None = None,
+        reach: tuple[datetime, datetime] | None = None,
     ) -> None:
         self.symbol = symbol
         self.sector = sector
         self.book = book
+        self.minutes = book.day_minutes()     # today only, in time order
+        self.day_marks = day_marks
+        self.reach = reach
         # Close-call detection (optional): a decision is "close" when a value
         # that decided it lies within margin_pct % of the base edge it was
-        # compared with. Such decisions flip on a tiny data error (a missed
-        # tick), so the scheduler re-fetches broker-exact candles for them.
+        # compared with, and either of the two is only tick-sampled. Such
+        # decisions flip on a tiny data error (a missed tick), so the scheduler
+        # re-fetches broker-exact candles for them.
         self.margin_pct = margin_pct
         self.close_call = False
         # No sector direction here: every stock is watched for BOTH a breakout
@@ -105,7 +134,50 @@ class _CZStateMachine:
         self.cz_number = 0
         self.active: CZEvent | None = None
 
-    def _form(self, base: Candle, candle: Candle) -> None:
+    def _at(self, t: time) -> datetime:
+        """`t` on the day of these candles, comparable with their timestamps."""
+        first = self.minutes[0].start
+        if first.tzinfo is None:
+            return datetime.combine(first.date(), t)
+        return IST.localize(datetime.combine(first.astimezone(IST).date(), t))
+
+    def _unfinished(self, minute: Candle) -> bool:
+        """Is the rest of this minute still on its way? (see detect_breakout)"""
+        return (
+            self.reach is not None
+            and minute.end > self.reach[0]
+            and minute.start <= self.reach[1]
+            and not self.book.is_exact(minute.start)
+        )
+
+    def _hour(self, idx: int) -> _Hour | None:
+        """The idx-th 1H candle of the day, from the best source there is."""
+        start, end = self.edges[idx], self.edges[idx + 1]
+        mins = self.minutes[bisect_left(self.minutes, start, key=lambda c: c.start):
+                            bisect_left(self.minutes, end, key=lambda c: c.start)]
+        if not mins:
+            return None
+        high, low = max(c.high for c in mins), min(c.low for c in mins)
+        high_exact = low_exact = self.book.all_exact(mins)
+        mark = self.day_marks[idx] if self.day_marks else None
+        if mark is not None and not high_exact:
+            before = self.day_marks[idx - 1] if idx else None
+            if idx == 0:
+                high, low, high_exact, low_exact = mark[0], mark[1], True, True
+            else:
+                # The day high moved in this hour -> that is the hour's high.
+                # It did not -> the hour stayed at or below it.
+                if before is not None and mark[0] > before[0]:
+                    high, high_exact = mark[0], True
+                else:
+                    high = min(high, mark[0])
+                if before is not None and mark[1] < before[1]:
+                    low, low_exact = mark[1], True
+                else:
+                    low = max(low, mark[1])
+        return _Hour(end, high, low, high_exact, low_exact)
+
+    def _form(self, base: _Hour, candle: _Hour) -> None:
         """Form a new CZ (next number) against `base`, formed by `candle`."""
         self.cz_number += 1
         self.active = CZEvent(
@@ -122,7 +194,7 @@ class _CZStateMachine:
         )
         self.events.append(self.active.model_copy())
 
-    def _continue(self, candle: Candle) -> None:
+    def _continue(self, candle: _Hour) -> None:
         """Re-emit a formation (blue) event: CZ continues against the same base.
 
         The zone's `formation_time` is PINNED to when it first formed -- only
@@ -151,7 +223,7 @@ class _CZStateMachine:
         self.active = None
 
     def _break_between(
-        self, base: Candle, after: time, before: time
+        self, base: _Hour, after: datetime, before: datetime
     ) -> tuple[datetime, bool] | None:
         """First 1-min close that leaves `base` on EITHER side, with the candle
         closing strictly after `after` and at/before `before`.
@@ -164,32 +236,29 @@ class _CZStateMachine:
         candles: we only declare a breakout once it actually occurs in time,
         not by greedily grabbing the day's final break.
         """
-        # Use the date of the base candle as the day boundary so backfilled
-        # candles from a prior trading day (same time-of-day) are not matched.
-        today = base.start.date()
-        for minute in self.book.minutes_after(after):
-            if minute.end.date() != today:
-                continue  # prior-day backfill — skip
-            t = _ist_time(minute.end)
-            if t > before:
+        for i in range(bisect_right(self.minutes, after, key=lambda c: c.end), len(self.minutes)):
+            minute = self.minutes[i]
+            if minute.end > before:
                 break  # minutes are time-ordered; past the window
-            if minute.close > base.high:
-                self._note_close(minute.close, base.high, base.high)
-                return minute.end, False
-            if minute.close < base.low:
-                self._note_close(minute.close, base.low, base.high)
-                return minute.end, True
+            up, down = minute.close > base.high, minute.close < base.low
+            if not (up or down) or self._unfinished(minute):
+                continue
+            edge, exact = (base.high, base.high_exact) if up else (base.low, base.low_exact)
+            if self.margin_pct is not None:
+                self._note_close(minute.close, edge, base.high,
+                                 exact and self.book.is_exact(minute.start))
+            return minute.end, down
         return None
 
-    def _note_close(self, value: float, edge: float, ref: float) -> None:
-        if self.margin_pct is not None and ref > 0:
+    def _note_close(self, value: float, edge: float, ref: float, exact: bool) -> None:
+        if self.margin_pct is not None and ref > 0 and not exact:
             if abs(value - edge) <= ref * self.margin_pct / 100.0:
                 self.close_call = True
 
-    def _check_inside(self, base: Candle, candle: Candle) -> bool:
+    def _check_inside(self, base: _Hour, candle: _Hour) -> bool:
         """is_inside(), noting a close call on either edge."""
-        self._note_close(candle.high, base.high, base.high)
-        self._note_close(candle.low, base.low, base.high)
+        self._note_close(candle.high, base.high, base.high, candle.high_exact and base.high_exact)
+        self._note_close(candle.low, base.low, base.high, candle.low_exact and base.low_exact)
         return is_inside(base, candle)
 
     def run(self) -> list[CZEvent]:
@@ -207,34 +276,37 @@ class _CZStateMachine:
         that candle's window (after the CZ formed). The first such break ends the
         CZ; its candle becomes the new base for the next CZ (Case 3).
         """
-        base = self.book.hour_candle(0)  # 1st 1H = initial base
+        if not self.minutes:
+            return self.events
+        self.edges = [self._at(HOUR_CANDLES[0][0])] + [self._at(end) for _, end in HOUR_CANDLES]
+        base = self._hour(0)  # 1st 1H = initial base
         if base is None:
             return self.events  # first hour not complete -> nothing yet
 
         # The book's data clock: an hour bucket only counts as a CLOSED check
-        # candle once a minute at/after its end exists. hour_candle() folds
-        # whatever minutes exist, so without this guard a PARTIAL in-progress
-        # hour is evaluated as complete -- zones then form/rebase mid-hour with
-        # highs/lows that drift as the hour fills in (the CZ mismatch bug).
-        data_clock = self.book.latest_minute_end()
+        # candle once a minute at/after its end exists, and is complete. A
+        # PARTIAL in-progress hour is never evaluated as complete -- zones then
+        # form/rebase mid-hour with highs/lows that drift as the hour fills in
+        # (the CZ mismatch bug).
+        data_clock = self.minutes[-1].end
 
         for idx in range(1, len(HOUR_CANDLES)):
-            start_t, end_t = HOUR_CANDLES[idx]
-            if end_t < CZ_START:
+            start, end = self.edges[idx], self.edges[idx + 1]
+            if HOUR_CANDLES[idx][1] < CZ_START:
                 continue  # before 11:15 -> CZ inactive
-            if data_clock is None or data_clock < end_t:
+            last = bisect_left(self.minutes, end, key=lambda c: c.start) - 1
+            if data_clock < end or self._unfinished(self.minutes[last]):
                 # Trailing PARTIAL hour: never form/continue/rebase on an
                 # incomplete candle (its high/low still drift), but an active
                 # CZ can still break out intraday -- a breakout is a 1-minute
                 # close event and needs no completed hour. The same breakout
                 # re-derives identically once the hour closes (stateless runs).
                 if self.active is not None:
-                    after = max(start_t, _ist_time(self.active.formation_time))
-                    brk = self._break_between(base, after, end_t)
+                    brk = self._break_between(base, max(start, self.active.formation_time), end)
                     if brk is not None:
                         self._breakout(*brk)
                 break
-            candle = self.book.hour_candle(idx)
+            candle = self._hour(idx)
             if candle is None:
                 break  # no data for this hour -> stop
 
@@ -250,11 +322,10 @@ class _CZStateMachine:
                 # If not inside, the breakout scan below resolves it.
 
             # Look for a breakout DURING this candle's window (after the CZ
-            # formed). Bounding to [start_t, end_t] keeps the CZ alive across
+            # formed). Bounding to [start, end] keeps the CZ alive across
             # later inside candles instead of jumping to the day's last break.
             if self.active is not None:
-                after = max(start_t, _ist_time(self.active.formation_time))
-                brk = self._break_between(base, after, end_t)
+                brk = self._break_between(base, max(start, self.active.formation_time), end)
                 if brk is not None:
                     self._breakout(*brk)
                     base = candle  # Case 3: breakout candle = new base
@@ -264,32 +335,46 @@ class _CZStateMachine:
             # the session's last minutes (15:15 -> 15:30). Without this tail
             # scan those breaks were never captured.
             if self.active is not None:
-                last_end = HOUR_CANDLES[-1][1]
-                after = max(last_end, _ist_time(self.active.formation_time))
-                brk = self._break_between(base, after, CZ_SCAN_END)
+                after = max(self.edges[-1], self.active.formation_time)
+                brk = self._break_between(base, after, self._at(CZ_SCAN_END))
                 if brk is not None:
                     self._breakout(*brk)
 
         return self.events
 
 
-def evaluate_symbol_cz(symbol: str, sector: str, book: SymbolCandleBook) -> list[CZEvent]:
+def evaluate_symbol_cz(
+    symbol: str,
+    sector: str,
+    book: SymbolCandleBook,
+    day_marks: Sequence[tuple[float, float] | None] | None = None,
+    reach: tuple[datetime, datetime] | None = None,
+) -> list[CZEvent]:
     """Public entry point: evaluate the full CZ timeline for one symbol.
 
     Direction-neutral: a formed CZ ends in BREAKOUT (1M close above base HIGH)
     or BREAKDOWN (1M close below base LOW), whichever happens first.
+
+    ``day_marks``: the exchange's day (high, low) at each of the six hour closes,
+    None where unknown. ``reach``: how far our trades go, as (complete up to,
+    newest trade); without it every stored minute counts as complete.
     """
-    return _CZStateMachine(symbol, sector, book).run()
+    return _CZStateMachine(symbol, sector, book, day_marks=day_marks, reach=reach).run()
 
 
 def has_cz_close_call(
-    symbol: str, sector: str, book: SymbolCandleBook, margin_pct: float = 0.1
+    symbol: str,
+    sector: str,
+    book: SymbolCandleBook,
+    margin_pct: float = 0.1,
+    day_marks: Sequence[tuple[float, float] | None] | None = None,
 ) -> bool:
     """True when any CZ decision today hangs on a value within `margin_pct` %
     of a base edge: an hour candle's high/low next to the base high/low (inside
     or not), or a breaking 1M close next to the edge it broke. Those are the
-    decisions that a missed tick in the live-built candles can flip."""
-    m = _CZStateMachine(symbol, sector, book, margin_pct=margin_pct)
+    decisions that a missed tick in the live-built candles can flip. A decision
+    between two exact values (broker or exchange) is never one of them."""
+    m = _CZStateMachine(symbol, sector, book, margin_pct=margin_pct, day_marks=day_marks)
     m.run()
     return m.close_call
 
