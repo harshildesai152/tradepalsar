@@ -15,12 +15,13 @@ const SIZES = {
   lg: "w-8 h-8 text-xs",
 };
 
-export function StockLogo({ symbol, size = "sm", className }) {
+export function StockLogo({ symbol, size = "sm", className, fallback }) {
   const [failed, setFailed] = useState(false);
   const sym = (symbol || "").toUpperCase();
   const sz = SIZES[size] || SIZES.sm;
 
   if (failed || !sym) {
+    if (fallback) return fallback; // a page's own initials badge
     return (
       <div
         className={cn(

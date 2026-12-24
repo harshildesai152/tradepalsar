@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { StockLogo } from "@/components/ui/StockLogo";
 
 /* ------------------------------------------------------------------ */
 /*  Trade Journal PRO                                                  */
@@ -587,7 +588,7 @@ function EquityCurve({ closed }) {
               <span>Trade #{hp.i + 1}</span><span className="mono">{fmtDate(dayOf(hp.t))}</span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "7px 0 9px" }}>
-              <StockBadge name={stockOf(hp.t.symbol)} />
+              <StockBadge name={hp.t.symbol} />
               <span style={{ fontSize: 13, fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{hp.t.symbol}</span>
               <span style={{ marginLeft: "auto", fontSize: 10.5, fontWeight: 700, padding: "1px 7px", borderRadius: 999, background: hp.pnl >= 0 ? "var(--greenBg)" : "var(--redBg)", color: hp.pnl >= 0 ? "var(--green)" : "var(--red)" }}>{hp.pnl >= 0 ? "WIN" : "LOSS"}</span>
             </div>
@@ -1631,6 +1632,9 @@ function TradeModal({ trade, draft, trades, cfg, lookup, onClose, onSave, onDele
     [...trades].sort((a, b) => (b.date + (b.time || "")).localeCompare(a.date + (a.time || "")) || b.id - a.id).forEach((t) => { if (!seen.has(t.symbol)) { seen.add(t.symbol); out.push(t.symbol); } });
     return out;
   }, [trades]);
+  const [logoFor, setLogoFor] = useState(f.symbol);
+  useEffect(() => { const id = setTimeout(() => setLogoFor(f.symbol), 300); return () => clearTimeout(id); }, [f.symbol]);
+  const symLogo = f.symbol.trim().length > 1 && logoFor.trim().length > 1 ? logoFor : "";
   const symQuery = f.symbol.trim().toLowerCase();
   const suggestions = symList.filter((x) => (!symQuery || x.toLowerCase().includes(symQuery)) && x.toLowerCase() !== symQuery).slice(0, 6);
   const pickSymbol = (x) => { set("symbol", x); setSymOpen(false); };
@@ -1729,7 +1733,7 @@ function TradeModal({ trade, draft, trades, cfg, lookup, onClose, onSave, onDele
               <Fld label="Symbol" htmlFor="f-sym" error={showErr("symbol")}>
                 <div style={{ position: "relative" }}>
                   <input id="f-sym" maxLength={64} role="combobox" aria-expanded={symOpen && suggestions.length > 0} aria-autocomplete="list" autoComplete="off" autoFocus={!editing}
-                    value={f.symbol} placeholder="e.g. HAL 4500 CE" style={{ ...PILL, ...bad("symbol") }}
+                    value={f.symbol} placeholder="e.g. HAL 4500 CE" style={{ ...PILL, ...bad("symbol"), ...(symLogo ? { paddingLeft: 42 } : {}) }}
                     onChange={(e) => { set("symbol", e.target.value); setSymOpen(true); setSymIdx(0); }}
                     onFocus={() => setSymOpen(true)}
                     onBlur={() => setTimeout(() => setSymOpen(false), 120)}
@@ -1739,6 +1743,7 @@ function TradeModal({ trade, draft, trades, cfg, lookup, onClose, onSave, onDele
                       else if (e.key === "ArrowUp") { e.preventDefault(); setSymIdx((i) => (i - 1 + suggestions.length) % suggestions.length); }
                       else if (e.key === "Enter" && !(e.ctrlKey || e.metaKey)) { e.preventDefault(); pickSymbol(suggestions[Math.min(symIdx, suggestions.length - 1)]); }
                     }} />
+                  {symLogo && <span style={{ position: "absolute", left: 9, top: 0, height: 40, display: "inline-flex", alignItems: "center", pointerEvents: "none" }}><StockBadge name={symLogo} /></span>}
                   {symOpen && suggestions.length > 0 && (
                     <div role="listbox" aria-label="Symbols you have traded" style={{ position: "absolute", top: "calc(100% + 6px)", left: 0, right: 0, zIndex: 20, padding: 5, borderRadius: 16, background: "var(--card)", border: "1px solid var(--line)", boxShadow: "0 12px 32px rgba(15,23,42,.18)" }}>
                       <div style={{ padding: "4px 10px 6px", fontSize: 10.5, fontWeight: 700, letterSpacing: ".07em", textTransform: "uppercase", color: "var(--faint)" }}>{symQuery ? "Matches" : "Recent"}</div>
@@ -1747,7 +1752,7 @@ function TradeModal({ trade, draft, trades, cfg, lookup, onClose, onSave, onDele
                         return (
                           <div key={x} role="option" aria-selected={i === symIdx} onMouseDown={(e) => { e.preventDefault(); pickSymbol(x); }} onMouseEnter={() => setSymIdx(i)}
                             style={{ display: "flex", alignItems: "center", gap: 9, padding: "7px 10px", borderRadius: 11, cursor: "pointer", background: i === symIdx ? "var(--soft)" : "transparent" }}>
-                            <StockBadge name={nm} />
+                            <StockBadge name={x} />
                             <span style={{ fontSize: 13, fontWeight: 700 }}>{nm}</span>
                             <span style={{ fontSize: 12, color: "var(--muted)" }}>{rest.join(" ")}</span>
                           </div>
@@ -2084,24 +2089,49 @@ const TRADE_RANGES = [
 
 const pctText = (v) => (Number.isInteger(v) ? v : Math.round(v * 10) / 10) + "%";
 
-/* Round badge with the stock's initials; colour is derived from the name so each stock keeps its own tint */
-function StockBadge({ name }) {
+/* symbols whose logo file has another name: written without the dash or &, or renamed on the exchange */
+const LOGO_FILE = { BAJAJAUTO: "BAJAJ-AUTO", MM: "M&M", GVTD: "GVT&D", NAMINDIA: "NAM-INDIA", TATAMOTORS: "TMPV", ZOMATO: "ETERNAL", LTIM: "LTM" };
+/* No company logo to show. Indices have none; the files of the four stocks show something else (PNB: another
+   institute, BIOCON: a photo of a building). Take a stock off this list once its file in public/logos is right. */
+const NO_LOGO = /^(NIFTY|BANK$|BANKNIFTY|FINNIFTY|FIN$|MIDCP|MIDCAP|SENSEX|BANKEX|PNB$|BIOCON$|BRITANNIA$|PATANJALI$)/;
+/* "HAL 4500 CE", "HAL-EQ", "HAL26DEC4500CE" -> "HAL"; "" when there is no logo */
+function logoOf(symbol) {
+  const bare = (w) => (w || "").replace(/[^A-Z0-9]/g, "");
+  const words = String(symbol || "").trim().toUpperCase().split(/\s+/);
+  const m = words[0].match(/^([A-Z&-]+?)\d{2}(?:[A-Z]{3}|[1-9OND]\d{2}).*(?:CE|PE|FUT)$/);
+  const one = m ? m[1] : words[0].replace(/-(EQ|BE)$/, "");
+  const name = LOGO_FILE[bare(one) + bare(words[1])] || LOGO_FILE[bare(one)] || one;
+  return name.length < 2 || NO_LOGO.test(name) ? "" : name;
+}
+
+/* The company's original logo (the same files as on the other pages); initials in the stock's own tint without one.
+   `name` can be the whole symbol, e.g. "HAL 4500 CE". */
+function StockBadge({ name, small }) {
+  const logo = logoOf(name), stock = stockOf(name || "") || "?", px = small ? 20 : 26;
   let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
-  const letters = (name.toUpperCase().replace(/[^A-Z]/g, "") || name).slice(0, 2);
-  return (
-    <div
+  for (let i = 0; i < stock.length; i++) h = (h * 31 + stock.charCodeAt(i)) % 360;
+  const letters = (stock.replace(/[^A-Z]/g, "") || stock).slice(0, 2);
+  const initials = (
+    <span
       aria-hidden="true"
       style={{
-        width: 21, height: 21, borderRadius: 11, flex: "none", display: "grid", placeItems: "center",
-        fontSize: 9, fontWeight: 700, letterSpacing: ".01em",
+        width: px, height: px, borderRadius: px, flex: "none", display: "grid", placeItems: "center",
+        fontSize: small ? 8.5 : 10, fontWeight: 700, letterSpacing: ".01em",
         background: `hsl(${h} 70% 92%)`, color: `hsl(${h} 55% 28%)`, border: `1px solid hsl(${h} 55% 80%)`,
       }}
     >
       {letters}
-    </div>
+    </span>
   );
+  // the name is always written next to it, so screen readers skip the picture
+  return logo ? <span aria-hidden="true" style={{ display: "inline-flex", flex: "none" }}><StockLogo key={logo} symbol={logo} className={small ? "w-5 h-5" : "w-[26px] h-[26px]"} fallback={initials} /></span> : initials;
 }
+/* logo and symbol on one line, inside running text or a table cell */
+const WithLogo = ({ symbol, children }) => (
+  <span style={{ display: "inline-flex", alignItems: "center", gap: 7, minWidth: 0, maxWidth: "100%", verticalAlign: "middle" }}>
+    <StockBadge name={symbol} small /><span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{children || symbol}</span>
+  </span>
+);
 
 function NameBlock({ it, top }) {
   return (
@@ -2114,7 +2144,7 @@ function NameBlock({ it, top }) {
       }}
     >
       <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, maxWidth: "100%" }}>
-        <StockBadge name={it.name} />
+        <StockBadge name={it.name} small />
         <span style={{ fontSize: 13, fontWeight: 700, lineHeight: "21px", letterSpacing: "-0.005em", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{it.name}</span>
       </div>
     </div>
@@ -2531,7 +2561,7 @@ function RecentTrades({ trades, onOpen, onViewAll }) {
                     <div className="mono" style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{t.time || "–"}</div>
                   </div>
                   <div style={cell(CW.symbol, { display: "flex", alignItems: "center", gap: 9 })}>
-                    <StockBadge name={name} />
+                    <StockBadge name={t.symbol} />
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 700, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</div>
                       <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 1, whiteSpace: "nowrap" }}>{rest.join(" ") || "–"}</div>
@@ -2632,7 +2662,7 @@ function PositionRow({ t, wide, onOpen }) {
 
   const who = (
     <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-      <StockBadge name={name} />
+      <StockBadge name={t.symbol} />
       <div style={{ minWidth: 0 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
           <span style={{ fontWeight: 700, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
@@ -2966,7 +2996,7 @@ function Overview({ trades, st, cfg, today, onOpen, onClear, onHistory }) {
 }
 
 /* ------------------------------ trade history ------------------------------ */
-const HIST_W = ["6%", "10%", "15%", "8%", "6%", "4%", "5%", "6%", "6%", "9%", "7%", "6%", "12%"];
+const HIST_W = ["5%", "13%", "17%", "8%", "6.5%", "4%", "5%", "6%", "6%", "8%", "7%", "5.5%", "9%"];
 
 function MeterBar({ frac, color, marker }) {
   return (
@@ -3019,7 +3049,7 @@ const HistRow = memo(function HistRow({ t, n, onOpen }) {
                 <tr key={t.id} className="row" tabIndex={0} onClick={() => onOpen(t)} onKeyDown={(e) => e.key === "Enter" && onOpen(t)}>
                   <td className="mono" style={HTD({ color: "var(--muted)", fontWeight: 600, overflow: "visible", textOverflow: "clip" }, "l")}>#{n}</td>
                   <td className="mono" style={HTD({ color: "var(--muted)" })} title={dayOf(t) !== t.date ? `Closed on ${fmtDate(dayOf(t))}` : undefined}>{fmtDate(t.date)} {t.time || ""}</td>
-                  <td style={HTD({})}><span className="link">{t.symbol}</span>{(t.images || []).length > 0 && <span title={`${t.images.length} screenshots`} style={{ marginLeft: 6, color: "var(--faint)", verticalAlign: "-2px" }}><Ico d={I.image} size={13} /></span>}</td>
+                  <td style={HTD({})}><WithLogo symbol={t.symbol}><span className="link">{t.symbol}</span></WithLogo>{(t.images || []).length > 0 && <span title={`${t.images.length} screenshots`} style={{ marginLeft: 6, color: "var(--faint)", verticalAlign: "-2px" }}><Ico d={I.image} size={13} /></span>}</td>
                   <td style={HTD({})}>{t.strategy}</td>
                   <td style={HTD({})}>
                     {p == null ? <span className="tag" style={{ background: "rgba(37,99,235,.12)", color: "var(--blue)" }}>OPEN</span>
@@ -3173,10 +3203,10 @@ function History({ trades, cfg, today, onOpen }) {
           sub={fs.rrs.length ? <>Across <b style={{ color: "var(--ink)", fontWeight: 600 }}>{fs.rrs.length}</b> trades with a stop</> : "No stop-loss set"}
           extra={fs.rrs.length ? <MeterBar frac={fs.avgRR / 2} color="#8B5CF6" marker={0.5} /> : null} />
         <HistTile icon={<Ico d={I.up} size={14} />} accent="#10B981" label="Best trade" value={bestT ? sg(pnlOf(bestT)) : "–"} color="var(--green)"
-          sub={bestT ? <><b style={{ color: "var(--ink)", fontWeight: 600 }}>{bestT.symbol}</b><span style={{ color: "var(--faint)", margin: "0 7px" }}>·</span><span className="mono" style={{ fontSize: 12 }}>{fmtDate(bestT.date)}</span></> : "–"}
+          sub={bestT ? <><b style={{ color: "var(--ink)", fontWeight: 600 }}><WithLogo symbol={bestT.symbol} /></b><span style={{ color: "var(--faint)", margin: "0 7px" }}>·</span><span className="mono" title={fmtDate(bestT.date)} style={{ fontSize: 12 }}>{fmtDate(bestT.date).slice(0, 5)}</span></> : "–"}
           extra={bestT ? <MeterBar frac={Math.abs(pnlOf(bestT)) / Math.max(Math.abs(pnlOf(bestT)), Math.abs(pnlOf(worstT)) || 1)} color="#10B981" /> : null} />
         <HistTile icon={<Ico d={I.down} size={14} />} accent="#F43F5E" label="Worst trade" value={worstT ? sg(pnlOf(worstT)) : "–"} color={worstT && pnlOf(worstT) < 0 ? "var(--red)" : "var(--ink)"}
-          sub={worstT ? <><b style={{ color: "var(--ink)", fontWeight: 600 }}>{worstT.symbol}</b><span style={{ color: "var(--faint)", margin: "0 7px" }}>·</span><span className="mono" style={{ fontSize: 12 }}>{fmtDate(worstT.date)}</span></> : "–"}
+          sub={worstT ? <><b style={{ color: "var(--ink)", fontWeight: 600 }}><WithLogo symbol={worstT.symbol} /></b><span style={{ color: "var(--faint)", margin: "0 7px" }}>·</span><span className="mono" title={fmtDate(worstT.date)} style={{ fontSize: 12 }}>{fmtDate(worstT.date).slice(0, 5)}</span></> : "–"}
           extra={worstT ? <MeterBar frac={Math.abs(pnlOf(worstT)) / Math.max(Math.abs(pnlOf(bestT)) || 1, Math.abs(pnlOf(worstT)))} color="#F43F5E" /> : null} />
       </div>
 
@@ -3228,7 +3258,10 @@ function Pick({ label, value, options, onChange, searchable, height = 36, menuWi
       onKeyDown={(e) => { if (e.key === "Escape" && open) { e.stopPropagation(); close(); } }}>
       <button type="button" aria-haspopup="listbox" aria-expanded={open} aria-label={label} onClick={() => setOpen((o) => !o)}
         style={{ height, width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, borderRadius: 999, border: `1px solid ${open ? "var(--blue)" : "var(--line)"}`, background: "var(--card)", padding: "0 12px 0 14px", fontSize: 13, fontWeight: 600, color: "var(--ink)", whiteSpace: "nowrap", ...style }}>
-        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{cur ? cur.l : ""}</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+          {cur && cur.symbol && <StockBadge name={cur.symbol} small />}
+          <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{cur ? cur.l : ""}</span>
+        </span>
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" style={{ flex: "none", color: "var(--muted)", transform: open ? "rotate(180deg)" : "none", transition: "transform .15s" }}><path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
       </button>
       {open && (
@@ -3251,6 +3284,7 @@ function Pick({ label, value, options, onChange, searchable, height = 36, menuWi
                     onFocus={(e) => { e.currentTarget.style.background = "var(--soft)"; }} onBlur={(e) => { e.currentTarget.style.background = on ? "var(--soft)" : "transparent"; }}
                     style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", textAlign: "left", border: 0, borderRadius: 10, padding: "8px 11px", background: on ? "var(--soft)" : "transparent", color: "var(--ink)", fontSize: 13 }}>
                     {o.color && <i style={{ width: 8, height: 8, borderRadius: 8, background: o.color, flex: "none" }} />}
+                    {o.symbol && <StockBadge name={o.symbol} />}
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <span style={{ display: "block", fontWeight: on ? 700 : 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{o.l}</span>
                       {o.hint && <span className="mono" style={{ display: "block", fontSize: 11.5, color: "var(--muted)", marginTop: 1 }}>{o.hint}</span>}
@@ -3331,7 +3365,7 @@ function NoteForm({ init, trades, numById, onSave, onCancel, compact }) {
           placeholder="Market view, lessons from today, rules to follow tomorrow…" style={{ lineHeight: 1.55, resize: "vertical" }} />
       </div>
       <Pick label="Link to a trade" searchable limit={40} height={38} menuWidth={340} value={v.tradeId} onChange={(x) => set("tradeId", x)} style={{ width: "100%", background: "var(--soft)" }}
-        options={[{ v: "", l: "No linked trade" }, ...options.map((t) => ({ v: String(t.id), l: `#${numById[t.id]}  ${t.symbol}`, hint: `${fmtDate(t.date)}${pnlOf(t) != null ? "  ·  " + sg(pnlOf(t)) : ""}` }))]} />
+        options={[{ v: "", l: "No linked trade" }, ...options.map((t) => ({ v: String(t.id), symbol: t.symbol, l: `#${numById[t.id]}  ${t.symbol}`, hint: `${fmtDate(t.date)}${pnlOf(t) != null ? "  ·  " + sg(pnlOf(t)) : ""}` }))]} />
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", paddingTop: 2 }}>
         <span style={{ fontSize: 11.5, color: "var(--faint)" }}>{onCancel ? "Ctrl + Enter saves" : `${v.text.length} characters · Ctrl + Enter saves`}</span>
         <div style={{ display: "flex", gap: 8 }}>
@@ -3390,7 +3424,7 @@ function NoteCard({ n, trade, num, onEdit, onPin, onDelete, example }) {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--line)" }}>
         {trade ? (
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8, padding: "4px 12px 4px 5px", borderRadius: 999, background: "var(--soft)", border: "1px solid var(--line)", fontSize: 12 }}>
-            <StockBadge name={stockOf(trade.symbol)} />
+            <StockBadge name={trade.symbol} small />
             <b>#{num}</b><span>{trade.symbol}</span>
             {p != null && <b className="mono" style={{ color: pnlColor(p) }}>{sg(p)}</b>}
           </span>
@@ -4272,8 +4306,8 @@ function PeriodView({ mode, sel, setSel, trades, st, journal, reviews, rules, on
           <div className="ttl" style={{ marginBottom: 6 }}>Highlights</div>
           <KV label="Best day" value={bestDay ? `${DAYS[dow(bestDay[0])]}, ${fmtShort(bestDay[0])}` : "–"} sub={bestDay ? sg(bestDay[1]) : ""} onClick={bestDay ? () => onOpenDay(bestDay[0]) : undefined} />
           <KV label="Worst day" value={worstDay ? `${DAYS[dow(worstDay[0])]}, ${fmtShort(worstDay[0])}` : "–"} sub={worstDay ? sg(worstDay[1]) : ""} onClick={worstDay ? () => onOpenDay(worstDay[0]) : undefined} />
-          <KV label="Best trade" value={bestT ? bestT.symbol : "–"} sub={bestT ? sg(pnlOf(bestT)) : ""} onClick={bestT ? () => onOpen(bestT) : undefined} />
-          <KV label="Worst trade" value={worstT ? worstT.symbol : "–"} sub={worstT ? sg(pnlOf(worstT)) : ""} onClick={worstT ? () => onOpen(worstT) : undefined} />
+          <KV label="Best trade" value={bestT ? <WithLogo symbol={bestT.symbol} /> : "–"} sub={bestT ? sg(pnlOf(bestT)) : ""} onClick={bestT ? () => onOpen(bestT) : undefined} />
+          <KV label="Worst trade" value={worstT ? <WithLogo symbol={worstT.symbol} /> : "–"} sub={worstT ? sg(pnlOf(worstT)) : ""} onClick={worstT ? () => onOpen(worstT) : undefined} />
           <KV label="Top strategy" value={ps.strategies[0] ? ps.strategies[0].name : "–"} sub={ps.strategies[0] ? sg(ps.strategies[0].pnl) : ""} />
           <KV label="Most common mistake" value={topMis ? topMis[0] : "None"} sub={topMis ? `${topMis[1].n}× · ${sg(topMis[1].pnl)}` : ""} color={topMis ? "var(--red)" : "var(--green)"} />
           <KV label="Most common mood" value={topMood ? topMood[0] : "–"} sub={topMood ? `${topMood[1]}d` : ""} color={topMood ? moodColor(topMood[0]) : undefined} />
@@ -4459,7 +4493,7 @@ function Journal({ trades, st, journal, reviews, cfg, today, onSaveEntry, onSave
                           style={{ display: "grid", gridTemplateColumns: ROWG, gap: 12, alignItems: "center", height: 50, padding: "0 22px", borderTop: "1px solid var(--line)", cursor: "pointer" }}>
                           <span className="mono" title={t.date !== sel ? `Entered on ${fmtDate(t.date)}` : undefined} style={{ fontSize: 12, color: "var(--muted)" }}>{t.date !== sel ? fmtDate(t.date).slice(0, 5) : t.time || "–"}</span>
                           <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                            <StockBadge name={stockOf(t.symbol)} />
+                            <StockBadge name={t.symbol} />
                             <span style={{ fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.symbol}</span>
                             <span className="mono" style={{ fontSize: 11, color: "var(--faint)" }}>#{numById[t.id]}</span>
                             {(t.images || []).length > 0 && <span title={`${t.images.length} screenshots`} style={{ display: "inline-flex", color: "var(--faint)" }}><Ico d={I.image} size={13} /></span>}
@@ -4850,7 +4884,7 @@ function BrokerPane({ cfg, trades, onImport }) {
                         return (
                           <tr key={i} style={{ opacity: dup ? 0.45 : 1 }}>
                             <td className="mono" style={{ padding: "9px 14px", color: "var(--muted)" }}>{fmtDate(t.date)} {t.time || ""}</td>
-                            <td style={{ padding: "9px 14px", fontWeight: 600 }}>{t.symbol}</td>
+                            <td style={{ padding: "9px 14px", fontWeight: 600 }}><WithLogo symbol={t.symbol} /></td>
                             <td style={{ padding: "9px 14px", color: t.side === "BUY" ? "var(--green)" : "var(--red)" }}>{t.side === "BUY" ? "Long" : "Short"}</td>
                             <td className="mono" style={{ padding: "9px 14px", textAlign: "right" }}>{t.qty}</td>
                             <td className="mono" style={{ padding: "9px 14px", textAlign: "right" }}>{t.entry}</td>
