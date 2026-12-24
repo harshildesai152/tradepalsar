@@ -109,10 +109,10 @@ const inr = (n) => "₹" + Math.abs(Math.round(n)).toLocaleString("en-IN");
 const sg = (n) => (n >= 0 ? "+" : "-") + inr(n);
 const pad = (n) => String(n).padStart(2, "0");
 const fmtDate = (d) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(2, 4)}`;
-const todayStr = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-};
+/* "now" follows India (IST) whatever time zone the device is set to, the same as trade times */
+const istISO = (daysAgo = 0) => new Date(Date.now() + 330 * 6e4 - daysAgo * 864e5).toISOString();
+const todayStr = () => istISO().slice(0, 10);
+const nowHM = () => istISO().slice(11, 16);
 const dow = (d) => new Date(d + "T00:00:00Z").getUTCDay();
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -125,7 +125,20 @@ const rrOf = (t) => {
   const risk = Math.abs(t.entry - t.stop) * cqOf(t);
   return risk ? pnlOf(t) / risk : null;
 };
-const byTime = (a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")) || a.id - b.id;
+/* When a trade's profit or loss was booked: its last exit. t.date and t.time are the entry, so a position held
+   overnight belongs to the day it was closed in every daily P&L figure. Open trades keep their entry day. */
+const bookCache = new WeakMap();
+const bookedAt = (t) => {
+  let v = bookCache.get(t);
+  if (!v) {
+    v = t.date + (t.time || "");
+    if (t.exit != null) (t.legs || []).forEach((l) => { if (l.action !== t.side && l.date && l.date + (l.time || "") > v) v = l.date + (l.time || ""); });
+    bookCache.set(t, v);
+  }
+  return v;
+};
+const dayOf = (t) => bookedAt(t).slice(0, 10);
+const byBooked = (a, b) => bookedAt(a).localeCompare(bookedAt(b)) || a.id - b.id;
 const stockOf = (symbol) => symbol.trim().split(/\s+/)[0].toUpperCase();
 
 function niceStep(raw) {
@@ -153,7 +166,7 @@ const compact = (v) => {
 const kfmt = (v) => compact(v);
 
 function computeStats(all) {
-  const closed = all.filter((t) => t.exit != null).sort(byTime);
+  const closed = all.filter((t) => t.exit != null).sort(byBooked);
   const pnls = closed.map(pnlOf);
   const wins = closed.filter((t) => pnlOf(t) > 0);
   const losses = closed.filter((t) => pnlOf(t) < 0);
@@ -165,7 +178,7 @@ function computeStats(all) {
   closed.forEach((t) => { run = pnlOf(t) > 0 ? run + 1 : 0; best = Math.max(best, run); });
 
   const dayMap = {};
-  closed.forEach((t) => { dayMap[t.date] = (dayMap[t.date] || 0) + pnlOf(t); });
+  closed.forEach((t) => { dayMap[dayOf(t)] = (dayMap[dayOf(t)] || 0) + pnlOf(t); });
   const days = Object.entries(dayMap).sort((a, b) => a[0].localeCompare(b[0]));
 
   const dowRows = DAYS.map((label, i) => {
@@ -399,6 +412,7 @@ const CSS = `
   .tjr .tj-right .pill{padding:8px;}
   .tjr .tj-bar{padding:0 12px!important;}
   .tjr .tj-actions{width:100%;}
+  .tjr .tj-synced{display:none;}
   .tjr .tj-actions .btn{flex:1;justify-content:center;padding:9px 8px;}
   .tjr .tab{padding:14px 12px 12px;}
   .tjr .tj-main{padding:16px 12px 32px;}
@@ -566,7 +580,7 @@ function EquityCurve({ closed }) {
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: "var(--muted)" }}>
-              <span>Trade #{hp.i + 1}</span><span className="mono">{fmtDate(hp.t.date)}</span>
+              <span>Trade #{hp.i + 1}</span><span className="mono">{fmtDate(dayOf(hp.t))}</span>
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "7px 0 9px" }}>
               <StockBadge name={stockOf(hp.t.symbol)} />
@@ -824,7 +838,8 @@ function DailyPnl({ closed }) {
   const all = useMemo(() => {
     const m = {};
     closed.forEach((t) => {
-      const d = (m[t.date] = m[t.date] || { date: t.date, pnl: 0, n: 0, w: 0, l: 0 });
+      const day = dayOf(t);
+      const d = (m[day] = m[day] || { date: day, pnl: 0, n: 0, w: 0, l: 0 });
       const p = pnlOf(t);
       d.pnl += p; d.n++;
       if (p > 0) d.w++; else if (p < 0) d.l++;
@@ -1398,7 +1413,7 @@ function Kpi({ icon, accent, label, value, color, sub, viz, footer }) {
         <span aria-hidden="true" style={{ width: 28, height: 28, borderRadius: 9, display: "grid", placeItems: "center", background: `color-mix(in srgb, ${accent} 14%, transparent)`, color: accent, flex: "none" }}>
           <Ico d={K_ICONS[icon]} size={15} />
         </span>
-        <span className="ttl" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</span>
+        <span className="ttl" style={{ minWidth: 0, fontSize: 11, letterSpacing: ".03em", lineHeight: 1.25 }}>{label}</span>
       </div>
       <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10, marginTop: 14, flex: 1 }}>
         <div className="mono" style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1, color: color || "var(--ink)", minWidth: 0, whiteSpace: "nowrap" }}>{value}</div>
@@ -1416,17 +1431,13 @@ function Pillish({ children, color, bg }) {
 
 function StatusTag({ t }) {
   const p = pnlOf(t);
-  const [txt, bg, fg] = p == null ? ["OPEN", "rgba(37,99,235,.12)", "var(--blue)"] : p > 0 ? ["WIN", "var(--greenBg)", "var(--green)"] : ["LOSS", "var(--redBg)", "var(--red)"];
+  const [txt, bg, fg] = p == null ? ["OPEN", "rgba(37,99,235,.12)", "var(--blue)"] : p > 0 ? ["WIN", "var(--greenBg)", "var(--green)"] : p < 0 ? ["LOSS", "var(--redBg)", "var(--red)"] : ["FLAT", "var(--track)", "var(--muted)"];
   return <span className="tag" style={{ background: bg, color: fg }}>{txt}</span>;
 }
 
 const pnlColor = (n) => (n == null ? "var(--muted)" : n > 0 ? "var(--green)" : n < 0 ? "var(--red)" : "var(--muted)");
 
-const defaultTime = () => {
-  const d = new Date();
-  const m = d.getHours() * 60 + d.getMinutes();
-  return m >= 555 && m <= 930 ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : "09:30";
-};
+const defaultTime = () => { const t = nowHM(); return t >= "09:15" && t <= "15:30" ? t : "09:30"; };
 
 /* ----------------------------- add / edit trade ----------------------------- */
 const MARKETS = ["Option", "Equity", "Futures", "Commodity", "Currency"];
@@ -1445,13 +1456,18 @@ function legsFromTrade(t) {
   return L;
 }
 
+/* a leg counts once it has a quantity and a price; only an option can be closed at 0 (it expired worthless) */
+const legFilled = (l, side, market) => {
+  const q = toNum(l.qty), p = toNum(l.price);
+  return q > 0 && (p > 0 || (p === 0 && market === "Option" && l.action !== side));
+};
 /* average entry and exit price, quantities and fees across all filled legs */
-function summarize(legs, side) {
+function summarize(legs, side, market) {
   const out = { entryQty: 0, entryCost: 0, exitQty: 0, exitCost: 0, fee: 0 };
   legs.forEach((l) => {
     const q = toNum(l.qty), p = toNum(l.price);
     out.fee += toNum(l.fee) || 0;
-    if (!(q > 0 && p > 0)) return;
+    if (!legFilled(l, side, market)) return;
     if (l.action === side) { out.entryQty += q; out.entryCost += q * p; } else { out.exitQty += q; out.exitCost += q * p; }
   });
   out.entryAvg = out.entryQty ? out.entryCost / out.entryQty : 0;
@@ -1516,7 +1532,9 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
       const dt = `${src && src.date ? src.date : todayStr()}T${defaultTime()}`;
       L = [blankLeg(src && src.side ? src.side : "BUY", dt)];
     }
-    while (L.length < 2) L = [...L, blankLeg(flip(L[0].action), L[L.length - 1].dt)];
+    // closing an open trade: the exit starts at today, not at the entry's date
+    const now = `${todayStr()}T${defaultTime()}`, last = L[L.length - 1].dt;
+    while (L.length < 2) L = [...L, blankLeg(flip(L[0].action), trade && now > last ? now : last)];
     return L;
   });
   const [tried, setTried] = useState(false);
@@ -1535,12 +1553,12 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
 
   const side = legs[0] ? legs[0].action : "BUY";
   const buy = side === "BUY";
-  const sm = summarize(legs, side);
+  const sm = summarize(legs, side, f.market);
   const stop = toNum(f.stop), target = toNum(f.target);
   const entry = sm.entryAvg;
 
   // estimated charges for the legs filled in so far; typed fees always win
-  const usedLegs = legs.filter((l) => toNum(l.qty) > 0 && toNum(l.price) > 0).map((l) => ({ action: l.action, qty: toNum(l.qty), price: toNum(l.price) }));
+  const usedLegs = legs.filter((l) => legFilled(l, side, f.market)).map((l) => ({ action: l.action, qty: toNum(l.qty), price: toNum(l.price) }));
   const est = usedLegs.length ? estimateCharges({ market: f.market, legs: usedLegs }, cfg.charges) : null;
   const manualFee = sm.fee > 0;
   const feeToSave = manualFee ? Math.round(sm.fee * 100) / 100 : autoCh && est ? Math.round(est.total * 100) / 100 : 0;
@@ -1548,8 +1566,9 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
   // daily limits for the day this trade is on
   const riskCfg = cfg.risk || {};
   const legDate = legs[0] && legs[0].dt ? legs[0].dt.slice(0, 10) : todayStr();
-  const others = trades.filter((t) => t.date === legDate && (!trade || t.id !== trade.id));
-  const dayNet = others.filter((t) => t.exit != null).reduce((a, t) => a + pnlOf(t), 0);
+  const rest = trade ? trades.filter((t) => t.id !== trade.id) : trades;
+  const others = rest.filter((t) => t.date === legDate);
+  const dayNet = rest.filter((t) => t.exit != null && dayOf(t) === legDate).reduce((a, t) => a + pnlOf(t), 0);
   const lossHit = riskCfg.maxLoss > 0 && dayNet <= -riskCfg.maxLoss;
   const countHit = riskCfg.maxTrades > 0 && others.length >= riskCfg.maxTrades;
 
@@ -1561,7 +1580,7 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
   else if (legs.some((l) => l.qty !== "" && !Number.isInteger(toNum(l.qty)))) err.entry = "Quantity must be a whole number";
   const legErr = legs.map((l) => {
     const q = toNum(l.qty), p = toNum(l.price), e = {};
-    if (!(q == null && p == null)) { if (!(q > 0) || !Number.isInteger(q)) e.qty = true; if (!(p > 0)) e.price = true; }
+    if (!(q == null && p == null)) { if (!(q > 0) || !Number.isInteger(q)) e.qty = true; if (!(p > 0) && !(q > 0 && legFilled(l, side, f.market))) e.price = true; }
     if (!l.dt) e.dt = true;
     return e;
   });
@@ -1594,7 +1613,7 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
 
   const submit = (again) => {
     if (Object.keys(err).length) { setTried(true); return; }
-    const used = legs.filter((l) => toNum(l.qty) > 0 && toNum(l.price) > 0);
+    const used = legs.filter((l) => legFilled(l, side, f.market));
     const e0 = legs[0];
     onSave({
       date: e0.dt.slice(0, 10), time: e0.dt.slice(11, 16) || null,
@@ -1751,7 +1770,7 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
                         <input aria-label={`Quantity of leg ${i + 1}`} type="number" inputMode="numeric" min="1" value={l.qty} placeholder={exitLeg && remaining > 0 ? String(remaining) : ""}
                           onFocus={(e) => { if (exitLeg && l.qty === "" && remaining > 0) { setLeg(i, "qty", String(remaining)); const el = e.target; setTimeout(() => el.select && el.select(), 0); } }}
                           onChange={(e) => setLeg(i, "qty", e.target.value)} onBlur={blur("leg" + i)} style={{ ...PILL, height: 38, ...legBad(i, "qty") }} />
-                        <input aria-label={`Price of leg ${i + 1}`} type="number" inputMode="decimal" step="any" value={l.price} onChange={(e) => setLeg(i, "price", e.target.value)} onBlur={blur("leg" + i)} style={{ ...PILL, height: 38, ...legBad(i, "price") }} />
+                        <input aria-label={`Price of leg ${i + 1}`} type="number" inputMode="decimal" step="any" min="0" title={exitLeg && f.market === "Option" ? "Type 0 if the option expired worthless" : undefined} value={l.price} onChange={(e) => setLeg(i, "price", e.target.value)} onBlur={blur("leg" + i)} style={{ ...PILL, height: 38, ...legBad(i, "price") }} />
                         <input aria-label={`Fee of leg ${i + 1}`} type="number" inputMode="decimal" step="any" min="0" value={l.fee} onChange={(e) => setLeg(i, "fee", e.target.value)} style={{ ...PILL, height: 38 }} />
                       </div>
                     );
@@ -2580,20 +2599,19 @@ function Scorecard({ st }) {
 }
 
 /* ------------------------------- today ------------------------------------ */
-function TodayCard({ st, bestDay, topStrat }) {
-  const today = todayStr();
-  const todays = st.closed.filter((t) => t.date === today);
+function TodayCard({ st, today, bestDay, topStrat }) {
+  const todays = st.closed.filter((t) => dayOf(t) === today);
   const tPnl = todays.reduce((a, t) => a + pnlOf(t), 0);
   const tW = todays.filter((t) => pnlOf(t) > 0).length, tL = todays.filter((t) => pnlOf(t) < 0).length;
   const lastDay = st.days.length ? st.days[st.days.length - 1] : null;
-  const lastTrades = lastDay ? st.closed.filter((t) => t.date === lastDay[0]).length : 0;
+  const lastTrades = lastDay ? st.closed.filter((t) => dayOf(t) === lastDay[0]).length : 0;
 
   const mis = {};
   st.closed.forEach((t) => { if (t.mistake && t.mistake !== "None") { const m = (mis[t.mistake] = mis[t.mistake] || { n: 0, pnl: 0 }); m.n++; m.pnl += pnlOf(t); } });
   const costly = Object.entries(mis).sort((a, b) => a[1].pnl - b[1].pnl)[0];
   const clean = st.closed.filter((t) => !t.mistake || t.mistake === "None").length;
   const dColor = st.discipline >= 70 ? "#10B981" : st.discipline >= 50 ? "#F59E0B" : "#F43F5E";
-  const dateChip = new Date().toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" });
+  const dateChip = new Date(today + "T00:00:00Z").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 
   const KV = ({ label, value, sub, color }) => (
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid var(--line)" }}>
@@ -2651,7 +2669,7 @@ function TodayCard({ st, bestDay, topStrat }) {
 }
 
 /* ------------------------------- tabs ------------------------------ */
-function Overview({ trades, st, cfg, onOpen, onClear, onHistory }) {
+function Overview({ trades, st, cfg, today, onOpen, onClear, onHistory }) {
   const [confirmClear, setConfirmClear] = useState(false);
   const [range, setRange] = useState("1-5");
   const [limit, setLimit] = useState(10);
@@ -2707,8 +2725,8 @@ function Overview({ trades, st, cfg, onOpen, onClear, onHistory }) {
           footer={<div style={{ marginTop: 8 }}><Spark fluid h={26} vals={eqSeries} color={st.net >= 0 ? "#10B981" : "#F43F5E"} /></div>} />
         <Kpi icon="percent" accent="#14B8A6" label="Expectancy" value={sg(st.expectancy)} color={pnlColor(st.expectancy)}
           sub={<span>Win <b className="mono" style={{ color: "var(--green)" }}>{inr(avgWinV)}</b> · Loss <b className="mono" style={{ color: "var(--red)" }}>{inr(avgLossV)}</b></span>} />
-        <Kpi icon="swap" accent="#8B5CF6" label="Avg R:R" value={st.avgRR.toFixed(2)}
-          sub={<span>Median <b className="mono" style={{ color: "var(--ink)" }}>{medianR.toFixed(2)}R</b></span>} />
+        <Kpi icon="swap" accent="#8B5CF6" label="Avg R:R" value={st.rrs.length ? st.avgRR.toFixed(2) : "–"}
+          sub={st.rrs.length ? <span>Median <b className="mono" style={{ color: "var(--ink)" }}>{medianR.toFixed(2)}R</b></span> : <span>Add a stop-loss to see it</span>} />
         <Kpi icon="flame" accent="#F59E0B" label="Best streak" value={st.bestStreak + "W"} color="var(--blue)"
           sub={<span>Now <b style={{ color: curStreak.type === "W" ? "var(--green)" : curStreak.type === "L" ? "var(--red)" : "var(--ink)" }}>{curStreak.n}{curStreak.type}</b> · Worst <b style={{ color: "var(--red)" }}>{worstLoss}L</b></span>} />
       </div>
@@ -2744,7 +2762,7 @@ function Overview({ trades, st, cfg, onOpen, onClear, onHistory }) {
         <RecentTrades trades={trades} onOpen={onOpen} onViewAll={onHistory} />
         <div style={{ display: "grid", gap: 16, alignContent: "start", minWidth: 0 }}>
           <Scorecard st={st} />
-          <TodayCard st={st} bestDay={bestDay} topStrat={topStrat} />
+          <TodayCard st={st} today={today} bestDay={bestDay} topStrat={topStrat} />
         </div>
       </div>
 
@@ -2815,12 +2833,12 @@ const HistRow = memo(function HistRow({ t, n, onOpen }) {
               return (
                 <tr key={t.id} className="row" tabIndex={0} onClick={() => onOpen(t)} onKeyDown={(e) => e.key === "Enter" && onOpen(t)}>
                   <td className="mono" style={HTD({ color: "var(--muted)", fontWeight: 600, overflow: "visible", textOverflow: "clip" }, "l")}>#{n}</td>
-                  <td className="mono" style={HTD({ color: "var(--muted)" })}>{fmtDate(t.date)} {t.time || ""}</td>
+                  <td className="mono" style={HTD({ color: "var(--muted)" })} title={dayOf(t) !== t.date ? `Closed on ${fmtDate(dayOf(t))}` : undefined}>{fmtDate(t.date)} {t.time || ""}</td>
                   <td style={HTD({})}><span className="link">{t.symbol}</span>{(t.images || []).length > 0 && <span title={`${t.images.length} screenshots`} style={{ marginLeft: 6, color: "var(--faint)", verticalAlign: "-2px" }}><Ico d={I.image} size={13} /></span>}</td>
                   <td style={HTD({})}>{t.strategy}</td>
                   <td style={HTD({})}>
                     {p == null ? <span className="tag" style={{ background: "rgba(37,99,235,.12)", color: "var(--blue)" }}>OPEN</span>
-                      : <span className="tag" style={{ background: p > 0 ? "var(--greenBg)" : "var(--redBg)", color: p > 0 ? "var(--green)" : "var(--red)" }}>{p > 0 ? "WIN" : p < 0 ? "LOSS" : "FLAT"}</span>}
+                      : <span className="tag" style={{ background: p > 0 ? "var(--greenBg)" : p < 0 ? "var(--redBg)" : "var(--track)", color: pnlColor(p) }}>{p > 0 ? "WIN" : p < 0 ? "LOSS" : "FLAT"}</span>}
                   </td>
                   <td style={HTD({ color: t.side === "BUY" ? "var(--green)" : "var(--red)" })} aria-label={t.side === "BUY" ? "Long" : "Short"} title={t.side === "BUY" ? "Long" : "Short"}><Ico d={t.side === "BUY" ? I.up : I.down} size={15} /></td>
                   <td className="mono" style={HTD(HNUM)}>{t.qty}</td>
@@ -2834,7 +2852,7 @@ const HistRow = memo(function HistRow({ t, n, onOpen }) {
               );
 });
 
-function History({ trades, cfg, onOpen }) {
+function History({ trades, cfg, today, onOpen }) {
   const [q, setQ] = useState("");
   const dq = useDeferredValue(q); // typing stays instant, the long list follows a moment later
   const [res, setRes] = useState("all");
@@ -2854,11 +2872,9 @@ function History({ trades, cfg, onOpen }) {
 
   const cutoff = useMemo(() => {
     if (period === "all") return null;
-    const d = new Date();
-    if (period === "month") return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
-    d.setDate(d.getDate() - (period === "7" ? 7 : 30));
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  }, [period]);
+    if (period === "month") return today.slice(0, 8) + "01";
+    return shiftDay(today, period === "7" ? -6 : -29); // today is one of the 7 or 30 days
+  }, [period, today]);
 
   const rows = useMemo(() => {
     const list = trades.filter((t) => {
@@ -2866,7 +2882,7 @@ function History({ trades, cfg, onOpen }) {
       if (strat !== "All" && t.strategy !== strat) return false;
       const hasMis = !!t.mistake && t.mistake !== "None";
       if (mis === "None" ? hasMis : mis === "Any" ? !hasMis : mis !== "All" && t.mistake !== mis) return false;
-      if (cutoff && t.date < cutoff) return false;
+      if (cutoff && dayOf(t) < cutoff) return false; // by the day it was closed, like the P&L
       const p = pnlOf(t);
       if (res === "win" && !(p > 0)) return false;
       if (res === "loss" && !(p < 0)) return false;
@@ -2889,7 +2905,7 @@ function History({ trades, cfg, onOpen }) {
   const bestT = useMemo(() => closedRows.reduce((a, t) => (!a || pnlOf(t) > pnlOf(a) ? t : a), null), [closedRows]);
   const worstT = useMemo(() => closedRows.reduce((a, t) => (!a || pnlOf(t) < pnlOf(a) ? t : a), null), [closedRows]);
   const perDay = useMemo(() => { const m = {}; closedRows.forEach((t) => { m[t.date] = (m[t.date] || 0) + 1; }); return Object.keys(m).sort().map((d) => m[d]).slice(-24); }, [closedRows]);
-  const eqSeries = useMemo(() => { let r = 0; return [...closedRows].sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")) || a.id - b.id).map((t) => (r += pnlOf(t))); }, [closedRows]);
+  const eqSeries = useMemo(() => { let r = 0; return [...closedRows].sort(byBooked).map((t) => (r += pnlOf(t))); }, [closedRows]);
 
   // Only the rows near the screen are built (the rest is empty space of the same height),
   // so opening the tab and scrolling cost the same whether there are 300 trades or 30,000.
@@ -3087,7 +3103,6 @@ const NOTE_ICONS = {
   edit: <path d="M4 20h4l10.5-10.5-4-4L4 16v4zM13.5 6.5l4 4" />,
   trash: <path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3" />,
 };
-const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
 /* type picker: five small pills that always fit on one line */
 function TagPicker({ value, onChange }) {
@@ -3234,7 +3249,7 @@ function Notes({ notes, setNotes, trades }) {
       .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (sort === "new" ? b.id - a.id : a.id - b.id));
   }, [notes, q, tag, sort]);
 
-  const week = notes.filter((n) => n.date >= (() => { const d = new Date(); d.setDate(d.getDate() - 6); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })()).length;
+  const week = notes.filter((n) => n.date >= istISO(6).slice(0, 10)).length;
   const counts = useMemo(() => { const m = {}; notes.forEach((n) => { const t = n.tag || "Note"; m[t] = (m[t] || 0) + 1; }); return m; }, [notes]);
   const ctl = { height: 36, borderRadius: 999, border: "1px solid var(--line)", background: "var(--card)", padding: "0 14px", fontSize: 13, color: "var(--ink)" };
 
@@ -3308,14 +3323,14 @@ function Notes({ notes, setNotes, trades }) {
         </div>
 
         {shown.map((n) =>
-          editId === n.id ? (
-            <section key={n.id} className="card" style={{ padding: "18px 20px 18px 25px", position: "relative", overflow: "hidden" }}>
+          editId != null && (editId === n.id || editId === n.was) ? (
+            <section key={n.was || n.id} className="card" style={{ padding: "18px 20px 18px 25px", position: "relative", overflow: "hidden" }}>
               <span aria-hidden="true" style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 5, background: tagColor(n.tag) }} />
               <div className="ttl" style={{ marginBottom: 12 }}>Edit note</div>
               <NoteForm compact init={{ title: n.title || "", tag: n.tag || "Market view", text: n.text, tradeId: n.tradeId == null ? "" : String(n.tradeId), pinned: !!n.pinned }} trades={trades} numById={numById} onSave={(v) => update(n.id, v)} onCancel={() => setEditId(null)} />
             </section>
           ) : (
-            <NoteCard key={n.id} n={n} trade={n.tradeId != null ? tradeById[n.tradeId] : null} num={n.tradeId != null ? numById[n.tradeId] : null} onEdit={() => setEditId(n.id)} onPin={() => togglePin(n.id)} onDelete={() => remove(n.id)} />
+            <NoteCard key={n.was || n.id} n={n} trade={n.tradeId != null ? tradeById[n.tradeId] : null} num={n.tradeId != null ? numById[n.tradeId] : null} onEdit={() => setEditId(n.id)} onPin={() => togglePin(n.id)} onDelete={() => remove(n.id)} />
           )
         )}
 
@@ -3644,16 +3659,17 @@ function periodOf(mode, sel) {
   return { key: "month:" + a.slice(0, 7), a, b, title: `${MONTHS[m - 1]} ${y}`, prev, next: shiftDay(b, 1), noun: "month", prevKey: "month:" + prev.slice(0, 7) };
 }
 
-/* the day's risk picture: loss used, trades used, and how many trades came after the loss limit was hit */
-function riskOfDay(dayTrades, risk) {
+/* the day's risk picture: loss booked, trades taken, and how many trades were closed after the loss limit was hit */
+function riskOfDay(day, dayTrades, risk) {
   if (!risk || !(risk.maxLoss > 0 || risk.maxTrades > 0)) return null;
-  const closed = dayTrades.filter((t) => t.exit != null).sort((a, b) => (a.time || "").localeCompare(b.time || "") || a.id - b.id);
+  const closed = dayTrades.filter((t) => t.exit != null && dayOf(t) === day).sort(byBooked);
+  const taken = dayTrades.filter((t) => t.date === day).length;
   let run = 0, hitAt = -1;
   closed.forEach((t, i) => { run += pnlOf(t); if (hitAt < 0 && risk.maxLoss > 0 && run <= -risk.maxLoss) hitAt = i; });
   const net = run;
   const after = hitAt >= 0 ? closed.length - 1 - hitAt : 0;
-  const over = risk.maxTrades > 0 ? Math.max(0, dayTrades.length - risk.maxTrades) : 0;
-  return { net, used: Math.max(0, -net), n: dayTrades.length, hit: hitAt >= 0, after, over, risk };
+  const over = risk.maxTrades > 0 ? Math.max(0, taken - risk.maxTrades) : 0;
+  return { net, used: Math.max(0, -net), n: taken, hit: hitAt >= 0, after, over, risk };
 }
 
 function RiskMeter({ r }) {
@@ -3757,8 +3773,7 @@ function InsightHead({ children }) {
   return <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: ".05em", textTransform: "uppercase", color: "var(--faint)", margin: "12px 0 2px" }}>{children}</div>;
 }
 
-function JournalInsights({ journal, dayInfo, rules }) {
-  const today = todayStr();
+function JournalInsights({ journal, dayInfo, rules, today }) {
   const dates = Object.keys(journal);
   const data = useMemo(() => {
     const all = { n: 0, pnl: 0 }, missed = { n: 0, pnl: 0 }, mood = {}, tag = {}, grade = {};
@@ -3978,7 +3993,7 @@ function ReviewForm({ init, onSave, noun, lastFocus }) {
 
 function PeriodView({ mode, sel, setSel, trades, st, journal, reviews, rules, onSaveReview, onOpenDay, onOpen }) {
   const p = periodOf(mode, sel);
-  const list = useMemo(() => trades.filter((t) => t.date >= p.a && t.date <= p.b), [trades, p.a, p.b]);
+  const list = useMemo(() => trades.filter((t) => dayOf(t) >= p.a && dayOf(t) <= p.b), [trades, p.a, p.b]);
   const ps = useMemo(() => computeStats(list), [list]);
   const entries = Object.keys(journal).filter((d) => d >= p.a && d <= p.b).sort();
   const days = ps.days;
@@ -4103,8 +4118,7 @@ function PeriodView({ mode, sel, setSel, trades, st, journal, reviews, rules, on
   );
 }
 
-function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview, onOpen, onNewTrade }) {
-  const today = todayStr();
+function Journal({ trades, st, journal, reviews, cfg, today, onSaveEntry, onSaveReview, onOpen, onNewTrade }) {
   const [mode, setMode] = useState("day");
   const [sel, setSel] = useState(today);
   const [view, setView] = useState(today.slice(0, 7));
@@ -4128,6 +4142,10 @@ function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview,
     return () => clearTimeout(id);
   }, [draft, dirty, flush]);
   useEffect(() => () => flush(), [flush]);
+  useEffect(() => {
+    // the entry changed on another device: show it, unless something is being typed here
+    if (!dirty && !pending.current) setDraft({ ...BLANK_ENTRY, ...(journal[sel] || {}) });
+  }, [journal, sel, dirty]);
 
   const edit = (k, v) => {
     setDraft((d) => { const n = { ...d, [k]: v }; pending.current = { date: sel, entry: n }; return n; });
@@ -4145,7 +4163,8 @@ function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview,
   const dayInfo = useMemo(() => {
     const m = {};
     st.closed.forEach((t) => {
-      const d = (m[t.date] = m[t.date] || { pnl: 0, n: 0, w: 0, l: 0 });
+      const day = dayOf(t);
+      const d = (m[day] = m[day] || { pnl: 0, n: 0, w: 0, l: 0 });
       const p = pnlOf(t);
       d.pnl += p; d.n++;
       if (p > 0) d.w++; else if (p < 0) d.l++;
@@ -4157,15 +4176,16 @@ function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview,
     [...trades].sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")) || a.id - b.id).forEach((t, i) => { m[t.id] = i + 1; });
     return m;
   }, [trades]);
-  const dayTrades = useMemo(() => trades.filter((t) => t.date === sel).sort((a, b) => (a.time || "").localeCompare(b.time || "") || a.id - b.id), [trades, sel]);
+  // trades taken on this day, plus older ones that were closed on it
+  const dayTrades = useMemo(() => trades.filter((t) => t.date === sel || dayOf(t) === sel).sort((a, b) => (a.time || "").localeCompare(b.time || "") || a.id - b.id), [trades, sel]);
   const info = dayInfo[sel];
-  const risk = riskOfDay(dayTrades, cfg.risk);
-  const openCount = dayTrades.filter((t) => t.exit == null).length;
+  const risk = riskOfDay(sel, dayTrades, cfg.risk);
+  const closedToday = dayTrades.filter((t) => t.exit != null && dayOf(t) === sel);
+  const openCount = dayTrades.length - closedToday.length; // still open when this day ended
   const lastTradingDay = st.days.length ? st.days[st.days.length - 1][0] : null;
-  const closedToday = dayTrades.filter((t) => t.exit != null);
   const best = closedToday.reduce((a, t) => (!a || pnlOf(t) > pnlOf(a) ? t : a), null);
   const worst = closedToday.reduce((a, t) => (!a || pnlOf(t) < pnlOf(a) ? t : a), null);
-  const fees = dayTrades.reduce((a, t) => a + (t.fee || 0), 0);
+  const fees = closedToday.reduce((a, t) => a + (t.fee || 0), 0);
   const done = rules.filter((r) => (draft.rules || {})[r]).length;
   const saved = !!journal[sel];
   const status = dirty ? ["Saving…", "var(--faint)"] : saved ? ["Saved", "#10B981"] : ["No entry yet", "var(--faint)"];
@@ -4175,7 +4195,7 @@ function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview,
   const addSummary = () => {
     const lines = dayTrades.map((t) => {
       const p = pnlOf(t);
-      return `#${numById[t.id]} ${t.symbol} · ${t.strategy} · ${p == null ? "open" : sg(p)}${t.mistake && t.mistake !== "None" ? " · " + t.mistake : ""}`;
+      return `#${numById[t.id]} ${t.symbol} · ${t.strategy} · ${p == null ? "open" : dayOf(t) !== sel ? `closed ${fmtDate(dayOf(t))}` : sg(p)}${t.mistake && t.mistake !== "None" ? " · " + t.mistake : ""}`;
     });
     const base = (draft.review || "").replace(/\s*$/, "");
     edit("review", (base ? base + "\n\n" : "") + lines.join("\n") + "\n");
@@ -4194,7 +4214,7 @@ function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview,
       {/* left: calendar, insights, entries */}
       <div style={{ display: "grid", gap: 16, minWidth: 0, order: split ? 0 : 1 }}>
         <JournalCalendar view={view} setView={setView} sel={sel} today={today} onPick={pick} dayInfo={dayInfo} journal={journal} range={range} />
-        <JournalInsights journal={journal} dayInfo={dayInfo} rules={rules} />
+        <JournalInsights journal={journal} dayInfo={dayInfo} rules={rules} today={today} />
         <JournalEntries journal={journal} dayInfo={dayInfo} sel={sel} onPick={openDay} />
       </div>
 
@@ -4252,7 +4272,7 @@ function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview,
                       return (
                         <div key={t.id} role="row" className="rt-row" tabIndex={0} onClick={() => onOpen(t)} onKeyDown={(e) => e.key === "Enter" && onOpen(t)}
                           style={{ display: "grid", gridTemplateColumns: ROWG, gap: 12, alignItems: "center", height: 50, padding: "0 22px", borderTop: "1px solid var(--line)", cursor: "pointer" }}>
-                          <span className="mono" style={{ fontSize: 12, color: "var(--muted)" }}>{t.time || "–"}</span>
+                          <span className="mono" title={t.date !== sel ? `Entered on ${fmtDate(t.date)}` : undefined} style={{ fontSize: 12, color: "var(--muted)" }}>{t.date !== sel ? fmtDate(t.date).slice(0, 5) : t.time || "–"}</span>
                           <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                             <StockBadge name={stockOf(t.symbol)} />
                             <span style={{ fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.symbol}</span>
@@ -4261,7 +4281,9 @@ function Journal({ trades, st, journal, reviews, cfg, onSaveEntry, onSaveReview,
                           </span>
                           <span style={{ fontSize: 12, color: hasM ? "var(--red)" : "var(--muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{t.strategy}{hasM ? ` · ${t.mistake}` : ""}</span>
                           <StatusTag t={t} />
-                          <b className="mono" style={{ fontSize: 13.5, textAlign: "right", color: pnlColor(p) }}>{p == null ? "–" : sg(p)}</b>
+                          {p != null && dayOf(t) !== sel
+                            ? <span className="mono" title={`${sg(p)}, counted on the day it was closed`} style={{ fontSize: 12, textAlign: "right", color: "var(--muted)" }}>on {fmtDate(dayOf(t))}</span>
+                            : <b className="mono" style={{ fontSize: 13.5, textAlign: "right", color: pnlColor(p) }}>{p == null ? "–" : sg(p)}</b>}
                         </div>
                       );
                     })}
@@ -4687,17 +4709,17 @@ function BackupPane({ state, onRestore, onBackedUp }) {
   const tradesCsv = () => {
     const num = {};
     [...trades].sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")) || a.id - b.id).forEach((t, i) => { num[t.id] = i + 1; });
-    const rows = [["No", "Date", "Time", "Symbol", "Market", "Side", "Qty", "Closed qty", "Entry", "Exit", "Stop", "Target", "Charges", "Net P&L", "Return %", "R multiple", "Strategy", "Emotion", "Mistake", "Notes"]];
+    const rows = [["No", "Date", "Time", "Symbol", "Market", "Side", "Qty", "Closed qty", "Entry", "Exit", "Stop", "Target", "Charges", "Net P&L", "Return %", "R multiple", "Strategy", "Emotion", "Mistake", "Notes", "Closed on"]];
     [...trades].sort((a, b) => num[a.id] - num[b.id]).forEach((t) => {
       const p = pnlOf(t), pc = pctOf(t), rr = rrOf(t);
       rows.push([num[t.id], t.date, t.time || "", t.symbol, t.market || "", t.side === "BUY" ? "Long" : "Short", t.qty, cqOf(t), t.entry, t.exit == null ? "" : t.exit, t.stop == null ? "" : t.stop, t.target == null ? "" : t.target,
-        t.fee || 0, p == null ? "" : Math.round(p * 100) / 100, pc == null ? "" : pc.toFixed(2), rr == null ? "" : rr.toFixed(2), t.strategy || "", t.emotion || "", t.mistake || "", t.notes || ""]);
+        t.fee || 0, p == null ? "" : Math.round(p * 100) / 100, pc == null ? "" : pc.toFixed(2), rr == null ? "" : rr.toFixed(2), t.strategy || "", t.emotion || "", t.mistake || "", t.notes || "", t.exit == null ? "" : dayOf(t)]);
     });
     downloadFile(`trades-${stamp}.csv`, toCsv(rows), "text/csv;charset=utf-8");
   };
   const journalCsv = () => {
     const day = {};
-    trades.forEach((t) => { if (t.exit == null) return; const d = (day[t.date] = day[t.date] || { pnl: 0, n: 0 }); d.pnl += pnlOf(t); d.n++; });
+    trades.forEach((t) => { if (t.exit == null) return; const k = dayOf(t), d = (day[k] = day[k] || { pnl: 0, n: 0 }); d.pnl += pnlOf(t); d.n++; });
     const rules = cfg.rules || [];
     const rows = [["Date", "Net P&L", "Trades", "Grade", "Mood", "Energy", "Day type", "Rules followed", "Only planned setups", "Plan", "Review", "Lesson", "Screenshots"]];
     Object.keys(journal).sort().forEach((d) => {
@@ -4855,6 +4877,14 @@ const JournalM = memo(Journal);
 const BACKUP_KEY = "trade-journal-pro-last-backup";
 const EMPTY_REMOTE = () => ({ trades: [], notes: [], journal: {}, reviews: {}, cfg: normCfg(null), lastBackup: null });
 let tempIdSeq = 0;
+const REFRESH_MS = 60000; // how often the open page asks the server for changes made elsewhere
+/* content of a record, whatever order its fields are in; "updated" and "was" exist only on this page */
+const sameRecord = (a, b) => {
+  const text = (v) => JSON.stringify(v, (k, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([f]) => f !== "updated" && f !== "was").sort(([p], [q]) => (p < q ? -1 : 1))) : x));
+  return a === b || text(a) === text(b);
+};
+/* what the server is known to have, record by record */
+const serverCopy = (s) => ({ trades: new Map(s.trades.map((t) => [t.id, t])), notes: new Map(s.notes.map((n) => [n.id, n])), journal: { ...s.journal }, reviews: { ...s.reviews }, cfg: s.cfg });
 
 /* Props:
    io            optional server adapter; when given, data is loaded from and saved to it instead of this browser
@@ -4867,9 +4897,14 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
   const stateRef = useRef(state);
   const [phase, setPhase] = useState(remote ? "loading" : "ready"); // loading | ready | error
   const [loadErr, setLoadErr] = useState("");
-  const [pending, setPending] = useState(0);
-  const [syncErr, setSyncErr] = useState(null); // { message, retry }
-  const queue = useRef(Promise.resolve());
+  const [saving, setSaving] = useState(false);
+  const [syncErr, setSyncErr] = useState(null); // { message, temporary }
+  const [syncedAt, setSyncedAt] = useState(null); // last time this page and the server agreed
+  const [today, setToday] = useState(todayStr);
+  const onServer = useRef(null); // see serverCopy
+  const syncing = useRef(false);
+  const failing = useRef(null);  // same as syncErr, readable from timers
+  const changeNo = useRef(0);    // counts changes made on this page, to notice one made while saving or refreshing
   const idMap = useRef({});
   const resolveId = (id) => (idMap.current[id] != null ? idMap.current[id] : id);
 
@@ -4880,55 +4915,71 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
     setState(next);
   }, []);
 
-  // run server writes one after another, so a create always finishes before an edit of the same record
-  const enqueue = useCallback((work) => {
-    setPending((n) => n + 1);
-    const run = () => work().then(
-      () => setSyncErr(null),
-      (e) => {
-        const d = e && e.response && e.response.data;
-        const msg = (d && (typeof d.detail === "string" ? d.detail : d.message)) || (e && e.message) || "Network error";
-        setSyncErr({ message: msg, retry: () => { setSyncErr(null); enqueue(work); } });
-      },
-    ).finally(() => setPending((n) => n - 1));
-    queue.current = queue.current.then(run, run);
-  }, []);
-
-  // write the difference between two states to the server
-  const syncDiff = useCallback(async (prev, next) => {
-    const byId = (list) => { const m = new Map(); list.forEach((x) => m.set(x.id, x)); return m; };
-    const pT = byId(prev.trades), nT = byId(next.trades);
-    const removedT = prev.trades.filter((t) => !nT.has(t.id));
-    const keptAny = prev.trades.some((t) => nT.has(t.id));
-    if (removedT.length > 1 && !keptAny) await io.clearTrades();
-    else for (const t of removedT) await io.deleteTrade({ ...t, id: resolveId(t.id) });
-    for (const t of next.trades) {
-      const old = pT.get(t.id);
-      if (old === t) continue;
-      const realId = old ? resolveId(t.id) : null;
-      const saved = await io.saveTrade({ ...t, id: realId }, old ? { ...old, id: realId } : null);
-      if (saved && saved.id !== t.id) idMap.current[t.id] = saved.id;
-      if (saved) internal((s) => ({ ...s, trades: s.trades.map((x) => (x.id === t.id || x.id === saved.id ? saved : x)) }));
-    }
-    const pN = byId(prev.notes), nN = byId(next.notes);
-    for (const n of prev.notes) if (!nN.has(n.id)) await io.deleteNote({ ...n, id: resolveId(n.id) });
-    for (const n of next.notes) {
-      const old = pN.get(n.id);
-      if (old === n) continue;
-      const realId = old ? resolveId(n.id) : null;
-      const saved = await io.saveNote({ ...n, id: realId, tradeId: n.tradeId == null ? null : resolveId(n.tradeId) }, old || null);
-      if (saved && saved.id !== n.id) {
-        idMap.current[n.id] = saved.id;
-        internal((s) => ({ ...s, notes: s.notes.map((x) => (x.id === n.id ? { ...x, id: saved.id } : x)) }));
+  // Write every record that differs between this page and the server. A record is ticked off only after the server
+  // accepted it, so a failed save stays due and trying again never creates a second copy of the ones that went through.
+  const syncPass = useCallback(async () => {
+    const have = onServer.current, want = stateRef.current;
+    let failed = null;
+    const step = async (work) => {
+      try { await work(); } catch (e) {
+        failed = failed || e;
+        // server not reachable or overloaded: stop here. Anything else concerns this record only.
+        if (!e || !e.status || [401, 429, 502, 503, 504].includes(e.status)) throw e;
       }
+    };
+    const wantT = new Set(want.trades.map((t) => t.id)), wantN = new Set(want.notes.map((n) => n.id));
+    const gone = [...have.trades.values()].filter((t) => !wantT.has(t.id));
+    if (gone.length > 1 && gone.length === have.trades.size) await step(async () => { await io.clearTrades(); have.trades.clear(); });
+    else for (const t of gone) await step(async () => { await io.deleteTrade(t); have.trades.delete(t.id); });
+    for (const t of want.trades) {
+      const old = have.trades.get(t.id);
+      if (old === t) continue;
+      await step(async () => {
+        const saved = await io.saveTrade(t, old || null);
+        have.trades.delete(t.id);
+        have.trades.set(saved.id, saved);
+        if (saved.id !== t.id) idMap.current[t.id] = saved.id;
+        // an edit made while this was being saved stays on screen and is sent in the next pass
+        internal((s) => ({ ...s, trades: s.trades.map((x) => (x === t ? saved : x.id === t.id ? { ...x, id: saved.id, _srv: saved._srv } : x)) }));
+      });
+    }
+    for (const n of [...have.notes.values()]) if (!wantN.has(n.id)) await step(async () => { await io.deleteNote(n); have.notes.delete(n.id); });
+    for (const n of want.notes) {
+      const old = have.notes.get(n.id);
+      if (old === n) continue;
+      const tradeId = n.tradeId == null ? null : resolveId(n.tradeId);
+      if (tradeId < 0 && wantT.has(tradeId)) continue; // its trade is not saved yet, so the note waits for it
+      await step(async () => {
+        const saved = { ...(await io.saveNote({ ...n, tradeId }, old || null)) };
+        if (saved.id !== n.id) saved.was = n.id;
+        have.notes.delete(n.id);
+        have.notes.set(saved.id, saved);
+        internal((s) => ({ ...s, notes: s.notes.map((x) => (x === n ? saved : x.id === n.id ? { ...x, id: saved.id, was: saved.was } : x)) }));
+      });
     }
     for (const [field, put] of [["journal", io.putDay], ["reviews", io.putReview]]) {
-      const a = prev[field] || {}, b = next[field] || {};
-      for (const k of Object.keys(a)) if (!(k in b)) await put(k, null, a[k]);
-      for (const k of Object.keys(b)) if (a[k] !== b[k]) await put(k, b[k], a[k] || null);
+      const a = have[field], b = want[field] || {};
+      for (const k of Object.keys(a)) if (!(k in b)) await step(async () => { await put(k, null, a[k]); delete a[k]; });
+      for (const k of Object.keys(b)) if (a[k] !== b[k]) await step(async () => { await put(k, b[k], a[k] || null); a[k] = b[k]; });
     }
-    if (prev.cfg !== next.cfg) await io.saveSettings(next.cfg, prev.cfg);
-  }, [io, internal]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (have.cfg !== want.cfg) await step(async () => { await io.saveSettings(want.cfg, have.cfg); have.cfg = want.cfg; });
+    return failed;
+  }, [io, internal]);
+
+  const sync = useCallback(async () => {
+    if (syncing.current || !onServer.current) return; // a running save picks up newer changes itself
+    syncing.current = true;
+    setSaving(true);
+    let failed = null, seen;
+    try {
+      do { seen = changeNo.current; failed = await syncPass(); } while (seen !== changeNo.current);
+    } catch (e) { failed = e; }
+    syncing.current = false;
+    failing.current = failed ? { message: (failed && failed.message) || "Network error", temporary: !failed.status || failed.status >= 500 || failed.status === 429 } : null;
+    setSyncErr(failing.current);
+    setSaving(false);
+    if (!failed) setSyncedAt(Date.now());
+  }, [syncPass]);
 
   // apply a change made by the user; in server mode it is also written to the server
   const update = useCallback((fn) => {
@@ -4937,8 +4988,8 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
     if (next === prev) return;
     stateRef.current = next;
     setState(next);
-    if (remote) enqueue(() => syncDiff(prev, next));
-  }, [remote, enqueue, syncDiff]);
+    if (remote) { changeNo.current += 1; sync(); }
+  }, [remote, sync]);
   const newTradeId = (s) => (remote ? -(Date.now() * 100 + (++tempIdSeq % 100)) : Math.max(0, ...s.trades.map((t) => t.id)) + 1);
 
   const load = useCallback(() => {
@@ -4950,23 +5001,72 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
       try { lastBackup = Number(window.localStorage.getItem(BACKUP_KEY)) || null; } catch (e) { /* storage unavailable */ }
       const next = { trades: d.trades || [], notes: d.notes || [], journal: d.journal || {}, reviews: d.reviews || {}, cfg: normCfg(d.cfg), lastBackup };
       idMap.current = {};
+      onServer.current = serverCopy(next);
+      failing.current = null;
+      setSyncErr(null);
+      setSyncedAt(Date.now());
       stateRef.current = next;
       setState(next);
       setDataVer((v) => v + 1);
       setPhase("ready");
     }, (e) => {
-      setLoadErr((e && e.response && e.response.status === 401) ? "Your session has expired. Please log in again." : "Could not load your journal from the server. Check your connection and try again.");
+      setLoadErr((e && e.status === 401) ? "Your session has expired. Please log in again." : "Could not load your journal from the server. Check your connection and try again.");
       setPhase("error");
     });
   }, [remote, io]);
   useEffect(() => { load(); }, [load]);
+
+  // Quietly pick up changes made on another device or tab. Records that did not change keep their identity, so nothing
+  // is redrawn for them, and the result is dropped when something was changed here in the meantime.
+  const refreshing = useRef(false);
+  const refresh = useCallback(async () => {
+    if (syncing.current || refreshing.current || failing.current || !onServer.current) return;
+    refreshing.current = true;
+    const at = changeNo.current;
+    try {
+      const d = await io.load();
+      if (syncing.current || at !== changeNo.current) return;
+      const cur = stateRef.current;
+      const list = (now, fresh) => {
+        const byId = new Map(now.map((x) => [x.id, x]));
+        const out = fresh.map((x) => { const o = byId.get(x.id); return !o ? x : sameRecord(o, x) ? o : o.was ? { ...x, was: o.was } : x; });
+        return out.length === now.length && out.every((x) => byId.get(x.id) === x) ? now : out;
+      };
+      const dict = (now, fresh) => {
+        const out = Object.fromEntries(Object.entries(fresh).map(([k, v]) => [k, k in now && sameRecord(now[k], v) ? now[k] : v]));
+        const keys = Object.keys(out);
+        return keys.length === Object.keys(now).length && keys.every((k) => now[k] === out[k]) ? now : out;
+      };
+      const cfg = normCfg(d.cfg);
+      const next = { ...cur, trades: list(cur.trades, d.trades), notes: list(cur.notes, d.notes), journal: dict(cur.journal, d.journal), reviews: dict(cur.reviews, d.reviews), cfg: sameRecord(cur.cfg, cfg) ? cur.cfg : cfg };
+      onServer.current = serverCopy(next);
+      if (["trades", "notes", "journal", "reviews", "cfg"].some((k) => next[k] !== cur[k])) internal(next);
+      setSyncedAt(Date.now());
+    } catch (e) { /* keep what is on screen; the next try is a minute away */ } finally { refreshing.current = false; }
+  }, [io, internal]);
   useEffect(() => {
-    if (!remote) return undefined;
-    // warn before leaving while changes are still being saved
-    const h = (e) => { if (pending > 0) { e.preventDefault(); e.returnValue = ""; } };
+    // runs while the page is visible: new day at midnight, unsaved changes again after a dropped connection, fresh data
+    let last = Date.now();
+    const tick = (age) => {
+      setToday(todayStr());
+      if (!remote || document.visibilityState !== "visible" || Date.now() - last < age) return;
+      last = Date.now();
+      if (failing.current) { if (failing.current.temporary) sync(); } else refresh();
+    };
+    const id = setInterval(() => tick(REFRESH_MS), 5000);
+    const back = () => tick(5000);
+    window.addEventListener("focus", back);
+    window.addEventListener("online", back);
+    document.addEventListener("visibilitychange", back);
+    return () => { clearInterval(id); window.removeEventListener("focus", back); window.removeEventListener("online", back); document.removeEventListener("visibilitychange", back); };
+  }, [remote, sync, refresh]);
+  useEffect(() => {
+    if (!remote || !(saving || syncErr)) return undefined;
+    // warn before leaving while a change is not on the server yet
+    const h = (e) => { e.preventDefault(); e.returnValue = ""; };
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
-  }, [remote, pending]);
+  }, [remote, saving, syncErr]);
   const [tab, setTab] = useState("overview");
   const [mounted, setMounted] = useState({ overview: true });
   const [, startTransition] = useTransition();
@@ -5103,16 +5203,16 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
   const todayRisk = useMemo(() => {
     const r = cfg.risk || {};
     if (!(r.maxLoss > 0 || r.maxTrades > 0)) return null;
-    const d = todayStr();
-    const ts = trades.filter((t) => t.date === d);
-    const net = ts.filter((t) => t.exit != null).reduce((a, t) => a + pnlOf(t), 0);
+    const ts = trades.filter((t) => t.date === today); // trades taken today; the loss counts everything closed today
+    const net = trades.filter((t) => t.exit != null && dayOf(t) === today).reduce((a, t) => a + pnlOf(t), 0);
     const lossHit = r.maxLoss > 0 && net <= -r.maxLoss;
     const countHit = r.maxTrades > 0 && ts.length >= r.maxTrades;
     const near = !lossHit && !countHit && r.maxLoss > 0 && net <= -0.8 * r.maxLoss;
     return lossHit || countHit || near ? { net, n: ts.length, lossHit, countHit, near, r } : null;
-  }, [trades, cfg.risk]);
+  }, [trades, cfg.risk, today]);
 
-  const saveTrade = (data, id, again) => {
+  const saveTrade = (data, formId, again) => {
+    const id = formId && resolveId(formId); // the trade may have received its server id while the form was open
     update((s) => id
       ? { ...s, trades: s.trades.map((t) => (t.id === id ? { ...t, ...data } : t)) }
       : { ...s, trades: [...s.trades, { ...data, id: newTradeId(s) }] });
@@ -5120,7 +5220,7 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
     setModal(again ? { type: "trade", k: Date.now(), draft: { date: data.date, side: data.side, strategy: data.strategy, emotion: data.emotion } } : null);
   };
   const duplicateTrade = (t) => setModal({ type: "trade", k: Date.now(), draft: { ...t, exit: null, cq: null, fee: 0, feeAuto: false, legs: undefined, notes: "", mistake: "None", images: [] } });
-  const delTrade = (id) => { update((s) => ({ ...s, trades: s.trades.filter((t) => t.id !== id) })); setModal(null); };
+  const delTrade = (id) => { update((s) => ({ ...s, trades: s.trades.filter((t) => t.id !== resolveId(id)) })); setModal(null); };
 
   const tabs = [["overview", "Overview", I.grid], ["history", "Trade history", I.book], ["journal", "Journal", I.calendar], ["notes", "Notes", I.file]];
 
@@ -5162,8 +5262,10 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
             ))}
           </div>
           <div className="tj-actions" style={{ display: "flex", gap: 10, padding: "8px 0", alignItems: "center" }}>
-            {remote && (pending > 0 || syncErr) && (
-              <span role="status" style={{ fontSize: 12, fontWeight: 600, color: syncErr ? "var(--red)" : "var(--muted)", whiteSpace: "nowrap" }}>{syncErr ? "Not saved" : "Saving…"}</span>
+            {remote && phase === "ready" && (
+              <span role="status" className={saving || syncErr ? undefined : "tj-synced"} title="Changes made on another device appear here within a minute" style={{ fontSize: 12, fontWeight: 600, color: syncErr ? "var(--red)" : "var(--muted)", whiteSpace: "nowrap" }}>
+                {saving ? "Saving…" : syncErr ? "Not saved" : syncedAt ? `Updated ${new Date(syncedAt).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" })}` : ""}
+              </span>
             )}
             <button className="btn" onClick={() => setModal({ type: "setup" })}><Ico d={I.target} size={16} />Setup</button>
             <button className="btn" onClick={() => setModal({ type: "backup" })} style={{ position: "relative" }} title={needsBackup ? "No backup in the last 7 days" : "Backup and import"}>
@@ -5188,8 +5290,8 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
           <div role="alert" style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 18px", borderRadius: 16, marginBottom: 18, background: "var(--redBg)", border: "1px solid rgba(244,63,94,.4)", color: "var(--red)", fontSize: 13.5, fontWeight: 600, flexWrap: "wrap" }}>
             <Ico d={I.alert} size={20} />
             <span style={{ flex: "1 1 260px", lineHeight: 1.45 }}>A change could not be saved to the server ({syncErr.message}). It is still shown here.</span>
-            <button className="btn" style={{ height: 32 }} onClick={syncErr.retry}>Try again</button>
-            <button className="btn" style={{ height: 32 }} onClick={load}>Reload from server</button>
+            <button className="btn" style={{ height: 32 }} disabled={saving} onClick={sync}>Try again</button>
+            <button className="btn" style={{ height: 32 }} disabled={saving} onClick={load}>Reload from server</button>
           </div>
         )}
         {(loadNote.damaged > 0 || loadNote.rescued) && (
@@ -5218,9 +5320,9 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
           </div>
         )}
         {[
-          ["overview", <OverviewM key="o" trades={trades} st={st} cfg={cfg} onOpen={openTrade} onClear={clearTrades} onHistory={goHistory} />],
-          ["history", <HistoryM key="h" trades={trades} cfg={cfg} onOpen={openTrade} />],
-          ["journal", <JournalM key={"j" + dataVer} trades={trades} st={st} journal={journal} reviews={reviews} cfg={cfg} onSaveEntry={saveEntry} onSaveReview={saveReview} onOpen={openTrade} onNewTrade={newTradeOn} />],
+          ["overview", <OverviewM key="o" trades={trades} st={st} cfg={cfg} today={today} onOpen={openTrade} onClear={clearTrades} onHistory={goHistory} />],
+          ["history", <HistoryM key="h" trades={trades} cfg={cfg} today={today} onOpen={openTrade} />],
+          ["journal", <JournalM key={"j" + dataVer} trades={trades} st={st} journal={journal} reviews={reviews} cfg={cfg} today={today} onSaveEntry={saveEntry} onSaveReview={saveReview} onOpen={openTrade} onNewTrade={newTradeOn} />],
           ["notes", <NotesM key="n" notes={notes} setNotes={setNotes} trades={trades} />],
         ].map(([k, node]) => (
           <div key={k} id={`panel-${k}`} role="tabpanel" aria-labelledby={`tab-${k}`} hidden={tab !== k} style={{ display: tab === k && phase === "ready" ? "block" : "none" }}>

@@ -10,14 +10,16 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 
 from app.api.routes.auth import get_current_user
+from app.core.timeframes import IST
 from app.db import models
 from app.db.session import get_sessionmaker
 
@@ -37,7 +39,7 @@ class LegIn(BaseModel):
     action: Literal["BUY", "SELL"]
     datetime: datetime
     qty: int = Field(gt=0)
-    price: float = Field(gt=0)
+    price: float = Field(ge=0)  # 0 only for an option that expired worthless, see TradeIn
     fee: float = Field(0.0, ge=0)
 
 
@@ -64,6 +66,13 @@ class TradeIn(BaseModel):
             if len(s) > 60:
                 raise ValueError("each item max 60 chars")
         return v
+
+    @model_validator(mode="after")
+    def _check_zero_price(self):
+        entry = "BUY" if self.direction == "LONG" else "SELL"
+        if any(l.price == 0 and (self.market != "OPTION" or l.action == entry) for l in self.legs):
+            raise ValueError("Price must be above 0 (only an option can be closed at 0)")
+        return self
 
 
 class NoteIn(BaseModel):
@@ -232,41 +241,79 @@ def _insert_legs(s, trade_id: int, legs_in: list[LegIn]) -> list[models.JournalL
 
 # ── Stats helpers ─────────────────────────────────────────────────────────────
 
-def _compute_stats(trades: list, legs_by_trade: dict[int, list]) -> dict:
-    computed = [
-        (t, *_pnl_status(t.direction, legs_by_trade.get(t.id, [])))
-        for t in trades
-    ]
-    wins_pnl   = [pnl for _, pnl, st in computed if st == "WIN"]
-    losses_pnl = [pnl for _, pnl, st in computed if st == "LOSS"]
-    flat_count = sum(1 for _, _, st in computed if st == "FLAT")
-    open_count = sum(1 for _, _, st in computed if st == "OPEN")
-    total      = len(computed)
+def _ist(dt: datetime) -> datetime:
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).astimezone(IST)
 
-    net_pnl       = round(sum(wins_pnl) + sum(losses_pnl), 2)
-    closed        = len(wins_pnl) + len(losses_pnl)
+
+def _booked_at(trade, legs: list) -> datetime:
+    """When the trade's P&L was booked (IST): its last exit, or the entry while it is
+    open. Never created_at: trades are often logged days after they were taken."""
+    entry = "BUY" if trade.direction == "LONG" else "SELL"
+    exits = [l.occurred_at for l in legs if l.action != entry]
+    if exits:
+        return _ist(max(exits))
+    return _ist(min((l.occurred_at for l in legs), default=trade.created_at))
+
+
+def _realised(trade, legs: list) -> tuple[float | None, float | None]:
+    """(net P&L, R multiple) of the quantity closed so far, as the journal page counts
+    it: a partly closed trade books the part that was closed. (None, None) while open."""
+    long = trade.direction == "LONG"
+    entry = [l for l in legs if (l.action == "BUY") == long]
+    exit_ = [l for l in legs if (l.action == "BUY") != long]
+    eq, xq = sum(l.qty for l in entry), sum(l.qty for l in exit_)
+    if not eq or not xq:
+        return None, None
+    entry_avg = sum(l.qty * l.price for l in entry) / eq
+    exit_avg = sum(l.qty * l.price for l in exit_) / xq
+    pnl = (exit_avg - entry_avg) * xq * (1 if long else -1) - sum(l.fee for l in legs)
+    risk = abs(entry_avg - trade.stop_loss) * xq if trade.stop_loss is not None else 0
+    return round(pnl, 2), (pnl / risk if risk else None)
+
+
+def _compute_stats(trades: list, legs_by_trade: dict[int, list]) -> dict:
+    """Same definitions as the journal page: win rate and expectancy are per closed
+    trade (break-even ones included), days are the IST day a trade was closed."""
+    rows = []
+    for t in trades:
+        legs = legs_by_trade.get(t.id, [])
+        pnl, r = _realised(t, legs)
+        st = "OPEN" if pnl is None else "WIN" if pnl > 0 else "LOSS" if pnl < 0 else "FLAT"
+        rows.append((_booked_at(t, legs), t, pnl, st, r))
+    rows.sort(key=lambda x: (x[0], x[1].id))
+    computed = [(t, pnl, st) for _, t, pnl, st, _ in rows]
+
+    closed_pnl = [pnl for _, pnl, _ in computed if pnl is not None]
+    wins_pnl   = [p for p in closed_pnl if p > 0]
+    losses_pnl = [p for p in closed_pnl if p < 0]
+    closed     = len(closed_pnl)
+    flat_count = closed - len(wins_pnl) - len(losses_pnl)
+    total      = len(computed)
+    open_count = total - closed
+
+    net_pnl       = round(sum(closed_pnl), 2)
     win_rate      = round(len(wins_pnl) * 100 / closed, 2) if closed else 0
-    gross_profit  = sum(wins_pnl)
     gross_loss    = abs(sum(losses_pnl))
-    profit_factor = round(gross_profit / gross_loss, 2) if gross_loss else None
-    avg_win       = sum(wins_pnl) / len(wins_pnl) if wins_pnl else 0
-    avg_loss      = sum(losses_pnl) / len(losses_pnl) if losses_pnl else 0
-    expectancy    = round(win_rate / 100 * avg_win + (1 - win_rate / 100) * avg_loss, 2) if closed else 0
+    profit_factor = round(sum(wins_pnl) / gross_loss, 2) if gross_loss else None
+    expectancy    = round(net_pnl / closed, 2) if closed else 0
+    rrs           = [r for *_, r in rows if r is not None]
+    avg_rr        = round(sum(rrs) / len(rrs), 2) if rrs else None
+    clean         = sum(1 for t, pnl, _ in computed if pnl is not None and not t.mistakes)
+    discipline    = round(clean * 100 / closed, 2) if closed else None
 
     best_streak = cur = 0
-    for _, _, st in sorted(computed, key=lambda x: x[0].created_at):
-        if st == "WIN":
-            cur += 1
-            best_streak = max(best_streak, cur)
-        else:
-            cur = 0
+    for _, _, st in computed:
+        if st == "OPEN":
+            continue
+        cur = cur + 1 if st == "WIN" else 0
+        best_streak = max(best_streak, cur)
 
     # Daily PNL + equity curve
     daily: dict[str, float] = {}
-    for t, pnl, _ in computed:
+    for booked, _, pnl, _, _ in rows:
         if pnl is None:
             continue
-        d = t.created_at.date().isoformat()
+        d = booked.date().isoformat()
         daily[d] = round(daily.get(d, 0.0) + pnl, 2)
     running, equity_curve = 0.0, []
     for d in sorted(daily):
@@ -278,15 +325,16 @@ def _compute_stats(trades: list, legs_by_trade: dict[int, list]) -> dict:
     strat: dict[str, Any] = {}
     for t, pnl, st in computed:
         for tag in (t.tags or ["Unknown"]):
-            b = strat.setdefault(tag, {"trades": 0, "wins": 0, "pnl": 0.0})
+            b = strat.setdefault(tag, {"trades": 0, "closed": 0, "wins": 0, "pnl": 0.0})
             b["trades"] += 1
             if st == "WIN":
                 b["wins"] += 1
             if pnl is not None:
+                b["closed"] += 1
                 b["pnl"] = round(b["pnl"] + pnl, 2)
     strategy_perf = sorted(
         [{"strategy": k, "trades": v["trades"], "wins": v["wins"],
-          "winRate": round(v["wins"] * 100 / v["trades"], 2), "netPnl": v["pnl"]}
+          "winRate": round(v["wins"] * 100 / v["closed"], 2) if v["closed"] else 0, "netPnl": v["pnl"]}
          for k, v in strat.items()],
         key=lambda x: -x["trades"],
     )
@@ -295,13 +343,15 @@ def _compute_stats(trades: list, legs_by_trade: dict[int, list]) -> dict:
     emo: dict[str, Any] = {}
     for t, _, st in computed:
         e = t.emotion or "Unknown"
-        b = emo.setdefault(e, {"trades": 0, "wins": 0})
+        b = emo.setdefault(e, {"trades": 0, "closed": 0, "wins": 0})
         b["trades"] += 1
+        if st != "OPEN":
+            b["closed"] += 1
         if st == "WIN":
             b["wins"] += 1
     emotion_perf = sorted(
         [{"emotion": k, "trades": v["trades"], "wins": v["wins"],
-          "winRate": round(v["wins"] * 100 / v["trades"], 2)}
+          "winRate": round(v["wins"] * 100 / v["closed"], 2) if v["closed"] else 0}
          for k, v in emo.items()],
         key=lambda x: -x["trades"],
     )
@@ -327,9 +377,9 @@ def _compute_stats(trades: list, legs_by_trade: dict[int, list]) -> dict:
             "winRate": win_rate,
             "profitFactor": profit_factor,
             "expectancy": expectancy,
-            "avgRR": None,           # requires per-trade risk; omitted for now
+            "avgRR": avg_rr,         # trades with a stop-loss only
             "bestStreak": best_streak,
-            "disciplineScore": None, # subjective; omitted for now
+            "disciplineScore": discipline,  # % of closed trades without a mistake
         },
         "equityCurve": equity_curve,
         "dailyPnl": daily_pnl,
@@ -337,6 +387,14 @@ def _compute_stats(trades: list, legs_by_trade: dict[int, list]) -> dict:
         "emotionPerformance": emotion_perf,
         "mistakeFrequency": mistake_freq,
     }
+
+
+def _in_range(trades: list, legs_by_trade: dict[int, list], from_: date | None, to: date | None) -> list:
+    """Trades whose P&L was booked (open ones: entered) between two IST days, both included."""
+    if not from_ and not to:
+        return trades
+    return [t for t in trades
+            if (from_ or date.min) <= _booked_at(t, legs_by_trade.get(t.id, [])).date() <= (to or date.max)]
 
 
 def _empty_stats() -> dict:
@@ -359,8 +417,8 @@ async def list_trades(
     market: str | None = None,
     status: str | None = None,
     symbol: str | None = None,
-    from_: str | None = Query(None, alias="from"),
-    to: str | None = None,
+    from_: date | None = Query(None, alias="from"),
+    to: date | None = None,
     page: int = Query(1, ge=1),
     limit: int = Query(100, ge=1, le=500),
     user: models.User = Depends(get_current_user),
@@ -368,15 +426,11 @@ async def list_trades(
     sm = get_sessionmaker()
     async with sm() as s:
         q = select(models.JournalTrade).where(models.JournalTrade.user_id == user.id)
-        if from_:
-            q = q.where(func.date(models.JournalTrade.created_at) >= from_)
-        if to:
-            q = q.where(func.date(models.JournalTrade.created_at) <= to)
         if market:
             q = q.where(models.JournalTrade.market == market.upper())
         if symbol:
             q = q.where(models.JournalTrade.symbol.ilike(f"%{symbol}%"))
-        q = q.order_by(models.JournalTrade.created_at.desc())
+        q = q.order_by(models.JournalTrade.created_at.desc(), models.JournalTrade.id.desc())
 
         trades = list((await s.execute(q)).scalars().all())
         if not trades:
@@ -393,6 +447,7 @@ async def list_trades(
         for l in legs_rows:
             legs_by_trade.setdefault(l.trade_id, []).append(l)
 
+        trades = _in_range(trades, legs_by_trade, from_, to)
         results = [_trade_out(t, legs_by_trade.get(t.id, [])) for t in trades]
         if status:
             results = [r for r in results if r["status"] == status.upper()]
@@ -676,7 +731,10 @@ async def _setups_for(s, user_id: int) -> list[str]:
         # Seed defaults on first access
         for name in DEFAULT_SETUPS:
             s.add(models.JournalSetup(user_id=user_id, name=name))
-        await s.commit()
+        try:
+            await s.commit()
+        except IntegrityError:  # another tab opened at the same moment and added them first
+            await s.rollback()
         return list(DEFAULT_SETUPS)
     return rows
 
@@ -709,7 +767,7 @@ async def add_setup(body: SetupIn, user: models.User = Depends(get_current_user)
         return {"success": True, "data": {"setups": setups}}
 
 
-@router.delete("/setups/{name}")
+@router.delete("/setups/{name:path}")  # a name can hold a slash, e.g. "VWAP/EMA"
 async def delete_setup(name: str, user: models.User = Depends(get_current_user)):
     sm = get_sessionmaker()
     async with sm() as s:
@@ -828,17 +886,13 @@ async def delete_image(image_id: int, user: models.User = Depends(get_current_us
 
 @router.get("/stats")
 async def stats(
-    from_: str | None = Query(None, alias="from"),
-    to: str | None = None,
+    from_: date | None = Query(None, alias="from"),
+    to: date | None = None,
     user: models.User = Depends(get_current_user),
 ):
     sm = get_sessionmaker()
     async with sm() as s:
         q = select(models.JournalTrade).where(models.JournalTrade.user_id == user.id)
-        if from_:
-            q = q.where(func.date(models.JournalTrade.created_at) >= from_)
-        if to:
-            q = q.where(func.date(models.JournalTrade.created_at) <= to)
         trades = list((await s.execute(q)).scalars().all())
 
         if not trades:
@@ -852,4 +906,4 @@ async def stats(
         for l in legs_rows:
             legs_by_trade.setdefault(l.trade_id, []).append(l)
 
-        return {"success": True, "data": _compute_stats(trades, legs_by_trade)}
+        return {"success": True, "data": _compute_stats(_in_range(trades, legs_by_trade, from_, to), legs_by_trade)}

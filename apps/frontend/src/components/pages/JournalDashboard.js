@@ -36,7 +36,7 @@ const DEFAULT_MISTAKES = ["None", "Moved stop-loss", "FOMO entry", "Oversized", 
 const r2 = (v) => Math.round(v * 100) / 100;
 const r4 = (v) => Math.round(v * 10000) / 10000;
 const isSrv = (id) => String(id).startsWith("srv:");
-const statusOf = (e) => (e && e.response ? e.response.status : 0);
+const statusOf = (e) => (e && e.status) || 0; // apiClient puts the HTTP status on the error itself
 const payload = (r, key) => {
   const d = r && r.data;
   if (d && d.data && d.data[key] !== undefined) return d.data[key];
@@ -128,7 +128,8 @@ function toServerTrade(t, prev, screenshots) {
       { action: side, date: t.date, time: t.time, qty: t.qty, price: t.entry, fee: 0 },
       ...(t.exit != null ? [{ action: flip, date: t.date, time: t.time, qty: t.cq != null ? t.cq : t.qty, price: t.exit, fee: 0 }] : []),
     ];
-  legs = legs.filter((l) => Number(l.qty) > 0 && Number(l.price) > 0);
+  // an option can be closed at 0 (it expired worthless); every other price must be above 0
+  legs = legs.filter((l) => Number(l.qty) > 0 && (Number(l.price) > 0 || (t.market === "Option" && l.action === flip && Number(l.price) === 0)));
   // a trade-level charge (typed or estimated) is spread over the legs by value, so the server's P&L matches the page
   const legFees = legs.reduce((a, l) => a + (Number(l.fee) || 0), 0);
   const extra = r2((Number(t.fee) || 0) - legFees);
@@ -172,6 +173,8 @@ function toServerTrade(t, prev, screenshots) {
 function createIo() {
   const caps = { store: true };
   const uploaded = new Map(); // image id in this browser → "srv:/api/journal/images/ID"
+  // page id → server id of a record that was created but whose extras could not be saved, so trying again updates it
+  const created = { trade: new Map(), note: new Map() };
 
   const fbKey = () => `tradepalsar-journal-pro-${userKey()}`;
   const fbRead = () => { try { return JSON.parse(window.localStorage.getItem(fbKey()) || "{}") || {}; } catch (e) { return {}; } };
@@ -221,24 +224,22 @@ function createIo() {
 
   return {
     async load() {
-      const trades = [];
-      let page = 1, pages = 1;
-      do {
-        const r = await apiClient.get(`${J}/trades`, { params: { page, limit: 500 } });
-        const d = (r.data && r.data.data) || r.data || {};
-        trades.push(...(d.trades || []));
-        pages = (d.pagination && d.pagination.totalPages) || 1;
-        page += 1;
-      } while (page <= pages);
-      const [notesR, setupsR] = await Promise.all([apiClient.get(`${J}/notes`), apiClient.get(`${J}/setups`)]);
-      let items = {};
-      try {
-        const r = await apiClient.get(`${J}/store`);
-        items = payload(r, "items") || {};
-        caps.store = true;
-      } catch (e) {
-        if (statusOf(e) === 404 || statusOf(e) === 405) { caps.store = false; items = fbRead(); } else throw e;
-      }
+      const tradesPage = async (page) => { const r = await apiClient.get(`${J}/trades`, { params: { page, limit: 500 } }); return (r.data && r.data.data) || r.data || {}; };
+      const storeItems = async () => {
+        try {
+          const items = payload(await apiClient.get(`${J}/store`), "items") || {};
+          caps.store = true;
+          return items;
+        } catch (e) {
+          if (statusOf(e) !== 404 && statusOf(e) !== 405) throw e;
+          caps.store = false;
+          return fbRead();
+        }
+      };
+      const [first, notesR, setupsR, items] = await Promise.all([tradesPage(1), apiClient.get(`${J}/notes`), apiClient.get(`${J}/setups`), storeItems()]);
+      const trades = [...(first.trades || [])];
+      const pages = (first.pagination && first.pagination.totalPages) || 1;
+      for (let page = 2; page <= pages; page += 1) trades.push(...((await tradesPage(page)).trades || []));
       if (caps.store) {
         // copy anything kept in this browser while the server could not store it
         const fb = fbRead();
@@ -288,8 +289,10 @@ function createIo() {
         else onlyHere.push(id);
       }
       const body = toServerTrade(t, prev, srv.map((x) => x.slice(4)));
-      let r = t.id != null && t.id > 0 ? await apiClient.put(`${J}/trades/${t.id}`, body) : await apiClient.post(`${J}/trades`, body);
+      const srvId = prev ? t.id : created.trade.get(t.id);
+      let r = srvId ? await apiClient.put(`${J}/trades/${srvId}`, body) : await apiClient.post(`${J}/trades`, body);
       let saved = payload(r, "trade");
+      if (!prev) created.trade.set(t.id, saved.id);
       if (onlyHere.length) {
         // older backend: screenshots are uploaded to the trade itself
         const urls = [...body.screenshots];
@@ -306,11 +309,11 @@ function createIo() {
       }
       const feeAuto = !!t.feeAuto;
       if (feeAuto || (prev && prev.feeAuto)) await putKey(`trade:${saved.id}`, feeAuto ? { feeAuto: true } : null);
+      created.trade.delete(t.id);
       return toLocalTrade(saved, feeAuto ? { feeAuto: true } : null);
     },
 
     async deleteTrade(t) {
-      if (!(t.id > 0)) return;
       try { await apiClient.delete(`${J}/trades/${t.id}`); } catch (e) { if (statusOf(e) !== 404) throw e; }
       if (!caps.store) await putKey(`trade:${t.id}`, null);
     },
@@ -320,17 +323,19 @@ function createIo() {
       if (!caps.store) { const o = fbRead(); Object.keys(o).forEach((k) => { if (k.startsWith("trade:")) delete o[k]; }); fbWrite(o); }
     },
 
-    async saveNote(n) {
+    async saveNote(n, prev) {
       const body = { title: n.title ? String(n.title).slice(0, 120) : null, text: String(n.text || "").slice(0, 10000) };
       if (!caps.store && !body.text) body.text = body.title || "-"; // older backend needs some text
-      const r = n.id != null ? await apiClient.put(`${J}/notes/${n.id}`, body) : await apiClient.post(`${J}/notes`, body);
+      const srvId = prev ? n.id : created.note.get(n.id);
+      const r = srvId ? await apiClient.put(`${J}/notes/${srvId}`, body) : await apiClient.post(`${J}/notes`, body);
       const saved = payload(r, "note");
+      if (!prev) created.note.set(n.id, saved.id);
       await putKey(`note:${saved.id}`, { tag: n.tag || "", pinned: !!n.pinned, tradeId: n.tradeId != null && n.tradeId > 0 ? n.tradeId : null });
+      created.note.delete(n.id);
       return { ...n, id: saved.id };
     },
 
     async deleteNote(n) {
-      if (n.id == null || n.id > 1e11) return; // never reached the server
       try { await apiClient.delete(`${J}/notes/${n.id}`); } catch (e) { if (statusOf(e) !== 404) throw e; }
       if (!caps.store) await putKey(`note:${n.id}`, null);
     },

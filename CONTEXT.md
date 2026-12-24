@@ -170,6 +170,10 @@ trades + legs, notes, setups and trade screenshots in their own tables; everythi
 else the page keeps (settings, `day:DATE` entries, `review:week:/month:` reviews,
 `note:ID` / `trade:ID` extras) is per-user JSON in `journal_store`, and journal
 images in `journal_image`. Both tables are additive, so `create_all` adds them.
+P&L belongs to the IST day a trade was **closed** (its last exit leg), on the page (`dayOf`)
+and in `/api/journal/stats` (`_booked_at`); `created_at` is only when it was logged. The page
+saves by comparing itself with what the server last accepted (`syncPass`) and re-reads the
+server every minute while visible.
 
 **Trade Sharing** (`api/routes/trade_sharing.py`, Trade Chat page → `components/tradesharing/`):
 private groups and one-to-one chats, updated by short polling (no WebSocket). Rooms are
