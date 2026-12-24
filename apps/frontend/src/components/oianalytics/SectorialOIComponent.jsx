@@ -40,7 +40,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 
 /* ---------- 1. CONFIG ---------------------------------------------------- */
 
-// Configurable sector list. Add or remove names here; nothing else changes.
+// Test data only. The live sectors come with the API response.
 export const SECTORS = [
   "IT", "INFRA", "POWER", "AUTO", "REALTY",
   "METAL", "FMCG", "TELECOM", "CHEMICAL", "ENERGY",
@@ -350,7 +350,7 @@ const MIN_SLOTS = 10; // keeps the chart width steady when only a few sectors qu
    sectors with a build-up come first, highest first; unwinding-only sectors follow, deepest first.
    Equal build-up %: a sector with fewer build-up sides first, then the smaller unwinding, then list order. */
 export function buildMixed(rows, order, mode = "both") {
-  const idx = (s) => SECTORS.indexOf(s);
+  const idx = (s) => rows.findIndex((r) => r.sector === s); // the server's sector order
   const groups = [];
   rows.forEach((r) => {
     const item = (kind) => ({ row: r, kind });

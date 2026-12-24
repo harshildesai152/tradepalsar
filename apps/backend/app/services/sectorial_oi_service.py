@@ -2,9 +2,7 @@
 
 Features:
 - Instrument & Sector Master download daily from Angel One OpenAPI scrip master.
-- Maps stock contracts to the 15 exact sectors:
-  IT, INFRA, POWER, AUTO, REALTY, METAL, FMCG, TELECOM, CHEMICAL, ENERGY,
-  BANK, CEMENT, PHARMA, CONSUMER, TEXTILE.
+- Maps stock contracts to the sectors of data/sector_map.json, like every other page.
 - Central request queue with rate limits, jittered backoff on 429, and token retry.
 - Periodic 5-minute snapshot collection during market hours (09:15-15:40 IST).
 - Upserts into sectorial_oi_snapshots table.
@@ -25,121 +23,16 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
+from app.core.sector_map import sector_names, stock_sectors
 from app.db.models import SectorialOIBaseline, SectorialOISnapshot
 from app.db.session import get_engine, get_sessionmaker
 
 logger = logging.getLogger("sectorial_oi")
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# 15 Exact Sectors
-SECTORS = [
-    "IT", "INFRA", "POWER", "AUTO", "REALTY",
-    "METAL", "FMCG", "TELECOM", "CHEMICAL", "ENERGY",
-    "BANK", "CEMENT", "PHARMA", "CONSUMER", "TEXTILE",
-]
-
-# Standard NSE Stock to Sector Mapping
-STOCK_SECTOR_MAP: dict[str, str] = {
-    # IT
-    "TCS": "IT", "INFY": "IT", "WIPRO": "IT", "HCLTECH": "IT", "TECHM": "IT",
-    "LTIM": "IT", "MPHASIS": "IT", "COFORGE": "IT", "PERSISTENT": "IT", "LTTS": "IT",
-    # INFRA
-    "LT": "INFRA", "ADANIPORTS": "INFRA", "GMRINFRA": "INFRA", "IRB": "INFRA",
-    "NCC": "INFRA",
-    # NTPC / POWERGRID are power utilities (NSE sector: Power); they were filed
-    # under INFRA, which left POWER without its two largest names.
-    "POWERGRID": "POWER", "NTPC": "POWER",
-    # POWER
-    "TATAPOWER": "POWER", "ADANIPOWER": "POWER", "ADANIGREEN": "POWER",
-    "NHPC": "POWER", "SJVN": "POWER", "TORNTPOWER": "POWER", "JSWENERGY": "POWER",
-    # AUTO
-    "MARUTI": "AUTO", "TATAMOTORS": "AUTO", "M&M": "AUTO", "BAJAJ-AUTO": "AUTO",
-    "EICHERMOT": "AUTO", "TVSMOTOR": "AUTO", "HEROMOTOCO": "AUTO", "ASHOKLEY": "AUTO",
-    "BHARATFORG": "AUTO", "BOSCHLTD": "AUTO",
-    # REALTY
-    "DLF": "REALTY", "GODREJPROP": "REALTY", "OBEROIRLTY": "REALTY",
-    "LODHA": "REALTY", "PHNXLMILL": "REALTY", "BRIGADE": "REALTY", "SOBHA": "REALTY",
-    # METAL
-    "TATASTEEL": "METAL", "JSWSTEEL": "METAL", "HINDALCO": "METAL", "VEDL": "METAL",
-    "NMDC": "METAL", "SAIL": "METAL", "JINDALSTEL": "METAL", "NATIONALUM": "METAL",
-    # FMCG
-    "ITC": "FMCG", "HINDUNILVR": "FMCG", "NESTLEIND": "FMCG", "BRITANNIA": "FMCG",
-    "DABUR": "FMCG", "MARICO": "FMCG", "GODREJCP": "FMCG", "COLPAL": "FMCG", "TATACONSUM": "FMCG",
-    # TELECOM
-    "BHARTIARTL": "TELECOM", "IDEA": "TELECOM", "TATACOMM": "TELECOM", "INDUSTOWER": "TELECOM",
-    # CHEMICAL
-    "UPL": "CHEMICAL", "PIIND": "CHEMICAL", "SRF": "CHEMICAL", "AARTIIND": "CHEMICAL",
-    "DEEPAKNTR": "CHEMICAL", "NAVINFLUOR": "CHEMICAL", "ATUL": "CHEMICAL",
-    # ENERGY
-    "RELIANCE": "ENERGY", "ONGC": "ENERGY", "BPCL": "ENERGY", "IOC": "ENERGY",
-    "HPCL": "ENERGY", "GAIL": "ENERGY", "OIL": "ENERGY", "PETRONET": "ENERGY",
-    # BANK
-    "HDFCBANK": "BANK", "ICICIBANK": "BANK", "SBIN": "BANK", "AXISBANK": "BANK",
-    "KOTAKBANK": "BANK", "INDUSINDBANK": "BANK", "BANKBARODA": "BANK", "PNB": "BANK", "AUBANK": "BANK",
-    # CEMENT
-    "ULTRACEMCO": "CEMENT", "GRASIM": "CEMENT", "AMBUJACEM": "CEMENT", "ACC": "CEMENT",
-    "DALBHARAT": "CEMENT", "SHREECEM": "CEMENT", "RAMCOCEM": "CEMENT",
-    # PHARMA
-    "SUNPHARMA": "PHARMA", "DRREDDY": "PHARMA", "CIPLA": "PHARMA", "DIVISLAB": "PHARMA",
-    "LUPIN": "PHARMA", "AUROPHARMA": "PHARMA", "BIOCON": "PHARMA", "TORNTPHARM": "PHARMA",
-    # CONSUMER
-    "TITAN": "CONSUMER", "ASIANPAINT": "CONSUMER", "BERGEPAINT": "CONSUMER",
-    "HAVELLS": "CONSUMER", "VOLTAS": "CONSUMER", "DIXON": "CONSUMER", "CROMPTON": "CONSUMER",
-    # TEXTILE
-    "PAGEIND": "TEXTILE", "RAYMOND": "TEXTILE", "TRIDENT": "TEXTILE", "VTL": "TEXTILE",
-}
-
-# Extended coverage for the full NFO F&O universe.
-STOCK_SECTOR_MAP.update({
-    # BANK / financials
-    "ABCAPITAL": "BANK", "ANGELONE": "BANK", "BAJAJFINSV": "BANK", "BAJFINANCE": "BANK",
-    "BANDHANBNK": "BANK", "BANKINDIA": "BANK", "BSE": "BANK", "CAMS": "BANK",
-    "CANBK": "BANK", "CDSL": "BANK", "CHOLAFIN": "BANK", "FEDERALBNK": "BANK",
-    "HDFCAMC": "BANK", "HDFCLIFE": "BANK", "ICICIGI": "BANK", "IDFCFIRSTB": "BANK",
-    "INDIANB": "BANK", "INDUSINDBK": "BANK", "IRFC": "BANK", "JIOFIN": "BANK",
-    "KFINTECH": "BANK", "LICHSGFIN": "BANK", "LICI": "BANK", "LTF": "BANK",
-    "MANAPPURAM": "BANK", "MCX": "BANK", "MFSL": "BANK", "MOTILALOFS": "BANK",
-    "MUTHOOTFIN": "BANK", "NAM-INDIA": "BANK", "PAYTM": "BANK", "PFC": "BANK",
-    "PNBHOUSING": "BANK", "POLICYBZR": "BANK", "RBLBANK": "BANK", "RECLTD": "BANK",
-    "SBICARD": "BANK", "SBILIFE": "BANK", "SHRIRAMFIN": "BANK", "UNIONBANK": "BANK",
-    "YESBANK": "BANK",
-    # POWER
-    "ABB": "POWER", "ADANIENSOL": "POWER", "BHEL": "POWER", "CGPOWER": "POWER",
-    "CUMMINSIND": "POWER", "GVT&D": "POWER", "IEX": "POWER", "INOXWIND": "POWER",
-    "IREDA": "POWER", "PGEL": "POWER", "POWERINDIA": "POWER", "PREMIERENE": "POWER",
-    "SIEMENS": "POWER", "SUZLON": "POWER", "WAAREEENER": "POWER",
-    # INFRA
-    "ADANIENT": "INFRA", "ASTRAL": "INFRA", "BDL": "INFRA", "BEL": "INFRA",
-    "COCHINSHIP": "INFRA", "CONCOR": "INFRA", "DELHIVERY": "INFRA", "GMRAIRPORT": "INFRA",
-    "HAL": "INFRA", "INDIGO": "INFRA", "MAZDOCK": "INFRA", "NBCC": "INFRA",
-    "RVNL": "INFRA",
-    # AUTO
-    "FORCEMOT": "AUTO", "HYUNDAI": "AUTO", "MOTHERSON": "AUTO", "SONACOMS": "AUTO",
-    "TIINDIA": "AUTO", "TMPV": "AUTO", "UNOMINDA": "AUTO",
-    # METAL
-    "APLAPOLLO": "METAL", "HINDZINC": "METAL",
-    # PHARMA
-    "ALKEM": "PHARMA", "APOLLOHOSP": "PHARMA", "FORTIS": "PHARMA", "GLENMARK": "PHARMA",
-    "LAURUSLABS": "PHARMA", "MANKIND": "PHARMA", "MAXHEALTH": "PHARMA", "ZYDUSLIFE": "PHARMA",
-    # IT
-    "KPITTECH": "IT", "NAUKRI": "IT", "OFSS": "IT", "TATAELXSI": "IT",
-    # FMCG
-    "GODFRYPHLP": "FMCG", "PATANJALI": "FMCG", "RADICO": "FMCG", "UNITDSPR": "FMCG",
-    "VBL": "FMCG",
-    # CONSUMER
-    "AMBER": "CONSUMER", "BLUESTARCO": "CONSUMER", "DMART": "CONSUMER", "ETERNAL": "CONSUMER",
-    "INDHOTEL": "CONSUMER", "JUBLFOOD": "CONSUMER", "KALYANKJIL": "CONSUMER", "KAYNES": "CONSUMER",
-    "KEI": "CONSUMER", "NYKAA": "CONSUMER", "POLYCAB": "CONSUMER", "SUPREMEIND": "CONSUMER",
-    "SWIGGY": "CONSUMER", "TRENT": "CONSUMER", "VMM": "CONSUMER",
-    # CHEMICAL
-    "PIDILITIND": "CHEMICAL", "SOLARINDS": "CHEMICAL",
-    # REALTY
-    "PHOENIXLTD": "REALTY", "PRESTIGE": "REALTY",
-    # ENERGY
-    "COALINDIA": "ENERGY", "HINDPETRO": "ENERGY",
-    # Paytm/other fintech already BANK above; LTM mapped to BANK.
-    "LTM": "BANK",
-})
+# The site's one stock -> sector list (app/core/sector_map.py).
+SECTORS = sector_names()
+STOCK_SECTOR_MAP: dict[str, str] = stock_sectors()
 
 
 def enabled_sectors(setting: str | None = None) -> list[str]:
@@ -251,7 +144,7 @@ class SectorialOIService:
         }
 
     async def update_instrument_master(self) -> int:
-        """Download OpenAPI Scrip Master JSON and filter NFO stock contracts for 15 sectors."""
+        """Download OpenAPI Scrip Master JSON and filter NFO stock contracts."""
         logger.info("Updating instrument master from Angel One...")
         try:
             req = urllib.request.Request(
@@ -305,7 +198,7 @@ class SectorialOIService:
                 })
 
             self.instruments = tracked
-            logger.info("Loaded %d tracked NFO contracts across 15 sectors.", len(self.instruments))
+            logger.info("Loaded %d tracked NFO contracts across %d sectors.", len(self.instruments), len(SECTORS))
             return len(self.instruments)
         except Exception as e:
             logger.error("Failed to download scrip master: %s", e)

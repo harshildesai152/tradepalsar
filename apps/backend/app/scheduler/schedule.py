@@ -662,6 +662,33 @@ def build_scheduler(
                 if coro is not None:
                     await coro
 
+    # The exchange's F&O list, before the open: a stock on its first F&O day comes
+    # in and one that left goes, on every page, without a restart.
+    async def _refresh_fno_list():
+        if not hasattr(source, "_todays_fno"):  # replay
+            return
+        before = {(i.symbol, i.sector) for i in orch.instruments}
+        try:
+            instruments = await source.load_instruments(fresh=True)
+        except Exception:
+            logger.exception("F&O list refresh failed; keeping the current one")
+            return
+        if not instruments:
+            return
+        orch.set_instruments(instruments)
+        if {(i.symbol, i.sector) for i in instruments} != before:
+            from app.db.persistence import persist_instruments
+            await persist_instruments(orch)
+            if source._ws_threads_started:
+                source.restart_ws()  # subscribe the new stocks
+
+    scheduler.add_job(
+        _refresh_fno_list,
+        CronTrigger(day_of_week="mon-fri", hour=9, minute=2, timezone=IST),
+        id="fno_list_refresh",
+        misfire_grace_time=600,
+    )
+
     # Official previous-close option OI (NSE F&O bhavcopy, published ~18:00):
     # the base of every stock / sector "OI change", the same one Sensibull uses.
     # Retried through the evening and once more before the open; idempotent.

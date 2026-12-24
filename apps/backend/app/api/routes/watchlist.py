@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.routes.auth import get_current_user
+from app.core.sector_map import stock_sectors
 from app.db import models
 from app.db.session import get_sessionmaker
 
@@ -36,7 +37,7 @@ router = APIRouter(prefix="/api", tags=["Watchlist"])
 def _fmt_entry(e: models.WatchlistEntry) -> dict[str, Any]:
     return {
         "symbol":     e.symbol,
-        "sector":     e.sector,
+        "sector":     stock_sectors().get(e.symbol, e.sector),  # the saved one may be an old name
         "sort_order": e.sort_order,
         "added_at":   e.added_at.isoformat() if e.added_at else None,
     }
@@ -179,7 +180,7 @@ async def toggle_star(
         inst = (await s.execute(
             select(models.Instrument).where(models.Instrument.symbol == symbol)
         )).scalar_one_or_none()
-        if inst is None:
+        if inst is None or not inst.is_fo:
             raise HTTPException(404, detail={"error": True, "code": "SYMBOL_NOT_FOUND",
                                              "message": f"'{symbol}' not in F&O universe"})
         s.add(models.WatchlistEntry(
@@ -226,10 +227,9 @@ async def list_watchlists(
                 by_list[e.watchlist_id].append(e)
 
         # WatchlistEntry.sector is a snapshot taken when the symbol was added and
-        # defaults to "". Rows added before it was populated -- and any symbol
-        # re-classified since -- would render the sector column as a dash, so
-        # fall back to the instrument master. One extra query, scoped to the
-        # symbols actually on screen.
+        # defaults to "": today's sector list goes first (see _fmt_entry), and a
+        # symbol in neither falls back to the instrument master. One extra query,
+        # scoped to the symbols actually on screen.
         wl_symbols = {e.symbol for e in entries}
         sector_map: dict[str, str] = {}
         if wl_symbols:
@@ -263,7 +263,7 @@ async def list_watchlists(
             dmpe = dmpe_map.get(e.symbol)
             out.append({
                 **_fmt_entry(e),
-                "sector":         e.sector or sector_map.get(e.symbol, ""),
+                "sector":         stock_sectors().get(e.symbol) or e.sector or sector_map.get(e.symbol, ""),
                 "sp":             stock_sp.sp if stock_sp else {},
                 "bias":           stock_sp.bias if stock_sp else None,
                 "rank":           stock_sp.rank if stock_sp else None,
@@ -393,7 +393,7 @@ async def add_symbol(
         inst = (await s.execute(
             select(models.Instrument).where(models.Instrument.symbol == symbol)
         )).scalar_one_or_none()
-        if inst is None:
+        if inst is None or not inst.is_fo:
             raise HTTPException(404, detail={"error": True, "code": "SYMBOL_NOT_FOUND",
                                              "message": f"'{symbol}' not in F&O universe"})
         entry = models.WatchlistEntry(

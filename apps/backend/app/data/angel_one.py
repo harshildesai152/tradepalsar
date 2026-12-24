@@ -27,11 +27,11 @@ from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from datetime import time as dtime
 from functools import lru_cache
-from pathlib import Path
 
 import httpx
 
 from app.core.config import get_settings
+from app.core.sector_map import UNASSIGNED, load_sector_map
 from app.core.timeframes import IST, MARKET_CLOSE, MARKET_OPEN, holidays, is_trading_day
 from app.data.angel_pool import AngelAccountPool, is_rate_limited
 from app.data.angel_ws import (
@@ -113,7 +113,6 @@ class _Scrip:
 INSTRUMENT_MASTER_URL = (
     "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
 )
-SECTOR_MAP_FILE = "data/sector_map.json"
 
 
 @lru_cache(maxsize=512)  # read per strike on every live-chain read, with the tick lock held
@@ -181,9 +180,8 @@ def _holiday_trade(tick: dict) -> bool:
 
 
 class AngelOneDataSource:
-    def __init__(self, sector_map_file: str = SECTOR_MAP_FILE) -> None:
+    def __init__(self) -> None:
         self.settings = get_settings()
-        self.sector_map_file = Path(sector_map_file)
         self._smart = None          # SmartConnect client (for the WS feed/login)
         # ONE router for every Angel REST call (index OI, stock OI, quotes,
         # candles) over every configured account: each call goes to the
@@ -475,13 +473,6 @@ class AngelOneDataSource:
 
     # --- instruments ----------------------------------------------------------
 
-    def _load_sector_map(self) -> dict[str, dict]:
-        if not self.sector_map_file.exists():
-            logger.warning("Sector map %s not found; instruments will be empty.",
-                           self.sector_map_file)
-            return {}
-        return json.loads(self.sector_map_file.read_text(encoding="utf-8"))
-
     @staticmethod
     def _compact_scrips(payload: bytes) -> list:
         """Parse the master and keep every row as a compact `_Scrip`.
@@ -528,15 +519,17 @@ class AngelOneDataSource:
         logger.info("Scrip master: %d contracts loaded (compact).", len(scrips))
         return scrips
 
-    async def load_instruments(self) -> list[Instrument]:
-        """Join Angel's scrip master with the local sector map.
+    async def load_instruments(self, fresh: bool = False) -> list[Instrument]:
+        """Today's F&O stocks: Angel's contract file joined with the sector map.
 
-        Only symbols present in the sector map are kept (that's the F&O
-        universe the user wants to track).
+        `fresh` downloads the file again: one fetched just after midnight is still
+        yesterday's, and would hide a stock on its first F&O day.
         """
-        sector_map = self._load_sector_map()
+        sector_map = load_sector_map()
         if not sector_map:
             return []
+        if fresh:
+            self._scrip_cache = None
 
         scrips = await self._get_scrip_master()
 
@@ -549,6 +542,7 @@ class AngelOneDataSource:
 
         # Build symbol -> nearest-expiry FUTURES token (NFO FUTSTK) for OI.
         fut_by_symbol, self._fut_expiry = self._build_futures_map(scrips)
+        sector_map = self._todays_fno(sector_map, scrips)
 
         # Build the token->symbol maps in LOCALS, then swap them in atomically at
         # the end. This method re-runs on an intraday futures roll; mutating the
@@ -583,6 +577,36 @@ class AngelOneDataSource:
         logger.info("Loaded %d instruments (%d with futures tokens).",
                     len(instruments), len(self._fut_token_symbol))
         return instruments
+
+    @staticmethod
+    def _todays_fno(sector_map: dict[str, dict], scrips: list) -> dict[str, dict]:
+        """The rows of `sector_map` whose stock has a futures contract today, plus new ones.
+
+        The exchange adds and drops F&O stocks every few weeks, and the contract
+        file is that list: a stock appears on its first F&O day and goes after its
+        last contract has expired, with no edit here. A stock the map does not know
+        is kept under the sector "NEW" until data/sector_map.json gives it one.
+        """
+        today = datetime.now(IST).date()
+        live = {
+            s.get("name") for s in scrips
+            if s.get("exch_seg") == "NFO" and s.get("instrumenttype") == "FUTSTK"
+            and "NSETEST" not in (s.get("name") or "")
+            and _expiry_date(s.get("expiry") or "") >= today
+        }
+        gone = sorted(set(sector_map) - live)
+        if len(gone) > 0.2 * len(sector_map):  # a cut-off or odd file must not empty the site
+            logger.error("Contract file has only %d of our %d stocks; keeping the whole list.",
+                         len(sector_map) - len(gone), len(sector_map))
+            return sector_map
+        new = sorted(live - set(sector_map))
+        if gone or new:
+            logger.warning("F&O list: %d stocks today. New, sector to be set: %s. Not in F&O today: %s.",
+                           len(live), ", ".join(new) or "none", ", ".join(gone) or "none")
+        out = {sym: row for sym, row in sector_map.items() if sym in live}
+        for sym in new:
+            out[sym] = {"name": sym, "sector": UNASSIGNED, "is_nifty": False, "is_liquid": True}
+        return out
 
     @staticmethod
     def _build_futures_map(scrips: list[dict]) -> tuple[dict[str, str], "date | None"]:

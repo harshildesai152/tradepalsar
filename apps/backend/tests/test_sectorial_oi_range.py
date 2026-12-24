@@ -5,7 +5,7 @@ from app.engine.sector_oi_calc import build_metrics, classify_bias, intraday_poi
 from app.engine.stock_oi_calc import IST
 from app.services.stock_oi_ingest import strikes_json
 
-MAP = {"AAA": "IT", "BBB": "IT", "CCC": "BANK"}
+MAP = {"AAA": "IT", "BBB": "IT", "CCC": "BANKING"}
 D = date(2026, 12, 2)
 EXP = date(2026, 12, 29)
 
@@ -102,7 +102,7 @@ def test_premium_rise_alone_is_not_oi_change():
         _row("CCC", 9, 15, {"500": [100, 100, 10, 10]}, 500),
         _row("CCC", 15, 30, {"500": [100, 100, 5, 20]}, 490, 500),
     ]
-    s = build_metrics(rows, {"CCC": _base({"500": [100, 100, 10, 10]})}, time(9, 15), time(15, 30), MAP)["sectors"]["BANK"]
+    s = build_metrics(rows, {"CCC": _base({"500": [100, 100, 10, 10]})}, time(9, 15), time(15, 30), MAP)["sectors"]["BANKING"]
     assert s["putPct"] == 0 and s["callPct"] == 0
 
 

@@ -23,7 +23,7 @@ function sectorMeta(sector) {
   if (!n) return { kind: "none", tone: "bg-secondary text-muted-foreground border-border/70" };
   if (has("BANK"))
     return { kind: "bank", tone: "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:border-indigo-500/25" };
-  if (has("FINANC", "NBFC", "INSUR"))
+  if (has("FINANC", "NBFC", "INSUR", "CAP MARKET"))
     return { kind: "finance", tone: "bg-purple-500/10 text-purple-600 border-purple-500/20 dark:bg-purple-500/15 dark:text-purple-400 dark:border-purple-500/25" };
   if (n === "IT" || n.startsWith("IT ") || has("TECH", "SOFTW", "INFOTECH"))
     return { kind: "tech", tone: "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:bg-blue-500/15 dark:text-blue-400 dark:border-blue-500/25" };
@@ -33,7 +33,7 @@ function sectorMeta(sector) {
     return { kind: "metal", tone: "bg-teal-500/10 text-teal-600 border-teal-500/20 dark:bg-teal-500/15 dark:text-teal-400 dark:border-teal-500/25" };
   if (has("PHARMA", "HEALTH", "HOSPITAL"))
     return { kind: "pharma", tone: "bg-sky-500/10 text-sky-600 border-sky-500/20 dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/25" };
-  if (has("FMCG", "CONSUM", "FOOD", "RETAIL"))
+  if (has("FMCG", "CONSUM", "FOOD", "RETAIL", "DURABLES"))
     return { kind: "consumer", tone: "bg-yellow-500/10 text-yellow-700 border-yellow-500/20 dark:bg-yellow-500/15 dark:text-yellow-400 dark:border-yellow-500/25" };
   if (has("POWER", "ENERGY", "OIL", "GAS"))
     return { kind: "energy", tone: "bg-orange-500/10 text-orange-600 border-orange-500/20 dark:bg-orange-500/15 dark:text-orange-400 dark:border-orange-500/25" };
@@ -41,7 +41,7 @@ function sectorMeta(sector) {
     return { kind: "telecom", tone: "bg-fuchsia-500/10 text-fuchsia-600 border-fuchsia-500/20 dark:bg-fuchsia-500/15 dark:text-fuchsia-400 dark:border-fuchsia-500/25" };
   if (has("CHEM", "FERT"))
     return { kind: "chem", tone: "bg-lime-500/10 text-lime-700 border-lime-500/20 dark:bg-lime-500/15 dark:text-lime-400 dark:border-lime-500/25" };
-  if (has("CAPGOODS", "CAPITAL GOODS", "INFRA", "REALTY", "CEMENT", "CONSTRUCT", "ENGINEER"))
+  if (has("CAPGOODS", "CAPITAL GOODS", "INFRA", "REALTY", "CEMENT", "CONSTRUCT", "ENGINEER", "DEFENCE"))
     return { kind: "industry", tone: "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/25" };
   return { kind: "other", tone: "bg-slate-500/10 text-slate-600 border-slate-500/20 dark:bg-slate-500/15 dark:text-slate-400 dark:border-slate-500/25" };
 }

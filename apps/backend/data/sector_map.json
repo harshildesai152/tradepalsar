@@ -1,1260 +1,1575 @@
 {
+  "360ONE": {
+    "name": "360ONE",
+    "company": "360 ONE WAM",
+    "sector": "CAP MARKET",
+    "is_nifty": false,
+    "is_liquid": true
+  },
   "ABB": {
     "name": "ABB",
+    "company": "ABB India",
     "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "ABCAPITAL": {
     "name": "ABCAPITAL",
+    "company": "Aditya Birla Capital",
     "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ACUTAAS": {
+    "name": "ACUTAAS",
+    "company": "Acutaas Chemicals",
+    "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "ADANIENSOL": {
     "name": "ADANIENSOL",
+    "company": "Adani Energy Solutions",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "ADANIENT": {
     "name": "ADANIENT",
+    "company": "Adani Enterprises",
     "sector": "METAL",
     "is_nifty": true,
     "is_liquid": true
   },
   "ADANIGREEN": {
     "name": "ADANIGREEN",
+    "company": "Adani Green Energy",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "ADANIPORTS": {
     "name": "ADANIPORTS",
+    "company": "Adani Ports",
     "sector": "INFRA",
     "is_nifty": true,
     "is_liquid": true
   },
   "ADANIPOWER": {
     "name": "ADANIPOWER",
+    "company": "Adani Power",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "ALKEM": {
     "name": "ALKEM",
+    "company": "Alkem Laboratories",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "AMBER": {
     "name": "AMBER",
-    "sector": "CONSUMER",
+    "company": "Amber Enterprises",
+    "sector": "DURABLES",
     "is_nifty": false,
     "is_liquid": true
   },
   "AMBUJACEM": {
     "name": "AMBUJACEM",
-    "sector": "CEMENT",
+    "company": "Ambuja Cements",
+    "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ANANDRATHI": {
+    "name": "ANANDRATHI",
+    "company": "Anand Rathi Wealth",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "ANGELONE": {
     "name": "ANGELONE",
-    "sector": "FINANCE",
+    "company": "Angel One",
+    "sector": "CAP MARKET",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "APARINDS": {
+    "name": "APARINDS",
+    "company": "Apar Industries",
+    "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "APLAPOLLO": {
     "name": "APLAPOLLO",
+    "company": "APL Apollo Tubes",
     "sector": "METAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "APOLLOHOSP": {
     "name": "APOLLOHOSP",
-    "sector": "HEALTHCARE",
+    "company": "Apollo Hospitals",
+    "sector": "PHARMA",
     "is_nifty": true,
     "is_liquid": true
   },
   "ASHOKLEY": {
     "name": "ASHOKLEY",
+    "company": "Ashok Leyland",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "ASIANPAINT": {
     "name": "ASIANPAINT",
-    "sector": "CONSUMER",
+    "company": "Asian Paints",
+    "sector": "DURABLES",
     "is_nifty": true,
     "is_liquid": true
   },
   "ASTRAL": {
     "name": "ASTRAL",
+    "company": "Astral",
     "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "ATHERENERG": {
+    "name": "ATHERENERG",
+    "company": "Ather Energy",
+    "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "AUBANK": {
     "name": "AUBANK",
-    "sector": "BANK",
+    "company": "AU Small Finance Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "AUROPHARMA": {
     "name": "AUROPHARMA",
+    "company": "Aurobindo Pharma",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "AXISBANK": {
     "name": "AXISBANK",
-    "sector": "BANK",
+    "company": "Axis Bank",
+    "sector": "BANKING",
     "is_nifty": true,
     "is_liquid": true
   },
   "BAJAJ-AUTO": {
     "name": "BAJAJ-AUTO",
+    "company": "Bajaj Auto",
     "sector": "AUTO",
     "is_nifty": true,
     "is_liquid": true
   },
   "BAJAJFINSV": {
     "name": "BAJAJFINSV",
+    "company": "Bajaj Finserv",
     "sector": "FINANCE",
     "is_nifty": true,
     "is_liquid": true
   },
-  "BAJAJHLDNG": {
-    "name": "BAJAJHLDNG",
-    "sector": "FINANCE",
-    "is_nifty": false,
-    "is_liquid": true
-  },
   "BAJFINANCE": {
     "name": "BAJFINANCE",
+    "company": "Bajaj Finance",
     "sector": "FINANCE",
     "is_nifty": true,
     "is_liquid": true
   },
   "BANDHANBNK": {
     "name": "BANDHANBNK",
-    "sector": "BANK",
+    "company": "Bandhan Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "BANKBARODA": {
     "name": "BANKBARODA",
-    "sector": "BANK",
+    "company": "Bank of Baroda",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "BANKINDIA": {
     "name": "BANKINDIA",
-    "sector": "BANK",
+    "company": "Bank of India",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "BDL": {
     "name": "BDL",
-    "sector": "INFRA",
+    "company": "Bharat Dynamics",
+    "sector": "DEFENCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "BEL": {
     "name": "BEL",
-    "sector": "INFRA",
+    "company": "Bharat Electronics",
+    "sector": "DEFENCE",
     "is_nifty": true,
     "is_liquid": true
   },
   "BHARATFORG": {
     "name": "BHARATFORG",
+    "company": "Bharat Forge",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "BHARTIARTL": {
     "name": "BHARTIARTL",
+    "company": "Bharti Airtel",
     "sector": "TELECOM",
     "is_nifty": true,
     "is_liquid": true
   },
   "BHEL": {
     "name": "BHEL",
-    "sector": "INFRA",
+    "company": "Bharat Heavy Electricals",
+    "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "BIOCON": {
     "name": "BIOCON",
+    "company": "Biocon",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "BLUESTARCO": {
     "name": "BLUESTARCO",
-    "sector": "CONSUMER",
+    "company": "Blue Star",
+    "sector": "DURABLES",
     "is_nifty": false,
     "is_liquid": true
   },
   "BOSCHLTD": {
     "name": "BOSCHLTD",
+    "company": "Bosch",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "BPCL": {
     "name": "BPCL",
+    "company": "Bharat Petroleum",
     "sector": "ENERGY",
     "is_nifty": true,
     "is_liquid": true
   },
   "BRITANNIA": {
     "name": "BRITANNIA",
+    "company": "Britannia Industries",
     "sector": "FMCG",
     "is_nifty": true,
     "is_liquid": true
   },
   "BSE": {
     "name": "BSE",
-    "sector": "FINANCE",
+    "company": "BSE Ltd",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "CAMS": {
     "name": "CAMS",
-    "sector": "FINANCE",
+    "company": "Computer Age Management Services",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "CANBK": {
     "name": "CANBK",
-    "sector": "BANK",
+    "company": "Canara Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "CDSL": {
     "name": "CDSL",
-    "sector": "FINANCE",
+    "company": "Central Depository Services",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "CGPOWER": {
     "name": "CGPOWER",
+    "company": "CG Power",
     "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "CHOLAFIN": {
     "name": "CHOLAFIN",
+    "company": "Cholamandalam Investment",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "CIPLA": {
     "name": "CIPLA",
+    "company": "Cipla",
     "sector": "PHARMA",
     "is_nifty": true,
     "is_liquid": true
   },
   "COALINDIA": {
     "name": "COALINDIA",
-    "sector": "INFRA",
+    "company": "Coal India",
+    "sector": "ENERGY",
     "is_nifty": true,
     "is_liquid": true
   },
   "COCHINSHIP": {
     "name": "COCHINSHIP",
-    "sector": "INFRA",
+    "company": "Cochin Shipyard",
+    "sector": "DEFENCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "COFORGE": {
     "name": "COFORGE",
+    "company": "Coforge",
     "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "COLPAL": {
     "name": "COLPAL",
+    "company": "Colgate-Palmolive",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "CONCOR": {
     "name": "CONCOR",
+    "company": "Container Corporation",
     "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "COROMANDEL": {
+    "name": "COROMANDEL",
+    "company": "Coromandel International",
+    "sector": "CHEMICAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "CROMPTON": {
     "name": "CROMPTON",
-    "sector": "CONSUMER",
+    "company": "Crompton Greaves Consumer",
+    "sector": "DURABLES",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CUB": {
+    "name": "CUB",
+    "company": "City Union Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "CUMMINSIND": {
     "name": "CUMMINSIND",
+    "company": "Cummins India",
     "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "CUPID": {
+    "name": "CUPID",
+    "company": "Cupid",
+    "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "DABUR": {
     "name": "DABUR",
+    "company": "Dabur India",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
-  "DALBHARAT": {
-    "name": "DALBHARAT",
-    "sector": "CEMENT",
+  "DATAPATTNS": {
+    "name": "DATAPATTNS",
+    "company": "Data Patterns",
+    "sector": "DEFENCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "DELHIVERY": {
     "name": "DELHIVERY",
-    "sector": "TELECOM",
+    "company": "Delhivery",
+    "sector": "INFRA",
     "is_nifty": false,
     "is_liquid": true
   },
   "DIVISLAB": {
     "name": "DIVISLAB",
+    "company": "Divi's Laboratories",
     "sector": "PHARMA",
     "is_nifty": true,
     "is_liquid": true
   },
   "DIXON": {
     "name": "DIXON",
-    "sector": "CONSUMER",
+    "company": "Dixon Technologies",
+    "sector": "DURABLES",
     "is_nifty": false,
     "is_liquid": true
   },
   "DLF": {
     "name": "DLF",
+    "company": "DLF",
     "sector": "REALTY",
     "is_nifty": false,
     "is_liquid": true
   },
   "DMART": {
     "name": "DMART",
-    "sector": "CONSUMER",
+    "company": "Avenue Supermarts (DMart)",
+    "sector": "RETAIL",
     "is_nifty": false,
     "is_liquid": true
   },
   "DRREDDY": {
     "name": "DRREDDY",
+    "company": "Dr. Reddy's Laboratories",
     "sector": "PHARMA",
     "is_nifty": true,
     "is_liquid": true
   },
   "EICHERMOT": {
     "name": "EICHERMOT",
+    "company": "Eicher Motors",
     "sector": "AUTO",
     "is_nifty": true,
+    "is_liquid": true
+  },
+  "ENRIN": {
+    "name": "ENRIN",
+    "company": "Siemens Energy India",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
     "is_liquid": true
   },
   "ETERNAL": {
     "name": "ETERNAL",
-    "sector": "TELECOM",
+    "company": "Eternal (Zomato)",
+    "sector": "RETAIL",
     "is_nifty": true,
-    "is_liquid": true
-  },
-  "EXIDEIND": {
-    "name": "EXIDEIND",
-    "sector": "AUTO",
-    "is_nifty": false,
     "is_liquid": true
   },
   "FEDERALBNK": {
     "name": "FEDERALBNK",
-    "sector": "BANK",
+    "company": "Federal Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "FORCEMOT": {
     "name": "FORCEMOT",
+    "company": "Force Motors",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "FORTIS": {
     "name": "FORTIS",
-    "sector": "HEALTHCARE",
+    "company": "Fortis Healthcare",
+    "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "GAIL": {
     "name": "GAIL",
+    "company": "GAIL India",
     "sector": "ENERGY",
     "is_nifty": false,
     "is_liquid": true
   },
   "GLENMARK": {
     "name": "GLENMARK",
+    "company": "Glenmark Pharmaceuticals",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "GMRAIRPORT": {
     "name": "GMRAIRPORT",
+    "company": "GMR Airports",
     "sector": "INFRA",
     "is_nifty": false,
     "is_liquid": true
   },
   "GODFRYPHLP": {
     "name": "GODFRYPHLP",
-    "sector": "CONSUMER",
+    "company": "Godfrey Phillips India",
+    "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "GODREJCP": {
     "name": "GODREJCP",
+    "company": "Godrej Consumer Products",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "GODREJPROP": {
     "name": "GODREJPROP",
+    "company": "Godrej Properties",
     "sector": "REALTY",
     "is_nifty": false,
     "is_liquid": true
   },
   "GRASIM": {
     "name": "GRASIM",
-    "sector": "CEMENT",
+    "company": "Grasim Industries",
+    "sector": "INFRA",
     "is_nifty": true,
+    "is_liquid": true
+  },
+  "GROWW": {
+    "name": "GROWW",
+    "company": "Groww (Billionbrains Garage Ventures)",
+    "sector": "CAP MARKET",
+    "is_nifty": false,
     "is_liquid": true
   },
   "GVT&D": {
     "name": "GVT&D",
+    "company": "GE Vernova T&D India",
     "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "HAL": {
     "name": "HAL",
-    "sector": "INFRA",
+    "company": "Hindustan Aeronautics",
+    "sector": "DEFENCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "HAVELLS": {
     "name": "HAVELLS",
-    "sector": "CONSUMER",
+    "company": "Havells India",
+    "sector": "DURABLES",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "HBLENGINE": {
+    "name": "HBLENGINE",
+    "company": "HBL Engineering",
+    "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "HCLTECH": {
     "name": "HCLTECH",
+    "company": "HCL Technologies",
     "sector": "IT",
     "is_nifty": true,
     "is_liquid": true
   },
   "HDFCAMC": {
     "name": "HDFCAMC",
-    "sector": "FINANCE",
+    "company": "HDFC Asset Management",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "HDFCBANK": {
     "name": "HDFCBANK",
-    "sector": "BANK",
+    "company": "HDFC Bank",
+    "sector": "BANKING",
     "is_nifty": true,
     "is_liquid": true
   },
   "HDFCLIFE": {
     "name": "HDFCLIFE",
+    "company": "HDFC Life Insurance",
     "sector": "FINANCE",
     "is_nifty": true,
     "is_liquid": true
   },
   "HEROMOTOCO": {
     "name": "HEROMOTOCO",
+    "company": "Hero MotoCorp",
     "sector": "AUTO",
     "is_nifty": true,
     "is_liquid": true
   },
   "HINDALCO": {
     "name": "HINDALCO",
+    "company": "Hindalco Industries",
     "sector": "METAL",
     "is_nifty": true,
     "is_liquid": true
   },
   "HINDPETRO": {
     "name": "HINDPETRO",
+    "company": "Hindustan Petroleum",
     "sector": "ENERGY",
     "is_nifty": false,
     "is_liquid": true
   },
   "HINDUNILVR": {
     "name": "HINDUNILVR",
+    "company": "Hindustan Unilever",
     "sector": "FMCG",
     "is_nifty": true,
     "is_liquid": true
   },
   "HINDZINC": {
     "name": "HINDZINC",
+    "company": "Hindustan Zinc",
     "sector": "METAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "HYUNDAI": {
     "name": "HYUNDAI",
+    "company": "Hyundai Motor India",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "ICICIBANK": {
     "name": "ICICIBANK",
-    "sector": "BANK",
+    "company": "ICICI Bank",
+    "sector": "BANKING",
     "is_nifty": true,
     "is_liquid": true
   },
   "ICICIGI": {
     "name": "ICICIGI",
+    "company": "ICICI Lombard General Insurance",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
-  "ICICIPRULI": {
-    "name": "ICICIPRULI",
+  "ICICILIFE": {
+    "name": "ICICILIFE",
+    "company": "ICICI Life Insurance",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "IDEA": {
     "name": "IDEA",
+    "company": "Vodafone Idea",
     "sector": "TELECOM",
     "is_nifty": false,
     "is_liquid": true
   },
   "IDFCFIRSTB": {
     "name": "IDFCFIRSTB",
-    "sector": "BANK",
-    "is_nifty": false,
-    "is_liquid": true
-  },
-  "IEX": {
-    "name": "IEX",
-    "sector": "FINANCE",
+    "company": "IDFC First Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "INDHOTEL": {
     "name": "INDHOTEL",
-    "sector": "TELECOM",
+    "company": "Indian Hotels (Taj)",
+    "sector": "RETAIL",
     "is_nifty": false,
     "is_liquid": true
   },
   "INDIANB": {
     "name": "INDIANB",
-    "sector": "BANK",
+    "company": "Indian Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "INDIGO": {
     "name": "INDIGO",
-    "sector": "TELECOM",
+    "company": "InterGlobe Aviation (IndiGo)",
+    "sector": "INFRA",
     "is_nifty": false,
     "is_liquid": true
   },
   "INDUSINDBK": {
     "name": "INDUSINDBK",
-    "sector": "BANK",
+    "company": "IndusInd Bank",
+    "sector": "BANKING",
     "is_nifty": true,
     "is_liquid": true
   },
   "INDUSTOWER": {
     "name": "INDUSTOWER",
+    "company": "Indus Towers",
     "sector": "TELECOM",
     "is_nifty": false,
     "is_liquid": true
   },
   "INFY": {
     "name": "INFY",
+    "company": "Infosys",
     "sector": "IT",
     "is_nifty": true,
     "is_liquid": true
   },
   "INOXWIND": {
     "name": "INOXWIND",
-    "sector": "CAPGOODS",
+    "company": "Inox Wind",
+    "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "IOC": {
     "name": "IOC",
+    "company": "Indian Oil Corporation",
     "sector": "ENERGY",
-    "is_nifty": false,
-    "is_liquid": true
-  },
-  "IREDA": {
-    "name": "IREDA",
-    "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "IRFC": {
     "name": "IRFC",
+    "company": "Indian Railway Finance Corporation",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "ITC": {
     "name": "ITC",
+    "company": "ITC",
     "sector": "FMCG",
     "is_nifty": true,
     "is_liquid": true
   },
   "JINDALSTEL": {
     "name": "JINDALSTEL",
+    "company": "Jindal Steel",
     "sector": "METAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "JIOFIN": {
     "name": "JIOFIN",
+    "company": "Jio Financial Services",
     "sector": "FINANCE",
     "is_nifty": true,
     "is_liquid": true
   },
   "JSWENERGY": {
     "name": "JSWENERGY",
+    "company": "JSW Energy",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "JSWSTEEL": {
     "name": "JSWSTEEL",
+    "company": "JSW Steel",
     "sector": "METAL",
     "is_nifty": true,
     "is_liquid": true
   },
   "JUBLFOOD": {
     "name": "JUBLFOOD",
-    "sector": "CONSUMER",
+    "company": "Jubilant FoodWorks",
+    "sector": "RETAIL",
     "is_nifty": false,
     "is_liquid": true
   },
   "KALYANKJIL": {
     "name": "KALYANKJIL",
-    "sector": "CONSUMER",
+    "company": "Kalyan Jewellers",
+    "sector": "DURABLES",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "KARURVYSYA": {
+    "name": "KARURVYSYA",
+    "company": "Karur Vysya Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "KAYNES": {
     "name": "KAYNES",
-    "sector": "IT",
+    "company": "Kaynes Technology",
+    "sector": "DURABLES",
     "is_nifty": false,
     "is_liquid": true
   },
   "KEI": {
     "name": "KEI",
+    "company": "KEI Industries",
     "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "KFINTECH": {
     "name": "KFINTECH",
-    "sector": "FINANCE",
+    "company": "KFin Technologies",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "KOTAKBANK": {
     "name": "KOTAKBANK",
-    "sector": "BANK",
+    "company": "Kotak Mahindra Bank",
+    "sector": "BANKING",
     "is_nifty": true,
     "is_liquid": true
   },
   "KPITTECH": {
     "name": "KPITTECH",
+    "company": "KPIT Technologies",
     "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "LAURUSLABS": {
     "name": "LAURUSLABS",
+    "company": "Laurus Labs",
     "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LENSKART": {
+    "name": "LENSKART",
+    "company": "Lenskart Solutions",
+    "sector": "RETAIL",
     "is_nifty": false,
     "is_liquid": true
   },
   "LICHSGFIN": {
     "name": "LICHSGFIN",
+    "company": "LIC Housing Finance",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "LICI": {
     "name": "LICI",
+    "company": "Life Insurance Corporation (LIC)",
     "sector": "FINANCE",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "LLOYDSME": {
+    "name": "LLOYDSME",
+    "company": "Lloyds Metals and Energy",
+    "sector": "METAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "LODHA": {
     "name": "LODHA",
+    "company": "Lodha Developers",
     "sector": "REALTY",
     "is_nifty": false,
     "is_liquid": true
   },
   "LT": {
     "name": "LT",
-    "sector": "CONGLOMERATE",
+    "company": "Larsen & Toubro",
+    "sector": "INFRA",
     "is_nifty": true,
     "is_liquid": true
   },
   "LTF": {
     "name": "LTF",
+    "company": "L&T Finance",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "LTM": {
     "name": "LTM",
+    "company": "LTM (LTIMindtree)",
     "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "LUPIN": {
     "name": "LUPIN",
+    "company": "Lupin",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "M&M": {
     "name": "M&M",
+    "company": "Mahindra & Mahindra",
     "sector": "AUTO",
     "is_nifty": true,
     "is_liquid": true
   },
+  "MAHABANK": {
+    "name": "MAHABANK",
+    "company": "Bank of Maharashtra",
+    "sector": "BANKING",
+    "is_nifty": false,
+    "is_liquid": true
+  },
   "MANAPPURAM": {
     "name": "MANAPPURAM",
+    "company": "Manappuram Finance",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "MANKIND": {
     "name": "MANKIND",
+    "company": "Mankind Pharma",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "MARICO": {
     "name": "MARICO",
+    "company": "Marico",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "MARUTI": {
     "name": "MARUTI",
+    "company": "Maruti Suzuki",
     "sector": "AUTO",
     "is_nifty": true,
     "is_liquid": true
   },
   "MAXHEALTH": {
     "name": "MAXHEALTH",
-    "sector": "HEALTHCARE",
+    "company": "Max Healthcare",
+    "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "MAZDOCK": {
     "name": "MAZDOCK",
-    "sector": "INFRA",
+    "company": "Mazagon Dock Shipbuilders",
+    "sector": "DEFENCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "MCX": {
     "name": "MCX",
-    "sector": "FINANCE",
+    "company": "Multi Commodity Exchange",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "MFSL": {
     "name": "MFSL",
+    "company": "Max Financial Services",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "MOTHERSON": {
     "name": "MOTHERSON",
+    "company": "Samvardhana Motherson",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "MOTILALOFS": {
     "name": "MOTILALOFS",
-    "sector": "FINANCE",
+    "company": "Motilal Oswal Financial Services",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "MPHASIS": {
     "name": "MPHASIS",
+    "company": "Mphasis",
     "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "MUTHOOTFIN": {
     "name": "MUTHOOTFIN",
+    "company": "Muthoot Finance",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "NAM-INDIA": {
     "name": "NAM-INDIA",
-    "sector": "FINANCE",
+    "company": "Nippon Life India Asset Management",
+    "sector": "CAP MARKET",
     "is_nifty": false,
     "is_liquid": true
   },
   "NATIONALUM": {
     "name": "NATIONALUM",
+    "company": "National Aluminium (NALCO)",
     "sector": "METAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "NAUKRI": {
     "name": "NAUKRI",
-    "sector": "TELECOM",
+    "company": "Info Edge (Naukri)",
+    "sector": "IT",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "NAVINFLUOR": {
+    "name": "NAVINFLUOR",
+    "company": "Navin Fluorine",
+    "sector": "CHEMICAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "NBCC": {
     "name": "NBCC",
+    "company": "NBCC India",
     "sector": "INFRA",
     "is_nifty": false,
     "is_liquid": true
   },
   "NESTLEIND": {
     "name": "NESTLEIND",
+    "company": "Nestle India",
     "sector": "FMCG",
     "is_nifty": true,
     "is_liquid": true
   },
   "NHPC": {
     "name": "NHPC",
+    "company": "NHPC",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "NMDC": {
     "name": "NMDC",
+    "company": "NMDC",
     "sector": "METAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "NTPC": {
     "name": "NTPC",
+    "company": "NTPC",
     "sector": "POWER",
     "is_nifty": true,
     "is_liquid": true
   },
-  "NUVAMA": {
-    "name": "NUVAMA",
-    "sector": "FINANCE",
-    "is_nifty": false,
-    "is_liquid": true
-  },
   "NYKAA": {
     "name": "NYKAA",
-    "sector": "TELECOM",
+    "company": "Nykaa (FSN E-Commerce)",
+    "sector": "RETAIL",
     "is_nifty": false,
     "is_liquid": true
   },
   "OBEROIRLTY": {
     "name": "OBEROIRLTY",
+    "company": "Oberoi Realty",
     "sector": "REALTY",
     "is_nifty": false,
     "is_liquid": true
   },
   "OFSS": {
     "name": "OFSS",
+    "company": "Oracle Financial Services Software",
     "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "OIL": {
     "name": "OIL",
+    "company": "Oil India",
     "sector": "ENERGY",
     "is_nifty": false,
     "is_liquid": true
   },
   "ONGC": {
     "name": "ONGC",
+    "company": "Oil and Natural Gas Corporation",
     "sector": "ENERGY",
     "is_nifty": true,
     "is_liquid": true
   },
   "PAGEIND": {
     "name": "PAGEIND",
-    "sector": "CONSUMER",
+    "company": "Page Industries",
+    "sector": "RETAIL",
     "is_nifty": false,
     "is_liquid": true
   },
   "PATANJALI": {
     "name": "PATANJALI",
+    "company": "Patanjali Foods",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "PAYTM": {
     "name": "PAYTM",
+    "company": "Paytm (One 97 Communications)",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "PERSISTENT": {
     "name": "PERSISTENT",
+    "company": "Persistent Systems",
     "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "PETRONET": {
     "name": "PETRONET",
+    "company": "Petronet LNG",
     "sector": "ENERGY",
     "is_nifty": false,
     "is_liquid": true
   },
   "PFC": {
     "name": "PFC",
+    "company": "Power Finance Corporation",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "PGEL": {
     "name": "PGEL",
-    "sector": "CONSUMER",
+    "company": "PG Electroplast",
+    "sector": "DURABLES",
     "is_nifty": false,
     "is_liquid": true
   },
   "PHOENIXLTD": {
     "name": "PHOENIXLTD",
+    "company": "Phoenix Mills",
     "sector": "REALTY",
     "is_nifty": false,
     "is_liquid": true
   },
   "PIDILITIND": {
     "name": "PIDILITIND",
+    "company": "Pidilite Industries",
     "sector": "CHEMICAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "PIIND": {
     "name": "PIIND",
+    "company": "PI Industries",
     "sector": "CHEMICAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "PNB": {
     "name": "PNB",
-    "sector": "BANK",
+    "company": "Punjab National Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "PNBHOUSING": {
     "name": "PNBHOUSING",
+    "company": "PNB Housing Finance",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "POLICYBZR": {
     "name": "POLICYBZR",
+    "company": "PB Fintech (Policybazaar)",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "POLYCAB": {
     "name": "POLYCAB",
+    "company": "Polycab India",
     "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "POWERGRID": {
     "name": "POWERGRID",
+    "company": "Power Grid Corporation",
     "sector": "POWER",
     "is_nifty": true,
     "is_liquid": true
   },
   "POWERINDIA": {
     "name": "POWERINDIA",
-    "sector": "POWER",
+    "company": "Hitachi Energy India",
+    "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "PREMIERENE": {
     "name": "PREMIERENE",
+    "company": "Premier Energies",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "PRESTIGE": {
     "name": "PRESTIGE",
+    "company": "Prestige Estates",
     "sector": "REALTY",
     "is_nifty": false,
     "is_liquid": true
   },
   "RADICO": {
     "name": "RADICO",
+    "company": "Radico Khaitan",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "RBLBANK": {
     "name": "RBLBANK",
-    "sector": "BANK",
+    "company": "RBL Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "RECLTD": {
     "name": "RECLTD",
+    "company": "REC Ltd",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "RELIANCE": {
     "name": "RELIANCE",
+    "company": "Reliance Industries",
     "sector": "ENERGY",
     "is_nifty": true,
     "is_liquid": true
   },
   "RVNL": {
     "name": "RVNL",
+    "company": "Rail Vikas Nigam",
     "sector": "INFRA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SAGILITY": {
+    "name": "SAGILITY",
+    "company": "Sagility",
+    "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "SAIL": {
     "name": "SAIL",
+    "company": "Steel Authority of India",
     "sector": "METAL",
-    "is_nifty": false,
-    "is_liquid": true
-  },
-  "SAMMAANCAP": {
-    "name": "SAMMAANCAP",
-    "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "SBICARD": {
     "name": "SBICARD",
+    "company": "SBI Cards",
     "sector": "FINANCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "SBILIFE": {
     "name": "SBILIFE",
+    "company": "SBI Life Insurance",
     "sector": "FINANCE",
     "is_nifty": true,
     "is_liquid": true
   },
   "SBIN": {
     "name": "SBIN",
-    "sector": "BANK",
+    "company": "State Bank of India",
+    "sector": "BANKING",
     "is_nifty": true,
     "is_liquid": true
   },
   "SHREECEM": {
     "name": "SHREECEM",
-    "sector": "CEMENT",
+    "company": "Shree Cement",
+    "sector": "INFRA",
     "is_nifty": false,
     "is_liquid": true
   },
   "SHRIRAMFIN": {
     "name": "SHRIRAMFIN",
+    "company": "Shriram Finance",
     "sector": "FINANCE",
     "is_nifty": true,
     "is_liquid": true
   },
   "SIEMENS": {
     "name": "SIEMENS",
+    "company": "Siemens",
     "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "SOLARINDS": {
     "name": "SOLARINDS",
-    "sector": "CHEMICAL",
+    "company": "Solar Industries",
+    "sector": "DEFENCE",
     "is_nifty": false,
     "is_liquid": true
   },
   "SONACOMS": {
     "name": "SONACOMS",
+    "company": "Sona BLW Precision",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "SRF": {
     "name": "SRF",
+    "company": "SRF",
     "sector": "CHEMICAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "SUNPHARMA": {
     "name": "SUNPHARMA",
+    "company": "Sun Pharmaceutical",
     "sector": "PHARMA",
     "is_nifty": true,
     "is_liquid": true
   },
   "SUPREMEIND": {
     "name": "SUPREMEIND",
-    "sector": "CONGLOMERATE",
+    "company": "Supreme Industries",
+    "sector": "CAPGOODS",
     "is_nifty": false,
     "is_liquid": true
   },
   "SUZLON": {
     "name": "SUZLON",
-    "sector": "CONGLOMERATE",
+    "company": "Suzlon Energy",
+    "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "SWIGGY": {
     "name": "SWIGGY",
-    "sector": "TELECOM",
+    "company": "Swiggy",
+    "sector": "RETAIL",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "SYRMA": {
+    "name": "SYRMA",
+    "company": "Syrma SGS Technology",
+    "sector": "DURABLES",
     "is_nifty": false,
     "is_liquid": true
   },
   "TATACONSUM": {
     "name": "TATACONSUM",
+    "company": "Tata Consumer Products",
     "sector": "FMCG",
     "is_nifty": true,
     "is_liquid": true
   },
   "TATAELXSI": {
     "name": "TATAELXSI",
-    "sector": "CONGLOMERATE",
+    "company": "Tata Elxsi",
+    "sector": "IT",
     "is_nifty": false,
     "is_liquid": true
   },
   "TATAPOWER": {
     "name": "TATAPOWER",
+    "company": "Tata Power",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "TATASTEEL": {
     "name": "TATASTEEL",
+    "company": "Tata Steel",
     "sector": "METAL",
     "is_nifty": true,
     "is_liquid": true
   },
   "TCS": {
     "name": "TCS",
+    "company": "Tata Consultancy Services",
     "sector": "IT",
     "is_nifty": true,
     "is_liquid": true
   },
+  "TDPOWERSYS": {
+    "name": "TDPOWERSYS",
+    "company": "TD Power Systems",
+    "sector": "CAPGOODS",
+    "is_nifty": false,
+    "is_liquid": true
+  },
   "TECHM": {
     "name": "TECHM",
+    "company": "Tech Mahindra",
     "sector": "IT",
     "is_nifty": true,
     "is_liquid": true
   },
   "TIINDIA": {
     "name": "TIINDIA",
+    "company": "Tube Investments of India",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "TITAN": {
     "name": "TITAN",
-    "sector": "CONSUMER",
+    "company": "Titan Company",
+    "sector": "DURABLES",
     "is_nifty": true,
     "is_liquid": true
   },
   "TMPV": {
     "name": "TMPV",
+    "company": "Tata Motors Passenger Vehicles",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "TORNTPHARM": {
     "name": "TORNTPHARM",
+    "company": "Torrent Pharmaceuticals",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true
   },
   "TRENT": {
     "name": "TRENT",
-    "sector": "CONSUMER",
+    "company": "Trent",
+    "sector": "RETAIL",
     "is_nifty": true,
     "is_liquid": true
   },
   "TVSMOTOR": {
     "name": "TVSMOTOR",
+    "company": "TVS Motor",
     "sector": "AUTO",
+    "is_nifty": false,
+    "is_liquid": true
+  },
+  "UJJIVANSFB": {
+    "name": "UJJIVANSFB",
+    "company": "Ujjivan Small Finance Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "ULTRACEMCO": {
     "name": "ULTRACEMCO",
-    "sector": "CEMENT",
+    "company": "UltraTech Cement",
+    "sector": "INFRA",
     "is_nifty": true,
     "is_liquid": true
   },
   "UNIONBANK": {
     "name": "UNIONBANK",
-    "sector": "BANK",
+    "company": "Union Bank of India",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "UNITDSPR": {
     "name": "UNITDSPR",
+    "company": "United Spirits",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "UNOMINDA": {
     "name": "UNOMINDA",
+    "company": "Uno Minda",
     "sector": "AUTO",
     "is_nifty": false,
     "is_liquid": true
   },
   "UPL": {
     "name": "UPL",
+    "company": "UPL",
     "sector": "CHEMICAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "VBL": {
     "name": "VBL",
+    "company": "Varun Beverages",
     "sector": "FMCG",
     "is_nifty": false,
     "is_liquid": true
   },
   "VEDL": {
     "name": "VEDL",
+    "company": "Vedanta",
     "sector": "METAL",
     "is_nifty": false,
     "is_liquid": true
   },
   "VMM": {
     "name": "VMM",
-    "sector": "CONGLOMERATE",
+    "company": "Vishal Mega Mart",
+    "sector": "RETAIL",
     "is_nifty": false,
     "is_liquid": true
   },
   "VOLTAS": {
     "name": "VOLTAS",
-    "sector": "CONSUMER",
+    "company": "Voltas",
+    "sector": "DURABLES",
     "is_nifty": false,
     "is_liquid": true
   },
   "WAAREEENER": {
     "name": "WAAREEENER",
+    "company": "Waaree Energies",
     "sector": "POWER",
     "is_nifty": false,
     "is_liquid": true
   },
   "WIPRO": {
     "name": "WIPRO",
+    "company": "Wipro",
     "sector": "IT",
     "is_nifty": true,
     "is_liquid": true
   },
+  "WOCKPHARMA": {
+    "name": "WOCKPHARMA",
+    "company": "Wockhardt",
+    "sector": "PHARMA",
+    "is_nifty": false,
+    "is_liquid": true
+  },
   "YESBANK": {
     "name": "YESBANK",
-    "sector": "BANK",
+    "company": "Yes Bank",
+    "sector": "BANKING",
     "is_nifty": false,
     "is_liquid": true
   },
   "ZYDUSLIFE": {
     "name": "ZYDUSLIFE",
+    "company": "Zydus Lifesciences",
     "sector": "PHARMA",
     "is_nifty": false,
     "is_liquid": true

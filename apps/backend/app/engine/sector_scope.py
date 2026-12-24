@@ -15,6 +15,7 @@ from collections import defaultdict
 
 from pydantic import BaseModel
 
+from app.core.sector_map import UNASSIGNED
 from app.models.domain import Instrument, MarketDirection
 
 
@@ -57,7 +58,7 @@ def compute_sector_strength(
     """Average member % change per sector + advancers/decliners, ranked."""
     buckets: dict[str, list[float]] = defaultdict(list)
     for inst in instruments:
-        if inst.symbol in pct_changes:
+        if inst.symbol in pct_changes and inst.sector != UNASSIGNED:
             buckets[inst.sector].append(pct_changes[inst.symbol])
 
     rows = []

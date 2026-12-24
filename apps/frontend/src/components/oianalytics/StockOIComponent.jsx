@@ -26,12 +26,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 /* ---------- CONFIG ------------------------------------------------------- */
 
-// Supported F&O symbols. Replace with the list your OI API supports.
+// Search list until /api/fno-stocks has answered with today's full F&O list.
 export const FNO_STOCKS = [
   ["RELIANCE", "Reliance Industries"], ["TCS", "Tata Consultancy Services"], ["INFY", "Infosys"], ["HDFCBANK", "HDFC Bank"],
   ["ICICIBANK", "ICICI Bank"], ["SBIN", "State Bank of India"], ["AXISBANK", "Axis Bank"], ["KOTAKBANK", "Kotak Mahindra Bank"],
   ["LT", "Larsen & Toubro"], ["ITC", "ITC"], ["HINDUNILVR", "Hindustan Unilever"], ["BHARTIARTL", "Bharti Airtel"],
-  ["MARUTI", "Maruti Suzuki"], ["TATAMOTORS", "Tata Motors"], ["SUNPHARMA", "Sun Pharmaceutical"], ["WIPRO", "Wipro"],
+  ["MARUTI", "Maruti Suzuki"], ["TMPV", "Tata Motors Passenger Vehicles"], ["SUNPHARMA", "Sun Pharmaceutical"], ["WIPRO", "Wipro"],
   ["HCLTECH", "HCL Technologies"], ["BAJFINANCE", "Bajaj Finance"], ["ASIANPAINT", "Asian Paints"], ["ONGC", "Oil & Natural Gas Corp"],
   ["NTPC", "NTPC"], ["POWERGRID", "Power Grid Corporation"], ["TATASTEEL", "Tata Steel"], ["ADANIENT", "Adani Enterprises"],
   ["TITAN", "Titan Company"], ["ULTRACEMCO", "UltraTech Cement"], ["INDUSINDBK", "IndusInd Bank"], ["HINDALCO", "Hindalco Industries"],
@@ -1467,6 +1467,14 @@ export default function StockOI() {
   const [text, setText] = useState("RELIANCE");
   const [open, setOpen] = useState(false);
   const [hi, setHi] = useState(0);
+  const [stocks, setStocks] = useState(FNO_STOCKS);
+  useEffect(() => {
+    let alive = true;
+    apiClient.get("/api/fno-stocks")
+      .then((r) => { if (alive && r.data?.stocks?.length) setStocks(r.data.stocks); })
+      .catch(() => {}); // the short list stays
+    return () => { alive = false; };
+  }, []);
   const [req, setReq] = useState(DEMO_AUTO_ANALYSE ? { symbol: "RELIANCE", n: 1 } : null); // { symbol, n }, set by ANALYSE
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("idle"); // idle | loading | ok | retry | na
@@ -1521,16 +1529,16 @@ export default function StockOI() {
   useEffect(() => { const id = setTimeout(() => setApplied(sel), 300); return () => clearTimeout(id); }, [sel]);
 
   const q = text.trim().toUpperCase();
-  const found = FNO_STOCKS.find((x) => x.symbol === q || x.name.toUpperCase() === q);
+  const found = stocks.find((x) => x.symbol === q || x.name.toUpperCase() === q);
   const valid = !!found;
   const matches = useMemo(() => {
-    if (!q) return FNO_STOCKS.slice(0, 12);
+    if (!q) return stocks.slice(0, 12);
     const rank = (x) => {
       const nm = x.name.toUpperCase();
       return x.symbol.startsWith(q) ? 0 : nm.split(/[\s&-]+/).some((w) => w.startsWith(q)) ? 1 : x.symbol.includes(q) || nm.includes(q) ? 2 : 3;
     };
-    return FNO_STOCKS.filter((x) => rank(x) < 3).sort((a, b) => rank(a) - rank(b)).slice(0, 12);
-  }, [q]);
+    return stocks.filter((x) => rank(x) < 3).sort((a, b) => rank(a) - rank(b)).slice(0, 12);
+  }, [q, stocks]);
 
   const pick = (x) => { setText(x.symbol); setOpen(false); };
   const analyse = () => { if (found) { setOpen(false); setReq((r) => ({ symbol: found.symbol, n: (r?.n ?? 0) + 1 })); } };

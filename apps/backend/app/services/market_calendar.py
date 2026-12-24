@@ -18,7 +18,6 @@ times are IST. Prices come from the live engine, so no price is ever invented.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -26,10 +25,10 @@ import time
 import zlib
 from datetime import date, datetime, timedelta
 from html import unescape
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.core.sector_map import load_sector_map
 from app.core.timeframes import IST, set_holidays
 from app.services import nse_client
 from app.services.saved_feed import SavedFeed, SourceDown
@@ -45,8 +44,6 @@ def _today() -> date:
 
 
 # ── sector map ─────────────────────────────────────────────────────────────
-_SECTOR_MAP: dict[str, dict] | None = None
-
 # Sector keys in sector_map.json -> the labels the News page shows.
 _SECTOR_LABEL = {
     "BANK": "Banking", "BANKING": "Banking", "FINANCE": "Finance", "NBFC": "Finance",
@@ -57,28 +54,12 @@ _SECTOR_LABEL = {
     "REALTY": "Realty", "INFRA": "Infra", "CAPGOODS": "Industrial",
     "CEMENT": "Industrial", "CHEMICAL": "Industrial", "TELECOM": "Telecom",
     "MEDIA": "Media", "TEXTILE": "Industrial", "DIVERSIFIED": "Others",
+    "CAP MARKET": "Finance", "DEFENCE": "Industrial", "DURABLES": "Consumer", "RETAIL": "Consumer",
 }
 
 
 def _sector_map() -> dict[str, dict]:
-    global _SECTOR_MAP
-    if _SECTOR_MAP is not None:
-        return _SECTOR_MAP
-    here = Path(__file__).resolve()
-    for base in (Path.cwd(), here.parents[2], here.parents[3]):
-        candidate = base / "data" / "sector_map.json"
-        if candidate.exists():
-            try:
-                _SECTOR_MAP = json.loads(candidate.read_text(encoding="utf-8"))
-                logger.info("market_calendar: sector map loaded (%d symbols) from %s",
-                            len(_SECTOR_MAP), candidate)
-                return _SECTOR_MAP
-            except Exception as exc:
-                logger.warning("market_calendar: sector map unreadable at %s: %s",
-                               candidate, exc)
-    logger.warning("market_calendar: sector_map.json not found; sector/liquid will be null")
-    _SECTOR_MAP = {}
-    return _SECTOR_MAP
+    return load_sector_map()
 
 
 def sector_label(key: str | None) -> str | None:

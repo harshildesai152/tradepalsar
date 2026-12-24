@@ -36,9 +36,9 @@ INDICES: dict[str, dict] = {
     "INDIA VIX":           {"token": "99926017", "exchange": "NSE", "sector": None},
 
     # --- NSE sectoral (linked to a sector_map.json sector key) ---------------
-    "BANK NIFTY":          {"token": "99926009", "exchange": "NSE", "sector": "BANK"},
-    "NIFTY PSU BANK":      {"token": "99926025", "exchange": "NSE", "sector": "BANK"},
-    "NIFTY PVT BANK":      {"token": "99926047", "exchange": "NSE", "sector": "BANK"},
+    "BANK NIFTY":          {"token": "99926009", "exchange": "NSE", "sector": "BANKING"},
+    "NIFTY PSU BANK":      {"token": "99926025", "exchange": "NSE", "sector": "BANKING"},
+    "NIFTY PVT BANK":      {"token": "99926047", "exchange": "NSE", "sector": "BANKING"},
     "FIN NIFTY":           {"token": "99926037", "exchange": "NSE", "sector": "FINANCE"},
     "NIFTY IT":            {"token": "99926008", "exchange": "NSE", "sector": "IT"},
     "NIFTY AUTO":          {"token": "99926029", "exchange": "NSE", "sector": "AUTO"},
@@ -69,7 +69,7 @@ INDICES: dict[str, dict] = {
     "SENSEX":              {"token": "99919000", "exchange": "BSE", "sector": None},
     "SENSEX 50":           {"token": "99919082", "exchange": "BSE", "sector": None},
     "SENSEX NEXT 50":      {"token": "99919083", "exchange": "BSE", "sector": None},
-    "BANKEX":              {"token": "99919012", "exchange": "BSE", "sector": "BANK"},
+    "BANKEX":              {"token": "99919012", "exchange": "BSE", "sector": "BANKING"},
     # BSE cap indices: use the tokens Angel maintains live. The plain
     # "S&P BSE MIDCAP"/"SMALLCAP"/"100/200/500" tokens return open==0 with a
     # garbage % (verified live: -7% on a flat day), so the SELECT / numbered
@@ -81,7 +81,7 @@ INDICES: dict[str, dict] = {
     "S&P BSE 250 LARGEMIDCAP INDEX": {"token": "99919089", "exchange": "BSE", "sector": None},
     "S&P BSE 400 MIDSMALLCAP INDEX": {"token": "99919090", "exchange": "BSE", "sector": None},
     "S&P BSE TELECOM":     {"token": "99919087", "exchange": "BSE", "sector": "TELECOM"},
-    "S&P BSE CONSUMER DURABLES": {"token": "99919008", "exchange": "BSE", "sector": "CONSUMER"},
+    "S&P BSE CONSUMER DURABLES": {"token": "99919008", "exchange": "BSE", "sector": "DURABLES"},
     "S&P BSE CAPITAL GOODS":     {"token": "99919007", "exchange": "BSE", "sector": "CAPGOODS"},
     "S&P BSE HEALTHCARE":  {"token": "99919009", "exchange": "BSE", "sector": "PHARMA"},
     # Underlying spot for the FOCIT (BSE IT) index options.

@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import date as _date, datetime, time as _time, timedelta
 from typing import Optional
 
+from app.core.sector_map import sector_names
 from app.engine.stock_oi_calc import (
     IST,
     SESSION_OPEN,
@@ -27,11 +28,7 @@ from app.engine.stock_oi_calc import (
 )
 from app.services.stock_oi_ingest import parse_strikes
 
-SECTORS = [
-    "IT", "INFRA", "POWER", "AUTO", "REALTY",
-    "METAL", "FMCG", "TELECOM", "CHEMICAL", "ENERGY",
-    "BANK", "CEMENT", "PHARMA", "CONSUMER", "TEXTILE",
-]
+SECTORS = sector_names()  # the site's one sector list
 BIAS_OI_PP = 1.0      # put% - call% gap (percentage points) needed for a bias
 BIAS_PRICE_PCT = 0.15  # sector price move (%) that must agree with it
 
@@ -92,7 +89,7 @@ def build_metrics(
     rows: list[dict], bases: dict[str, dict], t_from: _time, t_to: _time,
     sector_map: dict[str, str],
 ) -> Optional[dict]:
-    """Aggregate per-stock, per-strike OI into the 15 sectors for [t_from, t_to]."""
+    """Aggregate per-stock, per-strike OI into the sectors for [t_from, t_to]."""
     if not rows:
         return None
     sectors = {s: _empty() for s in SECTORS}

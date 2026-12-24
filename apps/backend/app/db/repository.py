@@ -14,12 +14,13 @@ import asyncio
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 
-from sqlalchemy import and_, case, delete, func, select, text, tuple_
+from sqlalchemy import and_, case, delete, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.sector_map import stock_sectors
 from app.core.timeframes import (
     IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, holidays, last_trading_day, session_day, to_ist,
 )
@@ -73,7 +74,8 @@ async def load_instruments() -> list:
 
     sm = get_sessionmaker()
     async with sm() as session:  # type: AsyncSession
-        rows = (await session.execute(select(models.Instrument))).scalars().all()
+        rows = (await session.execute(
+            select(models.Instrument).where(models.Instrument.is_fo.is_(True)))).scalars().all()
     return [
         DomainInstrument(
             symbol=r.symbol,
@@ -109,6 +111,12 @@ async def save_instruments(instruments: list) -> None:
                 set_={k: values[k] for k in values if k != "symbol"},
             )
             await session.execute(stmt)
+        if len(instruments) >= 100:  # the full list, not a replay sample
+            # A stock that left F&O keeps its row (its history refers to it).
+            await session.execute(
+                update(models.Instrument)
+                .where(models.Instrument.symbol.not_in([i.symbol for i in instruments]))
+                .values(is_fo=False, updated_at=now))
         await session.commit()
 
 
@@ -1561,7 +1569,7 @@ async def load_cz_events() -> dict[str, list]:
     for row in rows:
         event = CZEvent(
             symbol=row.symbol,
-            sector=row.sector,
+            sector=stock_sectors().get(row.symbol, row.sector),  # a saved row may carry an old sector name
             cz_number=row.cz_number,
             base_high=row.base_high,
             base_low=row.base_low,
@@ -1701,7 +1709,7 @@ async def load_breakouts(day: date) -> list:
     return [
         BreakoutEntry(
             symbol=row.symbol,
-            sector=row.sector,
+            sector=stock_sectors().get(row.symbol, row.sector),  # a saved row may carry an old sector name
             one_hour_sp=row.one_hour_sp or 0.0,
             one_hour_high=row.one_hour_high,
             one_hour_low=row.one_hour_low,

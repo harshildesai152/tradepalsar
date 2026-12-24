@@ -53,31 +53,22 @@ const SECTOR_ICONS = {
   IT: "laptop",
   FMCG: "cart",
   PHARMA: "pill",
-  HEALTHCARE: "pill",
   METAL: "warehouse",
   CAPGOODS: "warehouse",
   BANKING: "bank",
   FINANCE: "bank",
+  "CAP MARKET": "signal",
   AUTO: "car",
   ENERGY: "lightning",
   POWER: "lightning",
   REALTY: "building",
   INFRA: "building",
-  CEMENT: "building",
-  CONSUMER: "bag",
+  DURABLES: "bag",
+  RETAIL: "bag",
+  DEFENCE: "shield",
   TELECOM: "signal",
-  CONGLOMERATE: "layers",
   CHEMICAL: "flask",
 };
-
-// Canonical 18-sector scheme (NSE F&O guide, July 2026). BANK shown as BANKING
-// to match the display/selection code below. Every sector always gets a chip,
-// even with zero zones, so the full list is visible.
-const SECTORS = [
-  "BANKING", "FINANCE", "AUTO", "METAL", "CEMENT", "CHEMICAL",
-  "ENERGY", "POWER", "INFRA", "CAPGOODS", "FMCG", "CONSUMER",
-  "IT", "TELECOM", "PHARMA", "HEALTHCARE", "REALTY", "CONGLOMERATE",
-];
 
 // Helper component to render sector icons
 function SectorIcon({ type, className = "w-4 h-4" }) {
@@ -166,6 +157,12 @@ function SectorIcon({ type, className = "w-4 h-4" }) {
           <polygon points="12 2 2 7 12 12 22 7 12 2" />
           <polyline points="2 17 12 22 22 17" />
           <polyline points="2 12 12 17 22 12" />
+        </svg>
+      );
+    case "shield":
+      return (
+        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3l7 3v5c0 4.6-2.9 8.4-7 10-4.1-1.6-7-5.4-7-10V6l7-3z" />
         </svg>
       );
     case "flask":
@@ -325,7 +322,7 @@ function toTableRow(item) {
   const breakoutTs = timeOf(item.breakout_time);
   return {
     symbol: item.symbol || "",
-    sector: sector.toUpperCase() === "BANK" ? "BANKING" : sector,
+    sector,
     range: parseFloat(item.cz_range) || 0,
     formationTime: formatDateTime(item.formation_time),
     breakoutTime: formatDateTime(item.breakout_time),
@@ -375,6 +372,14 @@ export function ConsolidationZoneScannerDashboard() {
   const [selectedIndexTab, setSelectedIndexTab] = useState(DEFAULT_INDEX_TAB); // ALL, NIFTY, NON NIFTY, NON NIFTY LIQUID
   const [selectedCzLevels, setSelectedCzLevels] = useState([...DEFAULT_CZ_LEVELS]); // Array of numbers: 1, 2, 3
   const [selectedSectors, setSelectedSectors] = useState([]); // Array of sectors clicked, e.g. ["IT", "BANKING"]
+  const [sectorIds, setSectorIds] = useState([]); // today's sectors, from the server
+  useEffect(() => {
+    let alive = true;
+    apiGet("/api/sectors")
+      .then((r) => { if (alive) setSectorIds((r?.sectors || []).map((s) => s.sector.toUpperCase())); })
+      .catch(() => {}); // the sectors that have zones still show
+    return () => { alive = false; };
+  }, []);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedStatuses, setSelectedStatuses] = useState([]); // Array of strings: "BREAKOUT", "BREAKDOWN"
   const [isInitialized, setIsInitialized] = useState(false);
@@ -408,7 +413,7 @@ export function ConsolidationZoneScannerDashboard() {
     const sector = params.get("sector");
     if (sector) {
       setSelectedSectors(
-        sector.split(",").filter(Boolean).map((s) => (s === "BANK" ? "BANKING" : s))
+        sector.split(",").filter(Boolean)
       );
     }
 
@@ -623,17 +628,17 @@ export function ConsolidationZoneScannerDashboard() {
     return counts;
   }, [countsData]);
 
-  // All 18 canonical sectors get a chip (zero-count included). Ordered by zone
+  // Every sector of the F&O list gets a chip (zero-count included). Ordered by zone
   // count so the busiest sectors lead, empty sectors trail alphabetically.
   const sectorChips = useMemo(
     () =>
-      SECTORS.map((id) => ({
+      (sectorIds.length ? sectorIds : Object.keys(sectorCounts)).map((id) => ({
         id,
         name: id,
         count: sectorCounts[id] || 0,
         icon: SECTOR_ICONS[id],
       })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
-    [sectorCounts]
+    [sectorIds, sectorCounts]
   );
 
   // Header summary for the sector tiles: zones in view, sectors that have

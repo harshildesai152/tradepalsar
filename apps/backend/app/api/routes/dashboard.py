@@ -29,6 +29,7 @@ from app.api.payloads import (
     sector_id,
 )
 from app.core.jsonresponse import ISTJSONResponse
+from app.core.sector_map import UNASSIGNED, load_sector_map
 from app.core.timeframes import (
     OI_ALLOWED_INTERVALS,
     OI_BUCKET_MINUTES,
@@ -110,9 +111,21 @@ async def list_sectors(request: Request):
     orch = _orch(request)
     counts: dict[str, int] = {}
     for inst in orch.instruments:
+        if inst.sector == UNASSIGNED:
+            continue
         counts[inst.sector] = counts.get(inst.sector, 0) + 1
     sectors = [{"sector": k, "stock_count": v} for k, v in sorted(counts.items())]
     return {"count": len(sectors), "sectors": sectors}
+
+
+@router.get("/fno-stocks", tags=["Market"])
+async def list_fno_stocks(request: Request):
+    """Today's F&O stocks with company name and sector (search boxes)."""
+    rows = load_sector_map()
+    return {"stocks": [
+        {"symbol": i.symbol, "name": rows.get(i.symbol, {}).get("company") or i.symbol, "sector": i.sector}
+        for i in sorted(_orch(request).instruments, key=lambda i: i.symbol)
+    ]}
 
 
 @router.get("/dashboard", tags=["Market"])
@@ -516,7 +529,8 @@ async def weighted_sector_strength(
     orch = _orch(request)
     sector_symbols: dict[str, list[str]] = defaultdict(list)
     for inst in orch.instruments:
-        sector_symbols[inst.sector].append(inst.symbol)
+        if inst.sector != UNASSIGNED:
+            sector_symbols[inst.sector].append(inst.symbol)
 
     sectors = []
     for sector, symbols in sector_symbols.items():
@@ -652,7 +666,7 @@ async def sector_performance(
 
     orch = _orch(request)
     # Collect known sectors from instruments as a fallback ordering.
-    known_sectors = dict.fromkeys(inst.sector for inst in orch.instruments)
+    known_sectors = dict.fromkeys(i.sector for i in orch.instruments if i.sector != UNASSIGNED)
 
     result_sectors = []
     for sector in sector_slots.keys() or known_sectors.keys():

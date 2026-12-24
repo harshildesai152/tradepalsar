@@ -136,7 +136,7 @@ async def _consume_feed(app: FastAPI) -> None:
     # Replay/local runs off a small sample file (a couple of sectors), which
     # makes the sector board show only those sectors. When the DB already holds
     # the full persisted universe, prefer it so local mirrors production's full
-    # 18-sector set. Live mode already loads the full universe from Angel.
+    # sector set. Live mode already loads the full universe from Angel.
     if settings.replay_mode and settings.persistence_enabled:
         try:
             from app.db import repository as _repo
