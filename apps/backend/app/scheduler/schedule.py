@@ -523,6 +523,7 @@ def build_scheduler(
 
     sweep_lock = asyncio.Lock()      # detector defers to a running sweep
     hl_suspects: set[str] = set()    # debounce state across detector runs
+    hl_asked: dict[str, tuple] = {}  # stock -> the exchange's day (high, low) at its last repair
     hl_running = False               # re-entrancy guard for the hl-detector
 
     # Shared reconcile high-water mark: the instant through which the in-memory
@@ -597,7 +598,7 @@ def build_scheduler(
     # because they are saved at the end. So: a budget, the stocks with the fewest
     # exact minutes first (each sweep gets on where the last one stopped), and
     # the high-water mark moves only when every stock was really fetched.
-    PRE_SWEEP_BUDGET_S = 6 * 60
+    PRE_SWEEP_BUDGET_S = 6 * 60         # from the start, waiting for the lock included
     PRE_SWEEP_BATCH = 15
 
     async def _pre_sweep():
@@ -606,9 +607,14 @@ def build_scheduler(
         now = _now_in_session()
         if now is None:
             return
-        frm = _incr_from(now, now)
         swept = False
+        started = asyncio.get_running_loop().time()
         async with sweep_lock:
+            frm = _incr_from(now, now)
+            budget = PRE_SWEEP_BUDGET_S - (asyncio.get_running_loop().time() - started)
+            if budget < 30:
+                logger.info("pre-sweep: skipped, another repair ran until now")
+                return
             collected: list = []
             if frm is None:
                 swept = True  # books already broker-exact through now
@@ -630,7 +636,7 @@ def build_scheduler(
                 try:
                     complete = False
                     try:
-                        await asyncio.wait_for(_fetch_all(), timeout=PRE_SWEEP_BUDGET_S)
+                        await asyncio.wait_for(_fetch_all(), timeout=budget)
                         complete = failed is None or len(failed) == failed_before
                     except asyncio.TimeoutError:
                         pass
@@ -717,7 +723,10 @@ def build_scheduler(
                 hl = book.day_high_low() if book is not None else None
                 if hl is None:
                     continue
-                if hl[0] < hi - 0.001 or hl[1] > lo + 0.001:
+                # Asked already and the day range did not move since: the broker's
+                # candles simply do not contain that price (e.g. a pre-open trade).
+                # Asking again every 2 min kept the same stocks in all ten slots.
+                if (hl[0] < hi - 0.001 or hl[1] > lo + 0.001) and hl_asked.get(sym) != (hi, lo):
                     mismatched.append(sym)
             to_fix = [s for s in mismatched if s in hl_suspects][:10]
             hl_suspects.clear()
@@ -742,6 +751,8 @@ def build_scheduler(
                         frm, now, symbols=to_fix, on_candles=_repair_sink(collected),
                         pace=0.3)
                     await _save_chunked(collected)
+                    got = {c.symbol for c in collected}
+                    hl_asked.update({sym: feed[sym] for sym in to_fix if sym in got and sym in feed})
                     logger.info("hl-detector: repaired %s", to_fix)
                     fixed = True
                 except Exception:

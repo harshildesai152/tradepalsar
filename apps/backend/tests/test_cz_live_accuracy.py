@@ -277,6 +277,16 @@ async def test_restart_joins_the_stored_zones(db):
     assert set(await repository.load_cz_events()) == {S, "AHEAD"}
 
 
+def test_the_closest_call_is_checked_first(clock):
+    o = engine(ticks((110, 100), (109.95, 101), upto=at(11, 20)))       # 0.05 % from the edge
+    near = ticks((110, 100), (109.99, 101), upto=at(11, 20))             # 0.01 %
+    clear = ticks((110, 100), (109, 101), upto=at(11, 20))
+    for sym, book in (("NEAR", near), ("CLEAR", clear)):
+        o.instruments.append(Instrument(symbol=sym, token=sym, sector="IT"))
+        o.books[sym] = book
+    assert o.cz_close_calls() == ["NEAR", S]
+
+
 def test_the_quick_look_reports_only_a_change(clock):
     told = []
     o = engine(ticks((110, 100), (109, 101), upto=at(11, 20)))
@@ -348,15 +358,44 @@ class _Source:
         return {}
 
 
-async def test_the_hourly_sweep_gives_up_in_time_and_goes_on_where_it_stopped(monkeypatch):
+def _freeze(monkeypatch, when):
     import datetime as dt
 
     class Clock(dt.datetime):
         @classmethod
         def now(cls, tz=None):
-            return at(10, 8)
+            return when
 
     monkeypatch.setattr(dt, "datetime", Clock)
+
+
+async def test_a_price_the_broker_does_not_have_is_asked_for_once(monkeypatch):
+    _freeze(monkeypatch, at(12, 0))
+
+    async def save(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(repository, "save_candles_bulk", save)
+    o = engine(ticks((110, 100), (109, 101), upto=at(12, 0)))
+    src = _Source()
+    day = {S: (111.0, 100.0)}                                             # 111 traded before 09:15
+
+    async def ranges():
+        return dict(day)
+
+    src.fetch_day_high_low = ranges
+    job = sched_mod.build_scheduler(o, source=src).get_job("hl_detector").func
+    for _ in range(4):
+        await job()
+    assert len(src.asked) == 1                                            # seen twice, asked once
+    day[S] = (112.0, 100.0)                                               # a new high our ticks missed
+    await job()
+    await job()
+    assert len(src.asked) == 2
+
+
+async def test_the_hourly_sweep_gives_up_in_time_and_goes_on_where_it_stopped(monkeypatch):
+    _freeze(monkeypatch, at(10, 8))
     saved = []
 
     async def save(candles, overwrite=False):
@@ -378,7 +417,7 @@ async def test_the_hourly_sweep_gives_up_in_time_and_goes_on_where_it_stopped(mo
     src.stall = True
     job = sched_mod.build_scheduler(o, source=src).get_job("pre_sweep").func
     await job()
-    assert budgets == [360]
+    assert 359 < budgets[0] <= 360
     first = [s for _f, batch in src.asked for s in batch]
     assert len(first) == 30 and {c.symbol for c in saved} == set(first)   # nothing is lost
 

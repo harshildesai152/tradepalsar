@@ -125,7 +125,7 @@ class _CZStateMachine:
         # decisions flip on a tiny data error (a missed tick), so the scheduler
         # re-fetches broker-exact candles for them.
         self.margin_pct = margin_pct
-        self.close_call = False
+        self.close_call: float | None = None     # % between the closest pair, None = all clear
         # No sector direction here: every stock is watched for BOTH a breakout
         # (close above base HIGH) and a breakdown (close below base LOW); the
         # first one to print decides the signal. A live sector flip therefore
@@ -252,8 +252,9 @@ class _CZStateMachine:
 
     def _note_close(self, value: float, edge: float, ref: float, exact: bool) -> None:
         if self.margin_pct is not None and ref > 0 and not exact:
-            if abs(value - edge) <= ref * self.margin_pct / 100.0:
-                self.close_call = True
+            gap = abs(value - edge) / ref * 100.0
+            if gap <= self.margin_pct and (self.close_call is None or gap < self.close_call):
+                self.close_call = gap
 
     def _check_inside(self, base: _Hour, candle: _Hour) -> bool:
         """is_inside(), noting a close call on either edge."""
@@ -362,15 +363,21 @@ def evaluate_symbol_cz(
     return _CZStateMachine(symbol, sector, book, day_marks=day_marks, reach=reach).run()
 
 
-def has_cz_close_call(
+def has_cz_close_call(*args, **kwargs) -> bool:
+    """True when ``cz_close_call`` finds one."""
+    return cz_close_call(*args, **kwargs) is not None
+
+
+def cz_close_call(
     symbol: str,
     sector: str,
     book: SymbolCandleBook,
     margin_pct: float = 0.1,
     day_marks: Sequence[tuple[float, float] | None] | None = None,
-) -> bool:
-    """True when any CZ decision today hangs on a value within `margin_pct` %
-    of a base edge: an hour candle's high/low next to the base high/low (inside
+) -> float | None:
+    """How close today's closest call was, in %: the smaller, the more a missed
+    tick could have flipped it. None when no CZ decision hangs on a value within
+    `margin_pct` % of a base edge: an hour candle's high/low next to the base high/low (inside
     or not), or a breaking 1M close next to the edge it broke. Those are the
     decisions that a missed tick in the live-built candles can flip. A decision
     between two exact values (broker or exchange) is never one of them."""

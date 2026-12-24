@@ -33,8 +33,8 @@ from app.engine.aggregator import SymbolCandleBook
 from app.engine.breakout_filter import build_breakout_filter
 from app.engine.sp_live import TF_SLOT, SpTracker, resolve_slots
 from app.engine.cz_engine import (
+    cz_close_call,
     evaluate_symbol_cz,
-    has_cz_close_call,
     latest_cz_per_number,
     same_cz_zone,
 )
@@ -630,7 +630,8 @@ class Orchestrator:
         return n
 
     def cz_close_calls(self) -> list[str]:
-        """Stocks with a zone decision that one missed tick could flip."""
+        """Stocks with a zone decision that one missed tick could flip, the closest
+        call first (more are found than the broker's rate limit lets us check)."""
         from app.engine.sp_live import hour_close
 
         today = datetime.now(IST).date()
@@ -641,9 +642,10 @@ class Orchestrator:
             if book is None or book.trading_date != today:
                 continue
             marks = self._day_marks(inst.symbol, today, closes, None)
-            if has_cz_close_call(inst.symbol, inst.sector, book, day_marks=marks):
-                out.append(inst.symbol)
-        return out
+            gap = cz_close_call(inst.symbol, inst.sector, book, day_marks=marks)
+            if gap is not None:
+                out.append((gap, inst.symbol))
+        return [sym for _gap, sym in sorted(out)]
 
     def cz_unconfirmed(self, margin_pct: float = 0.1) -> list[str]:
         """Stocks on the page whose zone the broker's candle should settle now:
