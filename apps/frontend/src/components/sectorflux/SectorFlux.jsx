@@ -2329,20 +2329,8 @@ const Seg = ({ value, onChange, options, label }) => (
   </div>
 );
 
-function Head({ k, title, desc, children }) {
-  return (
-    <div className="t-head">
-      <div className="t-head-t">
-        <span className="t-head-ico"><Icon k={k} /></span>
-        <div>
-          <h1>{title}</h1>
-          {desc ? <p>{desc}</p> : null}
-        </div>
-      </div>
-      {children && <div className="t-head-r">{children}</div>}
-    </div>
-  );
-}
+/* the tab bar already names the open section, so its title is only read out by screen readers */
+const Title = ({ children }) => <h1 className="t-vh">{children}</h1>;
 
 const Learn = ({ children }) => (
   <details className="t-learn">
@@ -2351,29 +2339,11 @@ const Learn = ({ children }) => (
   </details>
 );
 
-/* shown in every analysis module: replay notice + the focus sector with a way to its stocks */
-function ModuleTools() {
-  const { live, frameTime, goLive, focus, rows, goStocks } = useX();
-  const fo = focus ? rows.find((r) => r.sector === focus) : null;
-  return (
-    <>
-      {!live && <button className="t-tchip" onClick={goLive} title="Back to the latest data">Showing {frameTime}. Go live</button>}
-      {fo && (
-        <button className="t-fchip" onClick={() => goStocks(fo.sector)} title={`Open ${labelOf(fo)} stocks in the Overview`}>
-          <i className={`t-fdot is-${dir(fo.change)}`} />{labelOf(fo)}
-          <span className={`t-n is-${dir(fo.change)}`}>{pct(fo.change)}</span>
-          <em>Open stocks</em>
-        </button>
-      )}
-    </>
-  );
-}
-
-function NoData({ k, title }) {
+function NoData({ title }) {
   const { status, error, onRetry, refresh } = useX();
   return (
     <>
-      <Head k={k} title={title} desc="" />
+      <Title>{title}</Title>
       {status === "loading" ? <div className="ss-skel" aria-busy="true" aria-label="Loading sector data" />
         : status === "error" ? (
           <div className="ss-state"><b>Couldn’t load sector data</b><span>{error || "Something went wrong while fetching the latest prices."}</span>
@@ -2406,9 +2376,7 @@ function RelStrength() {
 
   return (
     <>
-      <Head k="rs" title="Relative strength" desc="Each sector measured against the index. The centre line is the index, so bars to the right are beating it.">
-        <ModuleTools />
-      </Head>
+      <Title>Relative strength</Title>
       {early && <div className="t-note is-warn" role="note">This is the first 30 minutes of the session. Early moves are noisy, so give ranks time to settle before reading much into them.</div>}
 
       {best && (
@@ -2546,7 +2514,7 @@ function Breadth() {
   if (list.length === 0) {
     return (
       <>
-        <Head k="breadth" title="Breadth and concentration" desc="Is a sector move shared across its stocks, or carried by one heavy name?"><ModuleTools /></Head>
+        <Title>Breadth and concentration</Title>
         {chips}
         <div className="ss-state"><b>No stock data for {name}</b><span>Pass it through the <code>stocks</code> prop to see its breadth.</span></div>
       </>
@@ -2565,7 +2533,7 @@ function Breadth() {
 
   return (
     <>
-      <Head k="breadth" title="Breadth and concentration" desc="Is a sector move shared across its stocks, or carried by one heavy name?"><ModuleTools /></Head>
+      <Title>Breadth and concentration</Title>
       {chips}
       {!hasW && <div className="t-note is-warn" role="note">Stock weights were not provided, so every stock counts equally here.</div>}
 
@@ -2699,7 +2667,7 @@ function Volume() {
   if (all.length === 0) {
     return (
       <>
-        <Head k="vol" title="Volume check" desc="A big price move means more when plenty of shares traded."><ModuleTools /></Head>
+        <Title>Volume check</Title>
         <div className="ss-state"><b>No volume data</b><span>Give each stock a <code>volumeRatio</code> (today’s volume compared with normal), or <code>volume</code> and <code>avgVolume</code>.</span></div>
       </>
     );
@@ -2710,22 +2678,22 @@ function Volume() {
 
   return (
     <>
-      <Head k="vol" title="Volume check" desc="A big price move means more when plenty of shares traded. Each dot is one stock.">
-        <ModuleTools />
-        <label className="t-sel">Sector
-          <select value={sec} onChange={(e) => setSec(e.target.value)}>
-            <option value="all">All sectors</option>
-            {rows.map((r) => <option key={r.sector} value={r.sector}>{labelOf(r)}</option>)}
-          </select>
-        </label>
-      </Head>
+      <Title>Volume check</Title>
       <div className="t-kpis">
         <Kpi label="Confirmed moves" value={count("Confirmed")} tone="up" note="1% or more on strong volume" />
         <Kpi label="Weak-volume moves" value={count("Weak volume")} tone="warn" note="1% or more on light volume" />
         <Kpi label="Thin stocks" value={count("Thin")} note="Under 0.6 times normal" />
         <Kpi label="Busiest stock" value={hot ? <Named symbol={hot.symbol} /> : "None"} note={hot ? `${hot.vol.toFixed(1)} times normal` : ""} />
       </div>
-      <section className="t-block">
+      <section className="t-block" aria-label="Price change against volume">
+        <div className="t-cardtools">
+          <label className="t-sel">Sector
+            <select value={sec} onChange={(e) => setSec(e.target.value)}>
+              <option value="all">All sectors</option>
+              {rows.map((r) => <option key={r.sector} value={r.sector}>{labelOf(r)}</option>)}
+            </select>
+          </label>
+        </div>
         <Scatter pts={pts} act={act} setAct={setAct} onPick={setFocus} />
       </section>
       <div className={`t-table t-vol ${halves.length > 1 ? "is-two" : ""}`} role="table" aria-label="Largest moves with their volume reading">
@@ -3118,13 +3086,6 @@ function SectorScope({
   const activeSector = selected != null && rowMap[selected] ? selected : rows[0] ? rows[0].sector : null;
 
   // "Open stocks" from any module: switch to the Overview, then jump to that sector's card
-  const pendingJump = useRef(null);
-  const goStocks = useCallback((name) => { pendingJump.current = name; setTab("overview"); }, []);
-  useEffect(() => {
-    if (tab === "overview" && pendingJump.current) { const n = pendingJump.current; pendingJump.current = null; pick(n); }
-  }, [tab, pick]);
-  const goLive = useCallback(() => { setPlaying(false); setIdx(Math.max(N - 1, 0)); }, [N]);
-
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -3183,7 +3144,7 @@ function SectorScope({
 
   const ctx = {
     rows, perf, bench, hist, stockMap, demo, tab, status, error, onRetry, refresh: () => refreshFn.current(false),
-    live, frameTime: frame.time, goLive, focus: selected, setFocus: setSelected, activeSector, goStocks,
+    live, frameTime: frame.time, focus: selected, setFocus: setSelected, activeSector,
   };
 
   /* ---- Overview module (the original sector performance page) ---- */
@@ -3195,27 +3156,28 @@ function SectorScope({
           <button className={`ss-top ${showTop ? "is-on" : ""}`} onClick={backToChart} tabIndex={showTop ? 0 : -1}
             aria-label="Back to sector chart" title="Back to chart"><IconUp s={16} w={2.6} /></button>
         </div>
-        <Head k="overview" title="Sector performance overview" desc={`Each bar is the sector\u2019s change against the previous close, as it stood at ${frame.time}.`}>
-          <button className={`ss-chipbtn ${autoScale ? "is-on" : ""}`} onClick={() => setAutoScale(!autoScale)}
-            aria-pressed={autoScale} title="Fit the axis to this time step instead of the whole day">
-            Scale: {autoScale ? "Now" : "Day"}
-          </button>
-          {!compact && (
-            <div className="ss-toggle" role="group" aria-label="Chart type">
-              {["bar", "area"].map((m) => (
-                <button key={m} aria-pressed={mode === m} className={`ss-tab ${mode === m ? "is-on" : ""}`} onClick={() => setMode(m)}>
-                  {m === "bar" ? "Bar" : "Area"}
-                </button>
-              ))}
-            </div>
-          )}
-          <button className={`ss-refresh ${busy ? "is-spin" : ""}`} onClick={() => refreshFn.current(false)} aria-label="Refresh sector data" title="Refresh">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M20 12a8 8 0 1 1-2.6-5.9" /><path d="M20 4v5h-5" />
-            </svg>
-          </button>
-        </Head>
+        <Title>Sector performance overview</Title>
         <section ref={chartRef} className="ss-card ss-chartcard" aria-label="Sector performance overview">
+          <div className="t-cardtools">
+            <button className={`ss-chipbtn ${autoScale ? "is-on" : ""}`} onClick={() => setAutoScale(!autoScale)}
+              aria-pressed={autoScale} title="Fit the axis to this time step instead of the whole day">
+              Scale: {autoScale ? "Now" : "Day"}
+            </button>
+            {!compact && (
+              <div className="ss-toggle" role="group" aria-label="Chart type">
+                {["bar", "area"].map((m) => (
+                  <button key={m} aria-pressed={mode === m} className={`ss-tab ${mode === m ? "is-on" : ""}`} onClick={() => setMode(m)}>
+                    {m === "bar" ? "Bar" : "Area"}
+                  </button>
+                ))}
+              </div>
+            )}
+            <button className={`ss-refresh ${busy ? "is-spin" : ""}`} onClick={() => refreshFn.current(false)} aria-label="Refresh sector data" title="Refresh">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M20 12a8 8 0 1 1-2.6-5.9" /><path d="M20 4v5h-5" />
+              </svg>
+            </button>
+          </div>
           <div className="ss-body">
             {noData && status === "loading" ? (
               <div className="ss-skel" aria-busy="true" aria-label="Loading sector data" />
@@ -3345,9 +3307,9 @@ function SectorScope({
 
   const views = {
     overview,
-    rs: noData ? <NoData k="rs" title="Relative strength" /> : <RelStrength />,
-    breadth: noData ? <NoData k="breadth" title="Breadth and concentration" /> : <Breadth />,
-    vol: noData ? <NoData k="vol" title="Volume check" /> : <Volume />,
+    rs: noData ? <NoData title="Relative strength" /> : <RelStrength />,
+    breadth: noData ? <NoData title="Breadth and concentration" /> : <Breadth />,
+    vol: noData ? <NoData title="Volume check" /> : <Volume />,
   };
 
   return (
@@ -3432,13 +3394,11 @@ const CSS = `
 .t-shell{display:block;background-image:radial-gradient(var(--dot) 1px,transparent 1.2px);background-size:22px 22px}
 
 .t-main{min-width:0;width:100%;max-width:1240px;margin:0 auto;padding:24px 28px 36px;display:flex;flex-direction:column;gap:18px;animation:t-in .22s ease-out}
-.t-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
-.t-head-t{display:flex;align-items:center;gap:14px;min-width:0}
-.t-head-ico{flex:none;width:44px;height:44px;border-radius:14px;background:var(--acc-s);color:var(--accent);display:inline-flex;align-items:center;justify-content:center}
-.t-head-ico svg{width:22px;height:22px}
-.t-head h1{margin:0;font-size:23px;font-weight:700;letter-spacing:-.015em;line-height:1.2}
-.t-head p{margin:5px 0 0;color:var(--muted);max-width:62ch}
-.t-head-r{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.t-vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* a chart's own controls, at the top right of its card */
+.t-cardtools{display:flex;justify-content:flex-end;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+/* the wide sector chart keeps free space above its bars, so the controls can use part of it */
+@container app (min-width:641px){.ss-chartcard .t-cardtools{position:relative;z-index:1;margin-bottom:-24px}}
 
 /* controls */
 .t-seg{display:inline-flex;background:var(--inset);border:1px solid var(--line);border-radius:99px;padding:3px}
@@ -3547,7 +3507,6 @@ const CSS = `
 }
 @container app (max-width:640px){
   .t-bar{padding:10px 14px}.t-main{padding:16px 14px 28px}
-  .t-head h1{font-size:19px}
   .t-rs .t-tr{grid-template-columns:28px minmax(70px,1fr) 70px minmax(60px,1fr) 56px}
   .t-rs .t-tr>:nth-child(6){display:none}
   /* room for a logo and the full symbol */
@@ -3900,16 +3859,6 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-main.is-wide{max-width:1760px}
 .t-upd{font-size:12px;color:var(--muted);font-weight:600}
 .t-bar-r .ss-live{padding:5px 11px}
-.t-fchip,.t-tchip{
-  display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);background:var(--inset);border-radius:99px;
-  padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer;color:var(--ink);
-}
-.t-fchip:hover,.t-tchip:hover{border-color:var(--accent)}
-.t-fchip em{font-style:normal;color:var(--accent);font-weight:700}
-.t-fdot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
-.t-fdot.is-up{background:var(--up)}.t-fdot.is-dn{background:var(--dn)}
-.t-tchip{color:var(--warn);border-color:transparent;background:var(--warn-s)}
-.t-tchip:hover{border-color:var(--warn)}
 .t-app code{font-family:'JetBrains Mono',monospace;font-size:.92em;color:var(--ink)}
 .ss-state code{background:var(--inset2);padding:1px 6px;border-radius:6px}
 
@@ -3962,11 +3911,9 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-icon{width:var(--ctl);height:var(--ctl);padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:1}
 .t-seg,.ss-toggle{height:var(--ctl);padding:3px;align-items:stretch}
 .t-seg button,.ss-tab{height:calc(var(--ctl) - 8px);padding:0 14px;display:inline-flex;align-items:center;line-height:1}
-.t-btn,.t-fchip,.t-tchip,.ss-chipbtn{height:var(--ctl);padding-top:0;padding-bottom:0;display:inline-flex;align-items:center;line-height:1}
+.t-btn,.ss-chipbtn{height:var(--ctl);padding-top:0;padding-bottom:0;display:inline-flex;align-items:center;line-height:1}
 .t-app select,.t-app input[type=number],.t-app input:not([type]){height:var(--ctl)}
 .t-check,.t-sel,.t-range{min-height:var(--ctl)}
-.t-head{align-items:center}
-.t-head-r{justify-content:flex-end}
 .ss-sec-head{align-items:center}
 .ss-bar2{transition:transform .25s ease,background-color .25s,border-color .25s,color .25s}
 .ss-bar2.is-hidden{transform:translateY(calc(-100% - var(--bar-h) - var(--ss-sticky,8px) - 14px));pointer-events:none}
@@ -4010,7 +3957,7 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-cnt.is-up.is-on{color:var(--on-up)}
 .ss-cnt.is-dn.is-on{color:var(--on-dn)}
 .t-tip{border:1px solid var(--tip-line)}
-.t-bar,.t-block,.t-kpi,.t-table,.t-seg,.t-nav,.t-chip,.t-icon,.t-btn,.t-fchip,.t-tchip,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl,.ss-state,.t-note{
+.t-bar,.t-block,.t-kpi,.t-table,.t-seg,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl,.ss-state,.t-note{
   transition:background-color .25s,border-color .25s,color .25s,box-shadow .25s}
 @media (prefers-reduced-motion:reduce){.t-bar,.t-block,.t-kpi,.t-table,.t-seg,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl{transition:none}}
 @media (prefers-reduced-motion:reduce){.ss-top,.ss-bar2{transition:none}}
