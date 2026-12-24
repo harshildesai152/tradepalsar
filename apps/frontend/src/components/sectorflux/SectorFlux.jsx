@@ -2320,15 +2320,6 @@ const Kpi = ({ label, value, note, tone }) => (
   </div>
 );
 
-const Seg = ({ value, onChange, options, label }) => (
-  <div className="t-seg" role="group" aria-label={label}>
-    {options.map(([k, l, off]) => (
-      <button key={k} className={value === k ? "is-on" : ""} aria-pressed={value === k} disabled={!!off}
-        title={off ? "Needs weekly and monthly data" : undefined} onClick={() => onChange(k)}>{l}</button>
-    ))}
-  </div>
-);
-
 /* the tab bar already names the open section, so its title is only read out by screen readers */
 const Title = ({ children }) => <h1 className="t-vh">{children}</h1>;
 
@@ -2655,6 +2646,72 @@ function Scatter({ pts, act, setAct, onPick }) {
 
 
 
+/* Sector filter: a button that opens a small panel with every sector, its icon and its change right now.
+   Keyboard as in a normal select: arrows, Home / End, a letter to jump, Enter to choose, Escape to close. */
+function SectorPicker({ value, onChange, rows }) {
+  const id = useId();
+  const box = useRef(null), btn = useRef(null), panel = useRef(null);
+  // the sector order while the panel is open: live prices re-rank the sectors, and a row must not move under the pointer
+  const [order, setOrder] = useState(null);
+  const [at, setAt] = useState("all");
+  const open = order != null;
+  const by = useMemo(() => Object.fromEntries(rows.map((r) => [r.sector, r])), [rows]);
+  const list = open ? order.filter((k) => k === "all" || by[k]) : [];
+
+  const show = () => { setOrder(["all", ...rows.map((r) => r.sector)]); setAt(value); };
+  const hide = (refocus) => { setOrder(null); if (refocus && btn.current) btn.current.focus(); };
+  const choose = (k) => { onChange(k); hide(true); };
+
+  useEffect(() => {
+    if (!open) return;
+    panel.current?.focus({ preventScroll: true });
+    const away = (e) => { if (box.current && !box.current.contains(e.target)) setOrder(null); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+  useEffect(() => { if (open) panel.current?.querySelector(".is-at")?.scrollIntoView({ block: "nearest" }); }, [open, at]);
+
+  const onKey = (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const i = Math.max(0, list.indexOf(at)), go = (n) => setAt(list[Math.min(list.length - 1, Math.max(0, n))]);
+    const moves = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: list.length - 1 };
+    if (e.key in moves) go(moves[e.key]);
+    else if (e.key === "Enter" || e.key === " ") choose(at);
+    else if (e.key === "Escape") hide(true);
+    else if (e.key === "Tab") { hide(false); return; }
+    else if (e.key.length === 1) {
+      const next = [...list.slice(i + 1), ...list.slice(0, i + 1)].find((k) => k !== "all" && labelOf(by[k]).toLowerCase().startsWith(e.key.toLowerCase()));
+      if (next) setAt(next);
+    } else return;
+    e.preventDefault(); e.stopPropagation();       // not a page shortcut while the panel is open
+  };
+
+  const name = (k) => (k === "all" ? "All sectors" : labelOf(by[k]));
+  const icon = (k) => <span className="t-sec"><FaI k={k === "all" ? "chart" : spIcon(k)} /></span>;
+  const cur = value === "all" || by[value] ? value : "all";
+  return (
+    <div className="t-pick" ref={box}>
+      <span className="t-pick-l" id={`${id}-l`}>Sector</span>
+      <button ref={btn} type="button" className={`t-pick-b ${open ? "is-open" : ""}`} aria-haspopup="listbox" aria-expanded={open} aria-labelledby={`${id}-l ${id}-v`}
+        onClick={() => (open ? hide(false) : show())} onKeyDown={(e) => { if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); show(); } }}>
+        {icon(cur)}<span className="t-nm" id={`${id}-v`}>{name(cur)}</span>
+        <svg className="t-pick-c" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+      </button>
+      {open && (
+        <div ref={panel} className="t-pick-p" style={{ "--n": Math.ceil((list.length - 1) / 2) }} role="listbox" tabIndex={-1} aria-labelledby={`${id}-l`} aria-activedescendant={`${id}-${list.indexOf(at)}`} onKeyDown={onKey}>
+          {list.map((k, i) => (
+            <div key={k} id={`${id}-${i}`} role="option" aria-selected={k === cur} className={`t-opt ${k === "all" ? "is-all" : ""} ${k === cur ? "is-on" : ""} ${k === at ? "is-at" : ""}`}
+              onPointerMove={() => { if (at !== k) setAt(k); }} onClick={() => choose(k)}>
+              {icon(k)}<span className="t-nm">{name(k)}</span>
+              {k !== "all" && <span className={`t-n is-${dir(by[k].change)}`}>{pct(by[k].change)}</span>}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Volume() {
   const { rows, stockMap, setFocus } = useX();
   const [sec, setSec] = useState("all");
@@ -2687,12 +2744,7 @@ function Volume() {
       </div>
       <section className="t-block" aria-label="Price change against volume">
         <div className="t-cardtools">
-          <label className="t-sel">Sector
-            <select value={sec} onChange={(e) => setSec(e.target.value)}>
-              <option value="all">All sectors</option>
-              {rows.map((r) => <option key={r.sector} value={r.sector}>{labelOf(r)}</option>)}
-            </select>
-          </label>
+          <SectorPicker value={sec} onChange={setSec} rows={rows} />
         </div>
         <Scatter pts={pts} act={act} setAct={setAct} onPick={setFocus} />
       </section>
@@ -2743,15 +2795,14 @@ function SectorScope({
   const [mode, setMode] = useState(prefs.current.mode === "area" ? "area" : "bar");
   const [view, setView] = useState(prefs.current.view === "list" ? "list" : "grid");
   const [autoScale, setAutoScale] = useState(!!prefs.current.autoScale);
-  const [dense, setDense] = useState(!!prefs.current.dense);
   const [tab, setTab] = useState(NAV.some((n) => n[0] === prefs.current.tab) ? prefs.current.tab : "overview");
   // the theme is the page's to decide, so it is derived here rather than held and remembered
   const [osDark, setOsDark] = useState(sysDark);
   const skin = theme === "system" ? (osDark ? "dark" : "light") : theme === "dark" ? "dark" : "light";
   useEffect(() => {
     if (persistKey === false) return;
-    try { window.localStorage.setItem(persistKey, JSON.stringify({ mode, view, autoScale, dense, tab })); } catch (e) { /* ignore */ }
-  }, [mode, view, autoScale, dense, tab, persistKey]);
+    try { window.localStorage.setItem(persistKey, JSON.stringify({ mode, view, autoScale, tab })); } catch (e) { /* ignore */ }
+  }, [mode, view, autoScale, tab, persistKey]);
 
   /* fonts: injected once instead of an @import inside the component's CSS */
   useEffect(() => {
@@ -3085,7 +3136,6 @@ function SectorScope({
   // the focus sector is whatever the user last picked anywhere; modules fall back to the top sector
   const activeSector = selected != null && rowMap[selected] ? selected : rows[0] ? rows[0].sector : null;
 
-  // "Open stocks" from any module: switch to the Overview, then jump to that sector's card
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -3099,7 +3149,6 @@ function SectorScope({
       const t = e.target && e.target.tagName;
       if (t === "INPUT" || t === "SELECT" || t === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key.length === 1 && e.key >= "1" && e.key <= String(NAV.length)) setTab(NAV[Number(e.key) - 1][0]);
-      else if (e.key === "d" || e.key === "D") setDense((d) => !d);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -3314,7 +3363,7 @@ function SectorScope({
 
   return (
     <Ctx.Provider value={ctx}>
-      <div className={`t-app ${skin === "light" ? "is-light" : ""} ${dense ? "is-dense" : ""}`} data-theme={skin} style={{ "--ss-sticky": `${stickyTop}px`, "--bar-h": `${barH}px` }}>
+      <div className={`t-app ${skin === "light" ? "is-light" : ""}`} data-theme={skin} style={{ "--ss-sticky": `${stickyTop}px`, "--bar-h": `${barH}px` }}>
         <style>{CSS}</style>
         <div className="ss-sr" aria-live="polite" role="status">{announce}</div>
 
@@ -3331,7 +3380,6 @@ function SectorScope({
           <div className="t-bar-r">
             <span className="t-upd t-n">{!live ? `Replay ${frame.time}` : demo ? "Sample data" : `Updated ${updated}`}</span>
             <span className={`ss-live ${chip.cls}`} title={stale ? "No fresh data for a while" : demo ? "Built-in sample data, not live prices" : undefined}><i className="ss-pulse" />{chip.t}</span>
-            <Seg value={dense ? "c" : "n"} onChange={(k) => setDense(k === "c")} label="Row density" options={[["n", "Comfortable"], ["c", "Compact"]]} />
           </div>
         </header>
 
@@ -3371,7 +3419,6 @@ const CSS = `
   --dot:rgba(15,23,42,.075);--hover:#eef2f7;--faint:#cbd5e1;--on-up:#ffffff;--on-dn:#ffffff;
   --up-a:#34d399;--up-b:#0b8a5c;--dn-a:#fb8a96;--dn-b:#d92d43;--av-l:34%;--up-s:rgba(10,125,80,.1);--dn-s:rgba(201,40,60,.09);--warn-s:rgba(151,84,7,.11);--acc-s:rgba(67,56,202,.09);
 }
-.t-app.is-dense{--row:34px}
 .t-app *{box-sizing:border-box}
 .t-app [hidden]{display:none!important}
 .t-modules{min-width:0}
@@ -3401,10 +3448,26 @@ const CSS = `
 @container app (min-width:641px){.ss-chartcard .t-cardtools{position:relative;z-index:1;margin-bottom:-24px}}
 
 /* controls */
-.t-seg{display:inline-flex;background:var(--inset);border:1px solid var(--line);border-radius:99px;padding:3px}
-.t-seg button{border:0;background:transparent;color:var(--muted);font-size:12px;font-weight:600;padding:6px 13px;border-radius:99px;cursor:pointer;white-space:nowrap}
-.t-seg button:hover{color:var(--ink)}
-.t-seg button.is-on{background:var(--accent);color:var(--on-accent)}
+/* sector filter */
+.t-pick{position:relative;display:inline-flex;align-items:center;gap:10px}
+.t-pick-l{color:var(--muted);font-weight:600;font-size:12px}
+.t-pick-b{display:inline-flex;align-items:center;gap:8px;width:190px;height:36px;padding:0 12px 0 5px;border:1px solid var(--line);border-radius:99px;background:var(--inset);color:var(--ink);
+  font:inherit;font-size:13px;font-weight:600;text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s,background-color .15s}
+.t-pick-b:hover{border-color:var(--accent)}
+.t-pick-b.is-open{border-color:var(--accent);background:var(--panel);box-shadow:0 0 0 3px var(--acc-s)}
+.t-pick-b .t-nm{flex:1}.t-pick-b .t-sec{border-radius:50%;width:26px;height:26px}
+.t-pick-c{flex:none;color:var(--muted);transition:transform .18s}.t-pick-b.is-open .t-pick-c{transform:rotate(180deg);color:var(--accent)}
+.t-pick-p{position:absolute;top:calc(100% + 8px);right:0;z-index:15;width:440px;max-width:calc(100vw - 48px);padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);
+  box-shadow:0 18px 44px -12px rgba(2,6,23,.32),0 4px 12px -4px rgba(2,6,23,.14);display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto repeat(var(--n,9),auto);grid-auto-flow:column;gap:2px 8px;
+  outline:none;animation:t-pick .14s ease-out}
+@keyframes t-pick{from{opacity:0;transform:translateY(-4px)}}
+.t-opt{display:flex;align-items:center;gap:10px;min-width:0;padding:5px 10px 5px 6px;border-radius:10px;color:var(--ink);font-size:13px;font-weight:600;cursor:pointer}
+.t-opt .t-nm{flex:1}.t-opt .t-n{flex:none;font-size:12px}
+.t-opt.is-all{grid-column:1/-1;grid-row:1}
+.t-opt.is-at{background:var(--inset2)}
+.t-opt.is-on{background:var(--acc-s);color:var(--accent)}
+.t-opt.is-on .t-sec{background:var(--accent);color:var(--on-accent)}
+.t-opt.is-on.is-at{box-shadow:inset 0 0 0 1px var(--accent)}
 .t-check,.t-sel,.t-range{display:inline-flex;align-items:center;gap:8px;color:var(--muted);font-weight:600;font-size:12px}
 .t-check input,.t-range input{accent-color:var(--accent)}
 .t-range input{width:150px}
@@ -3518,7 +3581,7 @@ const CSS = `
   .t-kpi-v .t-named{gap:6px}.t-kpi-v .t-lg>*{width:20px;height:20px}.t-kpi-v .t-nm{font-size:17px}
 }
 @container app (max-width:374px){.t-tr .t-named{gap:5px}.t-tr .t-lg>*{width:18px;height:18px}.t-tr .t-nm{font-size:11.5px;letter-spacing:-.02em}}
-@media (prefers-reduced-motion:reduce){.t-main{animation:none}}
+@media (prefers-reduced-motion:reduce){.t-main,.t-pick-p{animation:none}.t-pick-c{transition:none}}
 
 .ss-card,.ss-bar2{transition:background-color .25s,border-color .25s,color .25s}
 .ss-mono{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace}
@@ -3883,8 +3946,6 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-top:hover{filter:brightness(1.1)}
 
 .ss-tab.is-on,.ss-seg button.is-on,.ss-play,.ss-tag.is-go,.ss-state button,.ss-rankchip{color:var(--on-accent)}
-.is-dense .ss-row{padding-top:5px;padding-bottom:5px}
-.is-dense .ss-row-head{padding-top:6px;padding-bottom:6px}
 
 @container ssp (max-width:760px){
   .ss-sc{scroll-margin-top:calc(var(--bar-h) + var(--ss-sticky,8px) + 140px)}
@@ -3909,8 +3970,8 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-bar-r{gap:12px;align-items:center}
 .t-bar-r .ss-live{height:30px;padding:0 13px}
 .t-icon{width:var(--ctl);height:var(--ctl);padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:1}
-.t-seg,.ss-toggle{height:var(--ctl);padding:3px;align-items:stretch}
-.t-seg button,.ss-tab{height:calc(var(--ctl) - 8px);padding:0 14px;display:inline-flex;align-items:center;line-height:1}
+.ss-toggle{height:var(--ctl);padding:3px;align-items:stretch}
+.ss-tab{height:calc(var(--ctl) - 8px);padding:0 14px;display:inline-flex;align-items:center;line-height:1}
 .t-btn,.ss-chipbtn{height:var(--ctl);padding-top:0;padding-bottom:0;display:inline-flex;align-items:center;line-height:1}
 .t-app select,.t-app input[type=number],.t-app input:not([type]){height:var(--ctl)}
 .t-check,.t-sel,.t-range{min-height:var(--ctl)}
@@ -3957,9 +4018,9 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-cnt.is-up.is-on{color:var(--on-up)}
 .ss-cnt.is-dn.is-on{color:var(--on-dn)}
 .t-tip{border:1px solid var(--tip-line)}
-.t-bar,.t-block,.t-kpi,.t-table,.t-seg,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl,.ss-state,.t-note{
+.t-bar,.t-block,.t-kpi,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl,.ss-state,.t-note{
   transition:background-color .25s,border-color .25s,color .25s,box-shadow .25s}
-@media (prefers-reduced-motion:reduce){.t-bar,.t-block,.t-kpi,.t-table,.t-seg,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl{transition:none}}
+@media (prefers-reduced-motion:reduce){.t-bar,.t-block,.t-kpi,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl{transition:none}}
 @media (prefers-reduced-motion:reduce){.ss-top,.ss-bar2{transition:none}}
 /* merged page: the top bar and the search bar stay in their place instead of sticking to the screen */
 .t-app .t-bar{position:relative;top:auto}
@@ -3985,7 +4046,8 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 @container app (max-width:640px){
   .t-rs .t-tr{grid-template-columns:30px minmax(110px,1.2fr) 58px minmax(0,1fr) 46px;column-gap:8px;padding:5px 12px}
   .t-rs .t-tr b[role=cell]{gap:6px;font-size:11px;letter-spacing:0}
-  .t-sec{width:22px;height:22px;border-radius:7px}.t-sec .sp-fa{font-size:11px}
+  .t-rs .t-sec{width:22px;height:22px;border-radius:7px}.t-rs .t-sec .sp-fa{font-size:11px}
+  .t-pick-p{width:250px;max-height:340px;overflow-y:auto;overscroll-behavior:contain;grid-template-columns:1fr;grid-template-rows:none;grid-auto-flow:row}
 }
 @container app (max-width:1360px){.t-bar,.t-tlbar{padding-left:28px;padding-right:28px}}
 /* the timeline is outside .ss-flow, so it needs its own narrow-screen layout (the chart card's came from @container ssp) */
@@ -3998,7 +4060,6 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 @container app (max-width:640px){
   .t-bar,.t-tlbar{padding-left:14px;padding-right:14px}
   .ss-top{right:14px;bottom:14px;width:36px;height:36px;margin:0}
-  .t-bar-r .t-seg{display:none}
 }
 `;
 
