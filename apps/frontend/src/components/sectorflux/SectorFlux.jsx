@@ -1,11 +1,12 @@
 "use client";
 
 import React, { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { StockLogo } from "@/components/ui/StockLogo";
 
 /* =====================================================================
    SECTOR FLUX · Sector Scope & Stocks (merged page)
    NSE India intraday sector performance + the stocks inside every sector.
-   Single file, no dependencies besides React 18+.
+   Single file; besides React 18+ it only uses the app's shared StockLogo.
 
    Layout (top to bottom)
      header              title, market status, IST clock, Auto / Light / Dark theme
@@ -2277,6 +2278,33 @@ const Icon = ({ k }) => (
   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS[k]}</svg>
 );
 
+/* a stock's name with its logo in front (the app's shared logos; coloured initials when a stock has none) */
+const Named = ({ symbol, size = "md", children }) => (
+  <span className="t-named">
+    <span className="t-lg" aria-hidden="true"><StockLogo key={symbol} symbol={symbol} size={size} /></span>
+    {children || <span className="t-nm" title={symbol}>{symbol}</span>}
+  </span>
+);
+
+/* the same logo inside an SVG chart, centred on (x, y) */
+function SvgLogo({ symbol, x, y, d }) {
+  const id = useId();
+  const [failed, setFailed] = useState(false);
+  const r = d / 2;
+  return (
+    <g aria-hidden="true">
+      <title>{symbol}</title>
+      <circle cx={x} cy={y} r={r} fill={failed ? "var(--acc-s)" : "#fff"} stroke="var(--line)" />
+      {failed
+        ? <text x={x} y={y} textAnchor="middle" dominantBaseline="central" fontSize={d * 0.42} fontWeight="700" fill="var(--accent)">{symbol.slice(0, 2)}</text>
+        : <>
+          <clipPath id={id}><circle cx={x} cy={y} r={r - 0.5} /></clipPath>
+          <image href={`/logos/${encodeURIComponent(symbol)}.png`} x={x - r} y={y - r} width={d} height={d} clipPath={`url(#${id})`} onError={() => setFailed(true)} />
+        </>}
+    </g>
+  );
+}
+
 const Kpi = ({ label, value, note, tone }) => (
   <div className={`t-kpi ${tone ? `k-${tone}` : ""}`}>
     <span className="t-kpi-l" title={label}>{label}</span>
@@ -2429,7 +2457,11 @@ function Waterfall({ items }) {
   // the longest real ticker (TORNTPHARMA, 11 characters) that works out at ~4.8px a character,
   // plus the 18px the text sits below the axis and a little slack for descenders.
   const longest = Math.max(...bars.map((b) => b.label.length));
-  const mb = rotate ? Math.min(Math.round(longest * 4.8) + 26, 112) : 42;
+  // logos sit between the plot and the labels, 18px down so a value printed just under the zero line stays
+  // readable; left out where the bars are too close for them (phones)
+  const logo = band >= 14 ? Math.min(20, Math.floor(band) - 2) : 0;
+  const lh = logo ? logo + 14 : 0;
+  const mb = (rotate ? Math.min(Math.round(longest * 4.8) + 26, 112) : 42) + lh;
   const H = mt + 190 + mb;
   const plotH = H - mt - mb;
   const y = (v) => mt + ((hi - v) / (hi - lo)) * plotH;
@@ -2453,7 +2485,8 @@ function Waterfall({ items }) {
                 {next && <line x1={x(i) + bw / 2} x2={x(i + 1) - bw / 2} y1={y(b.e)} y2={y(b.e)} stroke="var(--axis)" strokeDasharray="2 3" />}
                 <rect x={x(i) - bw / 2} y={top} width={bw} height={h} rx="4" fill={col} opacity={b.total ? 1 : 0.92} />
                 <text x={x(i)} y={b.c >= 0 || b.total ? top - 7 : top + h + 14} textAnchor="middle" className="t-svg-v" fill={col}>{sign(b.c)}{Math.abs(b.c).toFixed(2)}</text>
-                <text x={x(i)} y={H - mb + 18} textAnchor={rotate ? "end" : "middle"} transform={rotate ? `rotate(-35 ${x(i)} ${H - mb + 18})` : undefined}
+                {logo > 0 && !b.total && <SvgLogo symbol={b.label} x={x(i)} y={H - mb + 18 + logo / 2} d={logo} />}
+                <text x={x(i)} y={H - mb + lh + 18} textAnchor={rotate ? "end" : "middle"} transform={rotate ? `rotate(-35 ${x(i)} ${H - mb + lh + 18})` : undefined}
                   className="t-svg-l" fontWeight={b.total ? 700 : 500}>{b.label}</text>
               </g>
             );
@@ -2532,8 +2565,8 @@ function Breadth() {
         {hasW && <Kpi label="Weighted by size" value={pct(cap)} tone={dir(cap)} note="What the sector index shows" />}
         <Kpi label="Every stock equal" value={pct(eq)} tone={dir(eq)} note={`Average of the ${list.length} stocks`} />
         <Kpi label="Stocks rising" value={`${up} of ${list.length}`} note={up >= list.length - 1 ? "Broad participation" : up <= 1 ? "Few stocks rising" : "Mixed"} />
-        <Kpi label="Biggest driver" value={top.symbol} note={`${sign(top.c)}${Math.abs(top.c).toFixed(2)} points`} />
-        {!hasW && <Kpi label="Biggest drag" value={drag ? drag.symbol : "None"} note={drag ? `${sign(drag.c)}${Math.abs(drag.c).toFixed(2)} points` : "No stock pulled the sector down"} />}
+        <Kpi label="Biggest driver" value={<Named symbol={top.symbol} />} note={`${sign(top.c)}${Math.abs(top.c).toFixed(2)} points`} />
+        {!hasW && <Kpi label="Biggest drag" value={drag ? <Named symbol={drag.symbol} /> : "None"} note={drag ? `${sign(drag.c)}${Math.abs(drag.c).toFixed(2)} points` : "No stock pulled the sector down"} />}
       </div>
 
       <div className="t-split">
@@ -2558,7 +2591,7 @@ function Breadth() {
         <div className="t-tr t-th" role="row"><span role="columnheader">Stock</span><span role="columnheader" className="t-r">Weight</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-r">Contribution</span></div>
         {list.map((s) => (
           <div className="t-tr" role="row" key={s.symbol}>
-            <b role="cell">{s.symbol}</b>
+            <b role="cell"><Named symbol={s.symbol} /></b>
             <span role="cell" className="t-r t-n t-dim">{s.weight.toFixed(1)}%</span>
             <span role="cell" className={`t-r t-n is-${dir(s.change)}`}>{pct(s.change)}</span>
             <span role="cell" className={`t-r t-n is-${dir(s.c)}`}>{sign(s.c)}{Math.abs(s.c).toFixed(2)}</span>
@@ -2630,7 +2663,7 @@ function Scatter({ pts, act, setAct, onPick }) {
       )}
       {h && (
         <div className="t-tip" style={{ left: clamp(sx(Math.min(h.vol, X)), 90, Math.max(w - 90, 90)), top: Math.max(sy(h.change) - 76, 4) }}>
-          <b>{h.symbol}</b>
+          <b><Named symbol={h.symbol} size="sm" /></b>
           <span>{h.sector}</span>
           <span className={`t-n is-${dir(h.change)}`}>{pct(h.change)}</span>
           <span className="t-n">{h.vol.toFixed(1)}× normal volume</span>
@@ -2677,7 +2710,7 @@ function Volume() {
         <Kpi label="Confirmed moves" value={count("Confirmed")} tone="up" note="1% or more on strong volume" />
         <Kpi label="Weak-volume moves" value={count("Weak volume")} tone="warn" note="1% or more on light volume" />
         <Kpi label="Thin stocks" value={count("Thin")} note="Under 0.6 times normal" />
-        <Kpi label="Busiest stock" value={hot ? hot.symbol : "None"} note={hot ? `${hot.vol.toFixed(1)} times normal` : ""} />
+        <Kpi label="Busiest stock" value={hot ? <Named symbol={hot.symbol} /> : "None"} note={hot ? `${hot.vol.toFixed(1)} times normal` : ""} />
       </div>
       <section className="t-block">
         <Scatter pts={pts} act={act} setAct={setAct} onPick={setFocus} />
@@ -2691,7 +2724,7 @@ function Volume() {
             <div className={`t-tr is-click ${act === s.symbol ? "is-hot" : ""}`} role="row" key={s.symbol} tabIndex={0}
               onMouseEnter={() => setAct(s.symbol)} onMouseLeave={() => setAct(null)} onFocus={() => setAct(s.symbol)} onBlur={() => setAct(null)}
               onClick={() => setFocus(s.sector)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(s.sector); } }}>
-              <span role="cell"><b>{s.symbol}</b><small>{s.label}</small></span>
+              <span role="cell"><Named symbol={s.symbol}><span className="t-nm"><b title={s.symbol}>{s.symbol}</b><small>{s.label}</small></span></Named></span>
               <span role="cell" className={`t-r t-n is-${dir(s.change)}`}>{pct(s.change)}</span>
               <span role="cell" className="t-r t-n">{s.vol.toFixed(1)}×</span>
               <span role="cell"><i className={`t-tag is-${kind}`} title={why}>{label}</i></span>
@@ -3436,6 +3469,9 @@ const CSS = `
 .t-table{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
 .t-tr{display:grid;align-items:center;column-gap:14px;min-height:var(--row);padding:0 16px;border-top:1px solid var(--line)}
 .t-tr:first-child{border-top:0}
+.t-named{display:flex;align-items:center;gap:10px;min-width:0;color:inherit}.t-lg{flex:none;display:inline-flex}
+.t-nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit}.t-nm b{display:block;overflow:hidden;text-overflow:ellipsis}
+.t-tip .t-named{gap:7px;color:#fff}.t-tip .t-named span{color:inherit}
 .t-th{min-height:34px;background:var(--inset);color:var(--muted);font-size:12px;font-weight:600;border-top:0}
 .t-tr.is-click{cursor:pointer}
 .t-tr.is-click:hover{background:var(--inset)}
@@ -3491,9 +3527,15 @@ const CSS = `
   .t-head h1{font-size:19px}
   .t-rs .t-tr{grid-template-columns:28px minmax(70px,1fr) 70px minmax(60px,1fr) 56px}
   .t-rs .t-tr>:nth-child(6){display:none}
-  .t-vol .t-tr{grid-template-columns:minmax(90px,1fr) 70px 60px minmax(80px,1fr)}
-  .t-bd .t-tr{grid-template-columns:minmax(90px,1fr) 62px 74px 80px}
+  /* room for a logo and the full symbol */
+  .t-vol .t-tr,.t-bd .t-tr{column-gap:8px;padding:0 12px}
+  .t-vol .t-tr{grid-template-columns:minmax(0,1fr) 56px 46px 84px}
+  .t-bd .t-tr{grid-template-columns:minmax(0,1fr) 46px 58px 76px}
+  .t-vol .t-tag{padding:3px 7px;font-size:11px}.t-bd .t-th{font-size:11px}
+  .t-tr .t-named{gap:6px}.t-tr .t-lg>*{width:20px;height:20px}
+  .t-kpi-v .t-named{gap:6px}.t-kpi-v .t-lg>*{width:20px;height:20px}.t-kpi-v .t-nm{font-size:17px}
 }
+@container app (max-width:374px){.t-tr .t-named{gap:5px}.t-tr .t-lg>*{width:18px;height:18px}.t-tr .t-nm{font-size:11.5px;letter-spacing:-.02em}}
 @media (prefers-reduced-motion:reduce){.t-main{animation:none}}
 
 .ss-card,.ss-bar2{transition:background-color .25s,border-color .25s,color .25s}
