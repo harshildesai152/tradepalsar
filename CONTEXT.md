@@ -173,7 +173,10 @@ images in `journal_image`. Both tables are additive, so `create_all` adds them.
 P&L belongs to the IST day a trade was **closed** (its last exit leg), on the page (`dayOf`)
 and in `/api/journal/stats` (`_booked_at`); `created_at` is only when it was logged. The page
 saves by comparing itself with what the server last accepted (`syncPass`) and re-reads the
-server every minute while visible.
+server every minute while visible. **Open positions** (`/api/journal/live`, `services/journal_live.py`):
+price and running P&L come from the feed in RAM, else from one shared broker request per 10 s.
+Options and futures are priced only when the expiry is known (in the symbol, or chosen by the
+user and kept in `trade:ID`); it is never guessed.
 
 **Trade Sharing** (`api/routes/trade_sharing.py`, Trade Chat page → `components/tradesharing/`):
 private groups and one-to-one chats, updated by short polling (no WebSocket). Rooms are

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from "react";
+import React, { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState, useTransition } from "react";
 
 /* ------------------------------------------------------------------ */
 /*  Trade Journal PRO                                                  */
@@ -139,6 +139,10 @@ const bookedAt = (t) => {
 };
 const dayOf = (t) => bookedAt(t).slice(0, 10);
 const byBooked = (a, b) => bookedAt(a).localeCompare(bookedAt(b)) || a.id - b.id;
+/* quantity not closed yet: the whole trade while it is open, the rest after a partial exit */
+const openQtyOf = (t) => (t.exit == null ? t.qty : Math.max(0, t.qty - cqOf(t)));
+/* "2026-12-29" -> "29 Dec 2026"; an imported monthly contract is "2026-12" -> "Dec 2026" */
+const fmtExpiry = (e) => new Date((e.length === 7 ? e + "-01" : e) + "T00:00:00Z").toLocaleDateString("en-IN", { ...(e.length === 7 ? {} : { day: "numeric" }), month: "short", year: "numeric", timeZone: "UTC" });
 const stockOf = (symbol) => symbol.trim().split(/\s+/)[0].toUpperCase();
 
 function niceStep(raw) {
@@ -1508,7 +1512,7 @@ function Fld({ label, htmlFor, error, hint, below, children }) {
   );
 }
 
-function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDuplicate }) {
+function TradeModal({ trade, draft, trades, cfg, lookup, onClose, onSave, onDelete, onDuplicate }) {
   const editing = !!trade;
   const src = trade || draft || null;
   const [boxRef, { w: boxW }] = useBox({ w: 860, h: 600 });
@@ -1524,6 +1528,7 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
     mistake: src && src.mistake ? src.mistake : "None",
     notes: src && src.notes ? src.notes : "",
     images: src && src.images ? src.images : [],
+    expiry: src && src.expiry ? src.expiry : "",
   }));
   const [legs, setLegs] = useState(() => {
     let L;
@@ -1562,6 +1567,26 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
   const est = usedLegs.length ? estimateCharges({ market: f.market, legs: usedLegs }, cfg.charges) : null;
   const manualFee = sm.fee > 0;
   const feeToSave = manualFee ? Math.round(sm.fee * 100) / 100 : autoCh && est ? Math.round(est.total * 100) / 100 : 0;
+
+  // an option or futures trade that is still open needs its expiry, so the live price is that of the right contract
+  const [con, setCon] = useState(null); // what the backend found for the symbol: { key, status, expiries, fixed, expiry }
+  const conKey = `${f.market}|${f.symbol.trim().toUpperCase()}`;
+  const asksExpiry = !!lookup && (f.market === "Option" || f.market === "Futures") && !(sm.entryQty > 0 && sm.exitQty >= sm.entryQty);
+  useEffect(() => {
+    if (!asksExpiry || f.symbol.trim().length < 3) return undefined;
+    let gone = false;
+    const id = setTimeout(() => lookup(f.market, f.symbol.trim()).then((d) => { if (!gone) setCon({ ...d, key: conKey }); }, () => { /* the page asks for the expiry later */ }), 350);
+    return () => { gone = true; clearTimeout(id); };
+  }, [asksExpiry, lookup, conKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const found = con && con.key === conKey ? con : null;
+  const sameSymbol = !!src && src.symbol === f.symbol.trim().toUpperCase() && (src.market || "Option") === f.market;
+  const expiry = (() => {
+    if (!asksExpiry) return sameSymbol && f.expiry ? f.expiry : "";
+    if (!found) return sameSymbol ? f.expiry : "";
+    if (found.fixed) return found.expiry; // written in the symbol itself
+    const pick = f.expiry.length === 7 ? found.expiries.filter((e) => e.startsWith(f.expiry)).pop() : found.expiries.find((e) => e === f.expiry);
+    return pick || (editing ? "" : found.expiries[0] || ""); // a new trade starts at the nearest expiry
+  })();
 
   // daily limits for the day this trade is on
   const riskCfg = cfg.risk || {};
@@ -1622,7 +1647,7 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
       entry: r4(sm.entryAvg), exit: sm.exitQty > 0 ? r4(sm.exitAvg) : null,
       stop, target, fee: feeToSave, feeAuto: !manualFee && autoCh && !!est,
       legs: used.map((l) => ({ action: l.action, date: l.dt.slice(0, 10), time: l.dt.slice(11, 16), qty: toNum(l.qty), price: toNum(l.price), fee: toNum(l.fee) || 0 })),
-      strategy: f.strategy, emotion: f.emotion, mistake: f.mistake, notes: f.notes, images: f.images || [],
+      strategy: f.strategy, emotion: f.emotion, mistake: f.mistake, notes: f.notes, images: f.images || [], expiry: expiry || null,
     }, again);
   };
   useEffect(() => {
@@ -1697,7 +1722,7 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
           {/* 1. what is traded */}
           <section style={CARD}>
             <div style={{ ...cap, marginBottom: 10 }}>Trade</div>
-            <div style={{ display: "grid", gridTemplateColumns: roomy ? "150px minmax(0, 1.6fr) minmax(0, .8fr) minmax(0, .8fr)" : "repeat(2, minmax(0, 1fr))", gap: 12, alignItems: "start" }}>
+            <div style={{ display: "grid", gridTemplateColumns: roomy ? (asksExpiry ? "112px minmax(0, 1fr) 132px 100px 174px" : "150px minmax(0, 1.6fr) minmax(0, .8fr) minmax(0, .8fr)") : "repeat(2, minmax(0, 1fr))", gap: 12, alignItems: "start" }}>
               <Fld label="Market" htmlFor="f-mkt">
                 <Pick label="Market" height={40} value={f.market} onChange={(v) => set("market", v)} style={{ width: "100%", background: "var(--soft)" }} options={MARKETS.map((m) => ({ v: m, l: m }))} />
               </Fld>
@@ -1732,6 +1757,13 @@ function TradeModal({ trade, draft, trades, cfg, onClose, onSave, onDelete, onDu
                   )}
                 </div>
               </Fld>
+              {asksExpiry && (
+                <Fld label="Expiry" htmlFor="f-exp">
+                  <Pick label="Expiry" height={40} value={expiry} onChange={(v) => set("expiry", v)} style={{ width: "100%", background: "var(--soft)" }}
+                    options={found && found.fixed ? [{ v: expiry, l: fmtExpiry(expiry) }]
+                      : [{ v: "", l: !found || found.expiries.length ? (f.symbol.trim().length < 3 ? "–" : found ? "Choose" : "Checking…") : found.status === "unavailable" ? "–" : "Not found" }, ...(found ? found.expiries : expiry ? [expiry] : []).map((e) => ({ v: e, l: fmtExpiry(e) }))]} />
+                </Fld>
+              )}
               <Fld label="Target" htmlFor="f-tgt" error={showErr("target")} hint={planned != null ? `Planned ${planned.toFixed(2)}R` : ""}>
                 <input id="f-tgt" type="number" inputMode="decimal" step="any" value={f.target} onChange={(e) => set("target", e.target.value)} style={{ ...PILL, ...bad("target") }} />
               </Fld>
@@ -2519,7 +2551,7 @@ function RecentTrades({ trades, onOpen, onViewAll }) {
                     </span>
                   </div>
                   <div style={cell(CW.pnl, { textAlign: "right", whiteSpace: "nowrap" })}>
-                    {p == null ? <span className="tag" style={{ background: "rgba(37,99,235,.12)", color: "var(--blue)" }}>OPEN</span> : (
+                    {p == null ? <RunningPnl t={t} /> : (
                       <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
                         <span className="mono" style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.1, color: pnlColor(p), fontVariantNumeric: "tabular-nums" }}>{sg(p)}</span>
                         <span className="mono" style={{ fontSize: 11.5, fontWeight: 600, lineHeight: "16px", padding: "0 7px", borderRadius: 6, color: pnlColor(pc), background: pc >= 0 ? "var(--greenBg)" : "var(--redBg)", fontVariantNumeric: "tabular-nums" }}>
@@ -2535,6 +2567,157 @@ function RecentTrades({ trades, onOpen, onViewAll }) {
           </div>
         </div>
       </div>
+    </section>
+  );
+}
+
+/* ----------------------------- open positions ----------------------------- */
+/* Live prices and running P&L come ready-made from the backend. They travel in a context, so a new price
+   redraws only the few places that show it and not the whole page. */
+const LiveCtx = createContext({ data: null, late: false, setExpiry: null });
+/* the backend's row of a trade; ignored while it still describes the trade as it was before an edit */
+const useLiveRow = (t) => {
+  const { data } = useContext(LiveCtx);
+  const r = data && data.trades[t.id];
+  return r && r.qty === openQtyOf(t) && Math.abs(r.entry - t.entry) < 0.001 ? r : null;
+};
+const LiveDot = () => <i aria-hidden="true" style={{ display: "inline-block", width: 6, height: 6, borderRadius: 6, background: "var(--blue)", marginRight: 5, verticalAlign: "middle" }} />;
+const pctSigned = (v) => (v >= 0 ? "+" : "-") + Math.abs(v).toFixed(2) + "%";
+
+/* P&L cell of an open trade in Recent trades */
+function RunningPnl({ t }) {
+  const r = useLiveRow(t);
+  if (!r || r.pnl == null) return <span className="tag" style={{ background: "rgba(37,99,235,.12)", color: "var(--blue)" }}>OPEN</span>;
+  return (
+    <div title={`Still open. Price now ${r.price}, before charges`} style={{ display: "inline-flex", flexDirection: "column", alignItems: "flex-end", gap: 4 }}>
+      <span className="mono" style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.1, color: pnlColor(r.pnl), fontVariantNumeric: "tabular-nums" }}>{sg(r.pnl)}</span>
+      <span className="mono" style={{ fontSize: 11.5, fontWeight: 600, lineHeight: "16px", color: "var(--blue)", fontVariantNumeric: "tabular-nums" }}><LiveDot />{pctSigned(r.pct)}</span>
+    </div>
+  );
+}
+/* the same in one table cell of Trade history */
+function RunningCell({ t, pct }) {
+  const r = useLiveRow(t);
+  if (!r || r.pnl == null) return "–";
+  return <span title={`Still open. Price now ${r.price}, before charges`} style={{ color: pnlColor(r.pnl) }}>{pct ? pctSigned(r.pct) : <><LiveDot />{sg(r.pnl)}</>}</span>;
+}
+
+/* when the price was traded, shown only when that is not "just now" */
+function priceTime(at, marketOpen) {
+  if (!at) return "";
+  const d = new Date(at);
+  const ist = new Date(d.getTime() + 330 * 6e4).toISOString();
+  const time = d.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: "Asia/Kolkata" });
+  if (ist.slice(0, 10) !== todayStr()) return `${fmtShort(ist.slice(0, 10))}, ${time}`;
+  return marketOpen && Date.now() - d.getTime() < 120000 ? "" : `at ${time}`;
+}
+
+function PositionRow({ t, wide, onOpen }) {
+  const { data, setExpiry } = useContext(LiveCtx);
+  const r = useLiveRow(t);
+  const [name, ...rest] = t.symbol.split(/\s+/);
+  const expiry = (r && r.expiry) || t.expiry;
+  const qty = openQtyOf(t), partial = t.exit != null;
+  const sub = [rest.join(" "), expiry && t.market !== "Equity" ? (wide ? fmtExpiry(expiry) : fmtExpiry(expiry).replace(/ 20(\d\d)$/, " '$1")) : ""].filter(Boolean).join(" · ") || t.market;
+  const when = r ? priceTime(r.at, data.marketOpen) : "";
+  const note = !r ? (data ? "Updating…" : "Loading…")
+    : r.status === "expired" ? `${expiry ? "Expired. " : ""}Add the exit price`
+    : r.status === "unknown" ? "Not found on NSE / BSE. Check the symbol"
+    : r.status === "unsupported" ? `No live price for ${t.market.toLowerCase()} yet`
+    : r.status === "unavailable" ? "Live prices are starting up"
+    : r.price == null && r.status !== "needs_expiry" ? "No price received yet" : "";
+  const zone = r && r.zone === "stop" ? ["Stop-loss hit", "var(--redBg)", "var(--red)"] : r && r.zone === "target" ? ["Target reached", "var(--greenBg)", "var(--green)"] : null;
+  const small = { fontSize: 11.5, color: "var(--muted)", marginTop: 2 };
+  const cell = { minWidth: 0, textAlign: "right" };
+
+  const who = (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+      <StockBadge name={name} />
+      <div style={{ minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+          <span style={{ fontWeight: 700, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{name}</span>
+          <span style={{ display: "inline-flex", color: t.side === "BUY" ? "var(--green)" : "var(--red)", fontSize: 11, fontWeight: 700 }}>{t.side === "BUY" ? "Long" : "Short"}</span>
+        </div>
+        <div style={{ ...small, marginTop: 1, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</div>
+      </div>
+    </div>
+  );
+  const pnl = r && r.pnl != null ? (
+    <div style={cell}>
+      <div className="mono" style={{ fontSize: 14.5, fontWeight: 700, color: pnlColor(r.pnl), fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>{sg(r.pnl)}</div>
+      <div className="mono" style={{ ...small, color: pnlColor(r.pct), fontVariantNumeric: "tabular-nums" }}>{pctSigned(r.pct)}</div>
+    </div>
+  ) : r && r.status === "needs_expiry" ? (
+    // several expiries carry this name, and a price of the wrong one would be a wrong P&L
+    <div onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} style={{ textAlign: "right" }}>
+      <Pick label={`Expiry of ${t.symbol}`} height={32} align="right" value="" onChange={(v) => v && setExpiry && setExpiry(t.id, v)}
+        options={[{ v: "", l: "Choose expiry" }, ...(r.expiries || []).map((e) => ({ v: e, l: fmtExpiry(e) }))]} />
+    </div>
+  ) : <div style={{ ...cell, fontSize: 12, color: "var(--muted)", lineHeight: 1.4 }}>{note}</div>;
+
+  return (
+    <div role="row" className="rt-row" tabIndex={0} onClick={() => onOpen(t)} onKeyDown={(e) => e.key === "Enter" && onOpen(t)}
+      style={{ display: "grid", gridTemplateColumns: wide ? POS_COLS : "minmax(0, 1fr) minmax(0, 1fr)", gap: wide ? 14 : "8px 14px", alignItems: "center", minHeight: 58, padding: wide ? "0 22px" : "12px 16px", borderTop: "1px solid var(--line)", cursor: "pointer" }}>
+      {who}
+      {!wide && pnl}
+      {wide ? (
+        <>
+          <div className="mono" style={{ ...cell, fontSize: 13 }}>{qty}{partial && <div style={small}>of {t.qty}</div>}</div>
+          <div className="mono" style={{ ...cell, fontSize: 13 }}>{t.entry}</div>
+          <div className="mono" style={{ ...cell, fontSize: 13, fontWeight: 700 }}>{r && r.price != null ? r.price : "–"}{when && <div style={{ ...small, fontWeight: 500, whiteSpace: "nowrap" }}>{when}</div>}</div>
+          <div style={{ ...cell, fontSize: 12, color: "var(--muted)" }}>
+            {zone ? <span className="tag" style={{ background: zone[1], color: zone[2] }}>{zone[0]}</span>
+              : <span className="mono">{t.stop != null ? t.stop : "–"} / {t.target != null ? t.target : "–"}</span>}
+          </div>
+          {pnl}
+        </>
+      ) : (
+        <div className="mono" style={{ gridColumn: "1 / -1", display: "flex", justifyContent: "space-between", gap: 10, fontSize: 12, color: "var(--muted)" }}>
+          <span>{qty}{partial ? ` of ${t.qty}` : ""} × {t.entry}</span>
+          {zone && <span style={{ color: zone[2], fontWeight: 700 }}>{zone[0]}</span>}
+          <span>{r && r.price != null ? <>Now <b style={{ color: "var(--ink)" }}>{r.price}</b> {when}</> : ""}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+const POS_COLS = "minmax(170px, 1.7fr) minmax(56px, .5fr) minmax(74px, .7fr) minmax(92px, .8fr) minmax(110px, .9fr) minmax(130px, 1fr)";
+
+function OpenPositions({ trades, onOpen }) {
+  const { data, late } = useContext(LiveCtx);
+  const [boxRef, { w }] = useBox({ w: 1100, h: 200 });
+  const [all, setAll] = useState(false);
+  const open = useMemo(() => trades.filter((t) => openQtyOf(t) > 0).sort(sortRecent), [trades]);
+  if (!open.length) return null;
+  const wide = w >= 760;
+  const rows = all ? open : open.slice(0, 8);
+  const state = late ? ["Live prices delayed", "#F59E0B"] : !data ? ["Connecting…", "var(--faint)"] : data.marketOpen ? ["Live", "#10B981"] : ["Market closed · last prices", "var(--faint)"];
+  const hd = { textAlign: "right" };
+  return (
+    <section ref={boxRef} className="card" aria-label="Open positions" style={{ minWidth: 0 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between", padding: wide ? "16px 22px 14px" : "14px 16px 12px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <div className="ttl">Open positions · {open.length}</div>
+          <span role="status" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 600, color: "var(--muted)", padding: "3px 10px", borderRadius: 999, background: "var(--soft)", border: "1px solid var(--line)" }}>
+            <i aria-hidden="true" style={{ width: 7, height: 7, borderRadius: 7, background: state[1] }} />{state[0]}
+          </span>
+        </div>
+        {data && data.total != null && (
+          <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+            <span style={{ fontSize: 12, color: "var(--muted)" }}>{data.priced < data.open ? `${data.priced} of ${data.open} priced` : "Running P&L"}, before charges</span>
+            <b className="mono" style={{ fontSize: 19, letterSpacing: "-0.02em", color: pnlColor(data.total), fontVariantNumeric: "tabular-nums" }}>{sg(data.total)}</b>
+          </div>
+        )}
+      </div>
+      <div role="table" aria-label="Open positions with live price">
+        {wide && (
+          <div role="row" style={{ display: "grid", gridTemplateColumns: POS_COLS, gap: 14, alignItems: "center", height: 36, padding: "0 22px", background: "var(--soft)", borderTop: "1px solid var(--line)", fontSize: 11, fontWeight: 600, letterSpacing: ".06em", textTransform: "uppercase", color: "var(--muted)" }}>
+            <span>Symbol</span><span style={hd}>Open qty</span><span style={hd}>Avg entry</span><span style={hd}>Price now</span><span style={hd}>Stop / Target</span><span style={hd}>P&amp;L</span>
+          </div>
+        )}
+        {rows.map((t) => <PositionRow key={t.id} t={t} wide={wide} onOpen={onOpen} />)}
+      </div>
+      {open.length > 8 && <div style={{ padding: "10px 22px 14px", borderTop: "1px solid var(--line)" }}><button className="link" style={{ fontSize: 12.5 }} onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${open.length}`}</button></div>}
     </section>
   );
 }
@@ -2731,6 +2914,8 @@ function Overview({ trades, st, cfg, today, onOpen, onClear, onHistory }) {
           sub={<span>Now <b style={{ color: curStreak.type === "W" ? "var(--green)" : curStreak.type === "L" ? "var(--red)" : "var(--ink)" }}>{curStreak.n}{curStreak.type}</b> · Worst <b style={{ color: "var(--red)" }}>{worstLoss}L</b></span>} />
       </div>
 
+      <OpenPositions trades={trades} onOpen={onOpen} />
+
       <div className="g-eq">
         <section className="card" style={{ padding: 22, display: "flex", flexDirection: "column", minWidth: 0 }}><EquityCurve closed={st.closed} /></section>
         <section className="card" style={{ padding: 22, display: "flex", flexDirection: "column" }}><div className="ttl" style={{ marginBottom: 6 }}>Outcome split</div><Donut closed={st.closed} /></section>
@@ -2844,8 +3029,8 @@ const HistRow = memo(function HistRow({ t, n, onOpen }) {
                   <td className="mono" style={HTD(HNUM)}>{t.qty}</td>
                   <td className="mono" style={HTD(HNUM)}>{t.entry}</td>
                   <td className="mono" style={HTD(HNUM)}>{t.exit == null ? "–" : t.exit}</td>
-                  <td className="mono" style={HTD({ ...HNUM, fontWeight: 700, color: pnlColor(p) })}>{p == null ? "–" : sg(p)}</td>
-                  <td className="mono" style={HTD({ ...HNUM, color: pnlColor(pc) })}>{pc == null ? "–" : (pc >= 0 ? "+" : "-") + Math.abs(pc).toFixed(2) + "%"}</td>
+                  <td className="mono" style={HTD({ ...HNUM, fontWeight: 700, color: pnlColor(p) })}>{p == null ? <RunningCell t={t} /> : sg(p)}</td>
+                  <td className="mono" style={HTD({ ...HNUM, color: pnlColor(pc) })}>{pc == null ? <RunningCell t={t} pct /> : (pc >= 0 ? "+" : "-") + Math.abs(pc).toFixed(2) + "%"}</td>
                   <td className="mono" style={HTD({ ...HNUM, color: pnlColor(rr) })}>{rr == null ? "–" : (rr >= 0 ? "+" : "-") + Math.abs(rr).toFixed(2)}</td>
                   <td style={HTD({ color: hasM ? "var(--ink)" : "var(--faint)" }, "r")}>{hasM ? t.mistake : "–"}</td>
                 </tr>
@@ -4468,6 +4653,15 @@ function prettySymbol(raw) {
   if (m) return `${m[1]} FUT`;
   return s.replace(/-(EQ|BE)$/, "");
 }
+/* the expiry inside a Zerodha contract name: "2026-12-29" for a weekly, "2026-12" for a monthly contract */
+function expiryOf(raw) {
+  const s = String(raw || "").trim().toUpperCase();
+  let m = s.match(/^[A-Z&-]+(\d{2})([A-Z]{3})(?:\d+(?:\.\d+)?(?:CE|PE)|FUT)$/);
+  if (m && MON3[m[2].toLowerCase()]) return `20${m[1]}-${pad(MON3[m[2].toLowerCase()])}`;
+  m = s.match(/^[A-Z&-]+(\d{2})([1-9OND])(\d{2})\d+(?:\.\d+)?(?:CE|PE)$/);
+  if (m) return `20${m[1]}-${pad({ O: 10, N: 11, D: 12 }[m[2]] || Number(m[2]))}-${m[3]}`;
+  return null;
+}
 function marketGuess(raw, seg) {
   const r = String(raw || "").toUpperCase().trim(), s = (r + " " + String(seg || "")).toUpperCase();
   if (/\d(CE|PE)$/.test(r) || /\d\s+(CE|PE)$/.test(r) || /OPT/.test(s)) return "Option";
@@ -4491,7 +4685,7 @@ function buildTrades(fills, cfg) {
       date: first.date, time: first.time, symbol: prettySymbol(cur.raw), market: marketGuess(cur.raw, cur.seg), side: cur.side,
       qty: eq, cq: xq > 0 && xq !== eq ? xq : null, entry: r4(ec / eq), exit: xq > 0 ? r4(xc / xq) : null, stop: null, target: null,
       legs: cur.legs.map((l) => ({ action: l.side, date: l.date, time: l.time || "", qty: l.qty, price: l.price, fee: 0 })),
-      strategy: (cfg.strategies || [])[0] || "", emotion: (cfg.emotions || [])[0] || "", mistake: "None", notes: "", images: [], source: "import",
+      strategy: (cfg.strategies || [])[0] || "", emotion: (cfg.emotions || [])[0] || "", mistake: "None", notes: "", images: [], expiry: expiryOf(cur.raw), source: "import",
     };
     const est = cfg.charges && cfg.charges.auto !== false ? estimateCharges(t, cfg.charges) : null;
     t.fee = est ? Math.round(est.total * 100) / 100 : 0;
@@ -5114,6 +5308,43 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
   const reviews = state.reviews || {};
   const st = useMemo(() => computeStats(trades), [trades]);
 
+  // Live price and running P&L of open positions. The backend says when to ask again: every few seconds while the
+  // market is open, rarely when it is closed. Asked at once after an open trade was changed and saved.
+  const [live, setLive] = useState(null);
+  const [liveLate, setLiveLate] = useState(false);
+  const lastAsk = useRef({ sig: "", at: 0 });
+  const openSig = useMemo(() => trades.filter((t) => t.id > 0 && openQtyOf(t) > 0).map((t) => [t.id, t.market, t.symbol, t.side, openQtyOf(t), t.entry, t.stop, t.target, t.expiry].join("|")).join(","), [trades]);
+  useEffect(() => {
+    if (!remote || !io.live || phase !== "ready" || saving || !openSig) return undefined;
+    let timer = 0, gone = false, busy = false, fails = 0;
+    async function ask() {
+      clearTimeout(timer);
+      if (busy || document.visibilityState !== "visible") return; // asked again as soon as the page is looked at
+      busy = true;
+      lastAsk.current = { sig: openSig, at: Date.now() };
+      let wait = 5;
+      try {
+        const d = await io.live();
+        if (gone) return;
+        fails = 0; wait = d.nextPoll || 5;
+        setLive(d); setLiveLate(false);
+      } catch (e) {
+        if (gone) return;
+        fails += 1; wait = Math.min(60, 5 * 2 ** fails);
+        if (fails > 1) setLiveLate(true);
+      } finally { busy = false; }
+      timer = setTimeout(ask, wait * 1000);
+    }
+    const since = Date.now() - lastAsk.current.at;
+    if (lastAsk.current.sig === openSig && since < 5000) timer = setTimeout(ask, 5000 - since); else ask();
+    const back = () => { if (Date.now() - lastAsk.current.at > 2000) ask(); };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("online", back);
+    return () => { gone = true; clearTimeout(timer); document.removeEventListener("visibilitychange", back); window.removeEventListener("online", back); };
+  }, [remote, io, phase, saving, openSig]);
+  const setExpiry = useCallback((id, expiry) => update((s0) => ({ ...s0, trades: s0.trades.map((t) => (t.id === id ? { ...t, expiry } : t)) })), [update]);
+  const liveCtx = useMemo(() => ({ data: live, late: liveLate, setExpiry }), [live, liveLate, setExpiry]);
+
   // switching tabs: the tab highlights at once, panels stay mounted after their first visit so a switch is only a show/hide
   const go = useCallback((k) => {
     setTab(k);
@@ -5326,13 +5557,13 @@ export default function TradingPro({ onToggleSidebar, onLogout, io, embedded, th
           ["notes", <NotesM key="n" notes={notes} setNotes={setNotes} trades={trades} />],
         ].map(([k, node]) => (
           <div key={k} id={`panel-${k}`} role="tabpanel" aria-labelledby={`tab-${k}`} hidden={tab !== k} style={{ display: tab === k && phase === "ready" ? "block" : "none" }}>
-            {mounted[k] ? <Boundary label={tabs.find((t) => t[0] === k)[1]}>{node}</Boundary> : tab === k ? <div className="card" style={{ height: 320, display: "grid", placeItems: "center", color: "var(--muted)", fontSize: 13 }}>Loading…</div> : null}
+            {mounted[k] ? <LiveCtx.Provider value={liveCtx}><Boundary label={tabs.find((t) => t[0] === k)[1]}>{node}</Boundary></LiveCtx.Provider> : tab === k ? <div className="card" style={{ height: 320, display: "grid", placeItems: "center", color: "var(--muted)", fontSize: 13 }}>Loading…</div> : null}
           </div>
         ))}
       </main>
 
       {modal && modal.type === "trade" && (
-        <Boundary overlay label="The trade form" onClose={() => setModal(null)}><TradeModal key={modal.trade ? modal.trade.id : "new" + (modal.k || 0)} trade={modal.trade} draft={modal.draft} trades={trades} cfg={cfg} onClose={() => setModal(null)}
+        <Boundary overlay label="The trade form" onClose={() => setModal(null)}><TradeModal key={modal.trade ? modal.trade.id : "new" + (modal.k || 0)} trade={modal.trade} draft={modal.draft} trades={trades} cfg={cfg} lookup={remote ? io.contract : undefined} onClose={() => setModal(null)}
           onSave={(d, again) => saveTrade(d, modal.trade && modal.trade.id, again)} onDelete={delTrade} onDuplicate={duplicateTrade} /></Boundary>
       )}
       {modal && modal.type === "setup" && (

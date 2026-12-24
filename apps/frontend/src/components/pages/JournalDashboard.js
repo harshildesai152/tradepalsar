@@ -11,7 +11,8 @@
  *   store  settings      Setup → emotions, mistakes, rules, day types, risk limits, charges
  *   store  day:DATE      daily journal entries
  *   store  review:...    weekly and monthly reviews
- *   store  trade:ID      charges estimated automatically for that trade
+ *   store  trade:ID      charges estimated automatically for that trade, expiry of its contract
+ *   live                 price and running P&L of open positions, calculated by the backend
  *   images               screenshots on journal days and trades
  *
  * If the backend does not have /store yet (older deployment), daily entries,
@@ -114,6 +115,7 @@ function toLocalTrade(t, meta) {
     mistake: (t.mistakes || [])[0] || "None",
     notes: t.notes || "",
     images: (t.screenshots || []).map((u) => "srv:" + u),
+    expiry: (meta && meta.expiry) || null,
     _srv: { tags: t.tags || [], mistakes: t.mistakes || [], confidence: t.confidence != null ? t.confidence : null },
   };
 }
@@ -275,6 +277,9 @@ function createIo() {
       return { trades: local, notes, journal, reviews, cfg };
     },
 
+    async live() { return (await apiClient.get(`${J}/live`)).data.data; },
+    async contract(market, symbol) { return (await apiClient.get(`${J}/contract`, { params: { market: MARKET_OUT[market], symbol } })).data.data; },
+
     async loadImage(id) {
       const r = await apiClient.get(String(id).slice(4), { responseType: "blob" });
       return blobToDataUrl(r.data);
@@ -307,10 +312,11 @@ function createIo() {
         const sid = asSrv(id);
         if (sid && !keep.has(sid.slice(4))) await deleteServerImage(sid.slice(4), saved.id);
       }
-      const feeAuto = !!t.feeAuto;
-      if (feeAuto || (prev && prev.feeAuto)) await putKey(`trade:${saved.id}`, feeAuto ? { feeAuto: true } : null);
+      const extra = { ...(t.feeAuto ? { feeAuto: true } : {}), ...(t.expiry ? { expiry: t.expiry } : {}) };
+      const any = Object.keys(extra).length > 0;
+      if (any || (prev && (prev.feeAuto || prev.expiry))) await putKey(`trade:${saved.id}`, any ? extra : null);
       created.trade.delete(t.id);
-      return toLocalTrade(saved, feeAuto ? { feeAuto: true } : null);
+      return toLocalTrade(saved, extra);
     },
 
     async deleteTrade(t) {

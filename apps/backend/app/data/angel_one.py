@@ -2857,6 +2857,109 @@ class AngelOneDataSource:
                 out[k] = v
         return out
 
+    # --- single contracts (open positions of the trade journal) ---------------
+
+    async def contract_rows(self, names: set[str]) -> dict[str, list] | None:
+        """Contract-list rows of the given underlyings (names as journal_live.norm_name).
+
+        NSE cash rows are found by their symbol without the series ("BAJAJ-AUTO-EQ"),
+        everything else by `name`. None while the list is not loaded yet: this never
+        starts the 30 MB download itself, the feed does that at start-up and daily.
+        """
+        if self._scrip_cache is None:
+            return None
+        scrips = self._scrip_cache[1]
+        store = getattr(self, "_contract_rows", None)
+        if store is None or store[0] is not scrips:
+            store = self._contract_rows = (scrips, {})
+        known = store[1]
+        out = {n: known[n] for n in names if n in known}
+        missing = frozenset(names - out.keys())
+        if missing:
+            found = await asyncio.to_thread(self._scan_contract_rows, scrips, missing)
+            if len(known) > 300:  # names typed by users, most of them never asked again
+                known.clear()
+            known.update(found)
+            out.update(found)
+        return out
+
+    @staticmethod
+    def _scan_contract_rows(scrips: list, names: frozenset[str]) -> dict[str, list]:
+        """One pass over ~150k rows, in a worker thread."""
+        from app.services.journal_live import norm_name
+
+        out: dict[str, list] = {n: [] for n in names}
+        seen: dict[str, str] = {}
+        for s in scrips:
+            exch = s.exch_seg
+            if exch == "NSE":
+                base, _, series = (s.symbol or "").rpartition("-")
+                if not base or series not in ("EQ", "BE", "BZ", "SM", "ST"):
+                    continue
+                key = norm_name(base)
+            elif exch in ("NFO", "BFO") or (exch == "BSE" and not s.instrumenttype):
+                raw = s.name or ""
+                key = seen.get(raw)
+                if key is None:
+                    key = seen[raw] = norm_name(raw)
+            else:
+                continue
+            if key in out:
+                out[key].append(s)
+        return out
+
+    def live_contract_quotes(self, refs: list[tuple[str, str]]) -> dict[tuple[str, str], dict]:
+        """(exchange, token) -> {ltp, at} for contracts that ticked within STALE_SECONDS.
+        Read from RAM; contracts the feed does not carry are left out."""
+        now = datetime.now(IST)
+        out: dict[tuple[str, str], dict] = {}
+        for exch, token in refs:
+            q, ltp = None, 0.0
+            if exch == "NSE":
+                if not self.settings.use_futures_prices:  # else this cache holds futures prices
+                    q = self._ws_quote.get(self._token_symbol.get(token, ""))
+            else:
+                meta = self._opt_token_map.get(token)
+                if meta is not None and meta.get("exchange", "NFO") == exch:
+                    with self._opt_cache_lock:
+                        q = dict(self._live_opt_chain_cache.get((meta["index"], meta["expiry"], meta["strike"])) or {})
+                    ltp = q.get("call_ltp" if meta["type"] == "CE" else "put_ltp", 0.0)
+                elif exch == "NFO" and token in self._fut_token_symbol:
+                    q = self._ws_fut.get(self._fut_token_symbol[token])
+                else:
+                    q, _ = self._idx_fut_ws(token)
+            ltp = ltp or (q or {}).get("ltp", 0.0)
+            at = (q or {}).get("as_of")
+            if ltp > 0 and at is not None and (now - at).total_seconds() <= self.STALE_SECONDS:
+                out[(exch, token)] = {"ltp": float(ltp), "at": at}
+        return out
+
+    async def fetch_contract_quotes(self, refs: list[tuple[str, str]]) -> dict[tuple[str, str], dict]:
+        """The same, asked from the broker (up to 50 contracts per request). `at` is the
+        time of the contract's last trade."""
+        out: dict[tuple[str, str], dict] = {}
+        for i in range(0, len(refs), 50):
+            tokens: dict[str, list[str]] = {}
+            for exch, token in refs[i:i + 50]:
+                tokens.setdefault(exch, []).append(token)
+            md = await self._market_data(mode="FULL", exchange_tokens=tokens)
+            if md.get("status") is False:
+                raise RuntimeError(f"getMarketData failed: {md.get('errorcode')} {md.get('message')}")
+            for d in ((md.get("data") or {}).get("fetched") or []):
+                at = None
+                for field_name in ("exchTradeTime", "exchFeedTime"):
+                    try:
+                        at = IST.localize(datetime.strptime(d.get(field_name) or "", "%d-%b-%Y %H:%M:%S"))
+                        break
+                    except ValueError:
+                        continue
+                if at is not None and at.year < 2000:  # "01-Jan-1970": never traded
+                    at = None
+                ref = (str(d.get("exchange")), str(d.get("symbolToken")))
+                if ref in refs:
+                    out[ref] = {"ltp": float(d.get("ltp", 0) or 0), "at": at}
+        return out
+
     async def index_pct_changes(self) -> dict[str, float]:
         return dict(self._index_pct)
 

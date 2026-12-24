@@ -10,18 +10,20 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import date, datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.routes.auth import get_current_user
 from app.core.timeframes import IST
 from app.db import models
 from app.db.session import get_sessionmaker
+from app.services import journal_live
 
 router = APIRouter(prefix="/journal", tags=["Journal"])
 
@@ -491,6 +493,7 @@ async def create_trade(
 
         legs = _insert_legs(s, trade.id, body.legs)
         await s.commit()
+        _open_cache.pop(user.id, None)
         await s.refresh(trade)
         for l in legs:
             await s.refresh(l)
@@ -524,6 +527,7 @@ async def update_trade(
         await s.execute(delete(models.JournalLeg).where(models.JournalLeg.trade_id == trade_id))
         legs = _insert_legs(s, trade_id, body.legs)
         await s.commit()
+        _open_cache.pop(user.id, None)
         await s.refresh(trade)
         for l in legs:
             await s.refresh(l)
@@ -541,6 +545,7 @@ async def delete_trade(
         trade = await _get_trade_owned(s, trade_id, user.id)
         await _delete_trade_rows(s, trade_id, user.id, trade.screenshots)
         await s.commit()
+        _open_cache.pop(user.id, None)
         return {"success": True, "data": {"deletedId": trade_id}}
 
 
@@ -569,6 +574,7 @@ async def clear_trades(
             delete(models.JournalTrade).where(models.JournalTrade.user_id == user.id)
         )
         await s.commit()
+        _open_cache.pop(user.id, None)
         return {"success": True, "data": {"deletedCount": result.rowcount}}
 
 
@@ -825,6 +831,7 @@ async def put_store(key: str, body: StoreIn, user: models.User = Depends(get_cur
             row.value = body.value
             row.updated_at = _NOW()
         await s.commit()
+        _open_cache.pop(user.id, None)
         return {"success": True, "data": {"key": key}}
 
 
@@ -837,6 +844,7 @@ async def delete_store(key: str, user: models.User = Depends(get_current_user)):
         await s.execute(delete(models.JournalStore).where(
             models.JournalStore.user_id == user.id, models.JournalStore.key == key))
         await s.commit()
+        _open_cache.pop(user.id, None)
         return {"success": True, "data": {"deletedKey": key}}
 
 
@@ -880,6 +888,85 @@ async def delete_image(image_id: int, user: models.User = Depends(get_current_us
             models.JournalImage.id == image_id, models.JournalImage.user_id == user.id))
         await s.commit()
         return {"success": True}
+
+
+# ── Open positions: live price and running P&L ────────────────────────────────
+
+MAX_OPEN_POSITIONS = 100
+OPEN_CACHE_SECONDS = 30.0
+# user id -> (read at, positions). The page polls every few seconds; the database is
+# asked again only after a change (every write below drops the entry) or this long.
+_open_cache: dict[int, tuple[float, list[journal_live.Position]]] = {}
+
+
+async def _open_positions(user_id: int) -> list[journal_live.Position]:
+    hit = _open_cache.get(user_id)
+    if hit and time.monotonic() - hit[0] < OPEN_CACHE_SECONDS:
+        return hit[1]
+    asked = time.monotonic()
+    T, L = models.JournalTrade, models.JournalLeg
+    entry_side = case((T.direction == "LONG", "BUY"), else_="SELL")
+    async with get_sessionmaker()() as s:
+        ids = list((await s.execute(
+            select(T.id).join(L, L.trade_id == T.id).where(T.user_id == user_id).group_by(T.id)
+            .having(func.sum(case((L.action == entry_side, L.qty), else_=-L.qty)) > 0)
+            .order_by(T.id.desc()).limit(MAX_OPEN_POSITIONS)
+        )).scalars().all())
+        out: list[journal_live.Position] = []
+        if ids:
+            trades = list((await s.execute(select(T).where(T.id.in_(ids)))).scalars().all())
+            legs: dict[int, list] = {}
+            for l in (await s.execute(select(L).where(L.trade_id.in_(ids)))).scalars().all():
+                legs.setdefault(l.trade_id, []).append(l)
+            extras = dict((await s.execute(
+                select(models.JournalStore.key, models.JournalStore.value).where(
+                    models.JournalStore.user_id == user_id,
+                    models.JournalStore.key.in_([f"trade:{i}" for i in ids]))
+            )).all())
+            for t in trades:
+                side = "BUY" if t.direction == "LONG" else "SELL"
+                entry = [l for l in legs.get(t.id, []) if l.action == side]
+                bought = sum(l.qty for l in entry)
+                extra = extras.get(f"trade:{t.id}")
+                expiry = extra.get("expiry") if isinstance(extra, dict) else None
+                out.append(journal_live.Position(
+                    id=t.id, market=t.market, symbol=t.symbol, side=side,
+                    qty=2 * bought - sum(l.qty for l in legs[t.id]),
+                    entry=sum(l.qty * l.price for l in entry) / bought,
+                    entered=_ist(min(l.occurred_at for l in entry)).date(),
+                    stop=t.stop_loss, target=t.target,
+                    expiry=expiry if isinstance(expiry, str) and EXPIRY_RE.match(expiry) else None))
+    if len(_open_cache) > 1000:
+        _open_cache.clear()
+    _open_cache[user_id] = (asked, out)
+    return out
+
+
+EXPIRY_RE = re.compile(r"^\d{4}-\d{2}(-\d{2})?$")
+
+
+@router.get("/live")
+async def live(request: Request, user: models.User = Depends(get_current_user)):
+    """Live price and running P&L (before charges) of every open position."""
+    source = getattr(request.app.state, "data_source", None)
+    return {"success": True, "data": await journal_live.live_positions(source, await _open_positions(user.id))}
+
+
+@router.get("/contract")
+async def contract(
+    request: Request,
+    market: Literal["STOCK", "OPTION", "FUTURES"],
+    symbol: str = Query(min_length=1, max_length=64),
+    user: models.User = Depends(get_current_user),
+):
+    """What a symbol typed in the trade form stands for: the expiries that are listed."""
+    source = getattr(request.app.state, "data_source", None)
+    m = (await journal_live.match(source, [(market, symbol, None, datetime.now(IST).date())]))[0]
+    c = m.contract
+    return {"success": True, "data": {
+        "status": m.status, "expiries": [e.isoformat() for e in m.expiries], "fixed": m.fixed,
+        "expiry": c.expiry.isoformat() if c and c.expiry else None, "lot": c.lot if c else None,
+    }}
 
 
 # ── Stats endpoint ────────────────────────────────────────────────────────────
