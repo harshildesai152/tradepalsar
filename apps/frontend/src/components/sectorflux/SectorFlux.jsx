@@ -2306,6 +2306,12 @@ function SvgLogo({ symbol, x, y, d }) {
   );
 }
 
+/* four short columns leave big gaps on a wide screen, so there a table shows its list as two halves side by side */
+const inHalves = (list) => {
+  const cut = Math.ceil(list.length / 2);
+  return cut < list.length ? [list.slice(0, cut), list.slice(cut)] : [list];
+};
+
 const Kpi = ({ label, value, note, tone }) => (
   <div className={`t-kpi ${tone ? `k-${tone}` : ""}`}>
     <span className="t-kpi-l" title={label}>{label}</span>
@@ -2549,6 +2555,7 @@ function Breadth() {
   const cap = list.reduce((a, s) => a + s.c, 0);
   const eq = list.reduce((a, s) => a + s.change, 0) / list.length;
   const abs = list.reduce((a, s) => a + Math.abs(s.c), 0) || 1;
+  const halves = inHalves(list);
   const top = list[0];
   // list is sorted by the size of the contribution, so the first negative one is the biggest drag
   const drag = list.find((x) => x.c < 0) || null;
@@ -2588,14 +2595,18 @@ function Breadth() {
         </section>
       </div>
 
-      <div className="t-table t-bd" role="table" aria-label={`${name} stocks`}>
-        <div className="t-tr t-th" role="row"><span role="columnheader">Stock</span><span role="columnheader" className="t-r">Weight</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-r">Contribution</span></div>
-        {list.map((s) => (
-          <div className="t-tr" role="row" key={s.symbol}>
-            <b role="cell"><Named symbol={s.symbol} /></b>
-            <span role="cell" className="t-r t-n t-dim">{s.weight.toFixed(1)}%</span>
-            <span role="cell" className={`t-r t-n is-${dir(s.change)}`}>{pct(s.change)}</span>
-            <span role="cell" className={`t-r t-n is-${dir(s.c)}`}>{sign(s.c)}{Math.abs(s.c).toFixed(2)}</span>
+      <div className={`t-table t-bd ${halves.length > 1 ? "is-two" : ""}`} role="table" aria-label={`${name} stocks`}>
+        {halves.map((half, h) => (
+          <div className="t-half" role="rowgroup" key={h}>
+            <div className="t-tr t-th" role="row" aria-hidden={h > 0 || undefined}><span role="columnheader">Stock</span><span role="columnheader" className="t-r">Weight</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-r">Contribution</span></div>
+            {half.map((s) => (
+              <div className="t-tr" role="row" key={s.symbol}>
+                <b role="cell"><Named symbol={s.symbol} /></b>
+                <span role="cell" className="t-r t-n t-dim">{s.weight.toFixed(1)}%</span>
+                <span role="cell" className={`t-r t-n is-${dir(s.change)}`}>{pct(s.change)}</span>
+                <span role="cell" className={`t-r t-n is-${dir(s.c)}`}>{sign(s.c)}{Math.abs(s.c).toFixed(2)}</span>
+              </div>
+            ))}
           </div>
         ))}
       </div>
@@ -2695,9 +2706,7 @@ function Volume() {
   }
   const count = (k) => pts.filter((s) => verdict(s)[0] === k).length;
   const hot = [...pts].sort((a, b) => b.vol - a.vol)[0];
-  // four short columns leave big gaps on a wide screen, so there the list is shown as two halves side by side
-  const cut = Math.ceil(flagged.length / 2);
-  const halves = cut < flagged.length ? [flagged.slice(0, cut), flagged.slice(cut)] : [flagged];
+  const halves = inHalves(flagged);
 
   return (
     <>
@@ -3487,12 +3496,12 @@ const CSS = `
 .t-tr.is-focus{background:var(--acc-s);box-shadow:inset 3px 0 0 var(--accent)}
 .t-tr small{display:block;color:var(--muted);font-size:11.5px;font-weight:500;line-height:1.2}
 .t-rs .t-tr{grid-template-columns:40px minmax(90px,1fr) 78px minmax(120px,2fr) 70px 78px}
-.t-bd .t-tr{grid-template-columns:minmax(110px,1.4fr) 80px 90px 110px}
+.t-bd .t-tr{grid-template-columns:minmax(120px,1.5fr) minmax(56px,.7fr) minmax(70px,.8fr) minmax(90px,1fr)}
 .t-vol .t-tr{grid-template-columns:minmax(120px,1.5fr) minmax(70px,.8fr) minmax(56px,.7fr) minmax(104px,1fr)}
 .t-vol .t-tr:not(.t-th){padding-top:7px;padding-bottom:7px}
 .t-half{min-width:0}.t-half+.t-half .t-th{display:none}
 @container app (min-width:1000px){
-  .t-vol.is-two{display:grid;grid-template-columns:1fr 1fr}
+  .t-table.is-two{display:grid;grid-template-columns:1fr 1fr}
   .t-half+.t-half{border-left:1px solid var(--line)}.t-half+.t-half .t-th{display:grid}
 }
 .t-div{position:relative;height:16px;display:block}
