@@ -570,9 +570,9 @@ function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, sh
             <div className="foot">
               <div className="fend"><span>Lowest</span><b className={`mono ${tone(loV)}`}>{fmt(loV)}</b><small>at {TIMES[loSlot]}</small></div>
               <div className="frange">
-                <span className="fm top" style={{ left: `clamp(5%, ${spos}%, 95%)` }}>Start</span>
-                <div className="gbar"><i className="gs" style={{ left: `${spos}%` }} /><i className="gp" style={{ left: `${pos}%` }} /></div>
-                <span className="fm bot" style={{ left: `clamp(8%, ${pos}%, 92%)` }}>Now {fmt(chgS[cursor])}</span>
+                <span className="fm fm-s" style={{ left: `clamp(16px, ${spos}%, calc(100% - 16px))` }}>Start</span>
+                <div className="gbar" style={{ "--z": `${spos}%` }}><i className="gs" style={{ left: `${spos}%` }} /><i className="gp" style={{ left: `${pos}%` }} /></div>
+                <span className="fm fm-n" style={{ left: `clamp(38px, ${pos}%, calc(100% - 38px))` }}>Now {fmt(chgS[cursor])}</span>
               </div>
               <div className="fend r"><span>Highest</span><b className={`mono ${tone(hiV)}`}>{fmt(hiV)}</b><small>at {TIMES[hiSlot]}</small></div>
             </div>
@@ -1222,8 +1222,9 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .strip{grid-template-columns:repeat(4,minmax(0,1fr))}
 .foot{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:26px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:14px 24px;flex:none}
 .fend{display:flex;flex-direction:column;gap:2px;min-width:90px}.fend.r{text-align:right}.fend span{font-size:12.5px;color:var(--ink-2);font-weight:600}.fend b{font-size:21px}.fend small{font-size:12px;color:var(--ink-3);font-weight:500}
-.frange{position:relative;padding:22px 0}.frange .gbar{margin:0}
-.fm{position:absolute;transform:translateX(-50%);font-size:11.5px;font-weight:600;color:var(--ink-2);white-space:nowrap}.fm.top{top:0}.fm.bot{bottom:0;color:var(--acc)}
+/* not named .top: public/style.css has a page-wide .top with padding, which pushed "Start" onto the bar */
+.frange{position:relative;padding:28px 0}.frange .gbar{margin:0;background:linear-gradient(90deg,var(--dn),var(--track) var(--z,50%),var(--up))}
+.fm{position:absolute;transform:translateX(-50%);font-size:12px;line-height:16px;font-weight:600;color:var(--ink-2);white-space:nowrap}.fm-s{top:0}.fm-n{bottom:0;color:var(--acc)}
 .tbl .scroll{position:relative;overflow:auto;max-height:680px}
 .th{position:sticky;top:0;z-index:3}
 .chartcard{padding:0;overflow:hidden}
@@ -1231,6 +1232,8 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .chartcard .strip>div{padding:14px 22px}.chartcard .strip>.stripsw{display:flex;align-items:center;padding:0 22px}
 .chartcard>.cbox{margin:8px 10px 0}
 .chartcard>.foot{border:0;border-top:1px solid var(--line);border-radius:0;padding:14px 26px}
+@media(min-width:641px) and (max-width:1180px){.foot .frange{margin:0 8px}}
+@media(max-width:640px){.chartcard>.foot{grid-template-columns:1fr 1fr;gap:8px 14px;padding:12px 18px}.foot .frange{order:3;grid-column:1/-1}}
 .cx .axt{font:600 12px Inter,system-ui,sans-serif;letter-spacing:0;fill:var(--ink-2)}.cx .axt.acc{fill:var(--acc)}
 .chartcard .strip>div.sc{display:flex;align-items:center;gap:12px;padding:10px 20px}
 .chartcard .sc b{display:block;margin:0;font-size:23px;line-height:1;white-space:nowrap}
