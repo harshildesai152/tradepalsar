@@ -2287,17 +2287,6 @@ const Named = ({ symbol, size = "md", children }) => (
   </span>
 );
 
-/* a sector's three best stocks by change, as in the first rows of its card: small logos in a row */
-function TopLogos({ stocks }) {
-  const top = [...stocks].sort((a, b) => b.change - a.change).slice(0, 3);
-  const names = top.map((s) => `${s.symbol} ${pct(s.change)}`).join(", ");
-  return (
-    <span className="t-top3" role="img" aria-label={names ? `Top 3 by change: ${names}` : "No stocks"} title={names ? `Top 3 by change: ${names}` : undefined}>
-      {top.map((s) => <StockLogo key={s.symbol} symbol={s.symbol} size="md" />)}
-    </span>
-  );
-}
-
 /* the same logo inside an SVG chart, centred on (x, y) */
 function SvgLogo({ symbol, x, y, d }) {
   const id = useId();
@@ -2394,7 +2383,7 @@ function NoData({ k, title }) {
 /* ------------------------------ relative strength ------------------------------ */
 
 function RelStrength() {
-  const { rows, perf, bench, hist, stockMap, focus, setFocus, frameTime } = useX();
+  const { rows, perf, bench, hist, focus, setFocus, frameTime } = useX();
   const tfx = "d1";
   const idx = bench[tfx];
   const early = !!frameTime && frameTime < "09:45";
@@ -2427,13 +2416,13 @@ function RelStrength() {
 
       <div className="t-table t-rs" role="table" aria-label="Sectors ranked against the index">
         <div className="t-tr t-th" role="row">
-          <span role="columnheader">Rank</span><span role="columnheader">Sector<em className="t-top3-h"> and top 3 stocks</em></span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-c">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
+          <span role="columnheader">Rank</span><span role="columnheader">Sector</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-c">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
         </div>
         {list.map((r, i) => (
           <div key={r.name} role="row" tabIndex={0} className={`t-tr is-click ${focus === r.name ? "is-focus" : ""}`}
             onClick={() => setFocus(r.name)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(r.name); } }}>
             <span role="cell" className="t-dim t-n">{i + 1}</span>
-            <b role="cell"><TopLogos stocks={stockMap[r.name] || []} /><span className="t-nm">{r.label}</span></b>
+            <b role="cell"><span className="t-sec"><FaI k={spIcon(r.name)} /></span><span className="t-nm">{r.label}</span></b>
             <span role="cell" className={`t-r t-n is-${dir(r.v)}`}>{pct(r.v)}</span>
             <span role="cell" className="t-div" aria-label={`${r.rel >= 0 ? "Ahead of" : "Behind"} the index by ${Math.abs(r.rel).toFixed(2)} points`}>
               <i className="t-axis" />
@@ -4021,12 +4010,13 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-app{overflow-x:clip}
 .t-rs .t-tr{column-gap:22px}
 .t-rs .t-tr b[role=cell]{display:flex;align-items:center;gap:12px;min-width:0}
-.t-top3{display:inline-flex;flex:none;gap:5px;width:76px}.t-top3>*{width:22px;height:22px}.t-top3>img{border-color:var(--line)}
-.t-top3-h{font-style:normal;font-weight:inherit;opacity:.8}
+/* the sector's icon, the same one as on its card in Sector Performance */
+.t-sec{flex:none;width:28px;height:28px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;background:var(--acc-s);color:var(--accent)}
+.t-sec .sp-fa{display:block;font-size:13px;height:1em}
 @container app (max-width:640px){
-  .t-rs .t-tr{grid-template-columns:30px minmax(0,1.5fr) 58px minmax(0,1fr) 46px;column-gap:8px;padding:5px 12px}
-  .t-rs .t-tr b[role=cell]{flex-direction:column-reverse;align-items:flex-start;gap:3px}
-  .t-top3{width:auto;gap:4px}.t-top3>*{width:18px;height:18px}.t-top3-h{display:none}
+  .t-rs .t-tr{grid-template-columns:30px minmax(110px,1.2fr) 58px minmax(0,1fr) 46px;column-gap:8px;padding:5px 12px}
+  .t-rs .t-tr b[role=cell]{gap:6px;font-size:11px;letter-spacing:0}
+  .t-sec{width:22px;height:22px;border-radius:7px}.t-sec .sp-fa{font-size:11px}
 }
 @container app (max-width:1360px){.t-bar,.t-tlbar{padding-left:28px;padding-right:28px}}
 /* the timeline is outside .ss-flow, so it needs its own narrow-screen layout (the chart card's came from @container ssp) */
