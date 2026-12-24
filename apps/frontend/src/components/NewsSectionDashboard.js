@@ -30,6 +30,11 @@ const TABS = [
 ];
 const PRESETS = [["7D", 7], ["1M", 30], ["3M", 90]];
 const COUNTRY = { IN: "India", US: "United States" };
+// The exchange's own lists, for the time when NSE does not answer our server.
+const NSE_PAGE = {
+  stocks: "https://www.nseindia.in/companies-listing/corporate-filings-event-calendar",
+  holidays: "https://www.nseindia.in/resources/exchange-communication-holidays",
+};
 const NO_FILTERS = { search: "", sector: "All", event: "All", impact: "All", country: "All", sentiment: "All", fno: false };
 
 // public/style.css sets `button, select, input { font: inherit; color: inherit }` for the
@@ -86,7 +91,7 @@ function SkeletonRows({ cols, rows = 6 }) {
   ));
 }
 
-function Notice({ title, hint, action, onAction }) {
+function Notice({ title, hint, action, onAction, href }) {
   return (
     <div className="mx-auto flex max-w-md flex-col items-center gap-2 px-4 py-14 text-center">
       <Icon name="calendar" width={1.5} className="h-8 w-8 text-muted-foreground/40" />
@@ -96,6 +101,11 @@ function Notice({ title, hint, action, onAction }) {
         <button type="button" onClick={onAction} className={`mt-2 ${SMALL_BUTTON}`}>
           {action}
         </button>
+      )}
+      {href && (
+        <a href={href} target="_blank" rel="noopener noreferrer" className={`mt-2 ${SMALL_BUTTON}`}>
+          {action}
+        </a>
       )}
     </div>
   );
@@ -427,7 +437,10 @@ export function NewsSectionDashboard() {
       notice = {
         title: `${isStocks ? "NSE" : "The source"} is not answering our server right now`,
         hint: `Nothing is shown rather than something wrong. The next automatic try is ${inTime(Math.min(...silent.map((s) => s.retry_in || 0)))}; the list then stays available even when the source goes quiet again.`,
-        action: "Try now", onAction: reload,
+        // While NSE refuses us the server does not ask again before that time, so no "Try now".
+        ...(NSE_PAGE[kind]
+          ? { action: "Open the list on NSE ↗", href: NSE_PAGE[kind] }
+          : { action: "Try now", onAction: reload }),
       };
     } else if (filtered && rows.length) {
       notice = { title: "Nothing matches these filters", hint: `${rows.length} entries without them.`, action: "Clear filters", onAction: () => filter(NO_FILTERS) };
