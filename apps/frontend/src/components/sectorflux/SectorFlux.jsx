@@ -1767,7 +1767,8 @@ function Spark({ data, w = 56, h = 20, className, trend }) {
 
 function Avatar({ s }) {
   const hue = hashStr(s.symbol) % 360;
-  if (s.logo) return <img className="ss-av" src={s.logo} alt="" loading="lazy" />;
+  const [failed, setFailed] = useState(false);
+  if (!failed) return <img className="ss-av is-logo" src={s.logo || `/logos/${encodeURIComponent(s.symbol)}.png`} alt="" loading="lazy" onError={() => setFailed(true)} />;
   return (
     <span className="ss-av" style={{ background: `hsl(${hue} 70% 50% / .16)`, color: `hsl(${hue} 75% var(--av-l))` }} aria-hidden="true">
       {s.symbol.replace(/[^A-Z]/g, "").slice(0, 2)}
@@ -2286,6 +2287,17 @@ const Named = ({ symbol, size = "md", children }) => (
   </span>
 );
 
+/* a sector's three best stocks by change, as in the first rows of its card: small logos in a row */
+function TopLogos({ stocks }) {
+  const top = [...stocks].sort((a, b) => b.change - a.change).slice(0, 3);
+  const names = top.map((s) => `${s.symbol} ${pct(s.change)}`).join(", ");
+  return (
+    <span className="t-top3" role="img" aria-label={names ? `Top 3 by change: ${names}` : "No stocks"} title={names ? `Top 3 by change: ${names}` : undefined}>
+      {top.map((s) => <StockLogo key={s.symbol} symbol={s.symbol} size="md" />)}
+    </span>
+  );
+}
+
 /* the same logo inside an SVG chart, centred on (x, y) */
 function SvgLogo({ symbol, x, y, d }) {
   const id = useId();
@@ -2382,7 +2394,7 @@ function NoData({ k, title }) {
 /* ------------------------------ relative strength ------------------------------ */
 
 function RelStrength() {
-  const { rows, perf, bench, hist, focus, setFocus, frameTime } = useX();
+  const { rows, perf, bench, hist, stockMap, focus, setFocus, frameTime } = useX();
   const tfx = "d1";
   const idx = bench[tfx];
   const early = !!frameTime && frameTime < "09:45";
@@ -2415,13 +2427,13 @@ function RelStrength() {
 
       <div className="t-table t-rs" role="table" aria-label="Sectors ranked against the index">
         <div className="t-tr t-th" role="row">
-          <span role="columnheader">Rank</span><span role="columnheader">Sector</span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-c">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
+          <span role="columnheader">Rank</span><span role="columnheader">Sector<em className="t-top3-h"> and top 3 stocks</em></span><span role="columnheader" className="t-r">Change</span><span role="columnheader" className="t-c">Against index</span><span role="columnheader" className="t-r">Gap</span><span role="columnheader" className="t-r">Trend</span>
         </div>
         {list.map((r, i) => (
           <div key={r.name} role="row" tabIndex={0} className={`t-tr is-click ${focus === r.name ? "is-focus" : ""}`}
             onClick={() => setFocus(r.name)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(r.name); } }}>
             <span role="cell" className="t-dim t-n">{i + 1}</span>
-            <b role="cell">{r.label}</b>
+            <b role="cell"><TopLogos stocks={stockMap[r.name] || []} /><span className="t-nm">{r.label}</span></b>
             <span role="cell" className={`t-r t-n is-${dir(r.v)}`}>{pct(r.v)}</span>
             <span role="cell" className="t-div" aria-label={`${r.rel >= 0 ? "Ahead of" : "Behind"} the index by ${Math.abs(r.rel).toFixed(2)} points`}>
               <i className="t-axis" />
@@ -3772,6 +3784,7 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-tbl.has-spark{--cols:22px minmax(0,1fr) 64px 60px 92px 92px}
 .ss-tbl.has-vol{--cols:22px minmax(0,1fr) 64px 92px 92px 66px}
 .ss-tbl.has-spark.has-vol{--cols:22px minmax(0,1fr) 64px 60px 92px 92px 66px}
+.ss-av.is-logo{background:#fff;object-fit:contain;box-shadow:inset 0 0 0 1px var(--line),0 1px 2px rgba(15,23,42,.08)}
 .ss-tbl-empty{
   display:flex;align-items:center;justify-content:center;text-align:center;min-height:96px;padding:18px 16px;
   border:1px dashed var(--line);border-radius:14px;background:var(--card2);color:var(--muted);font-size:12.5px;font-weight:600;line-height:1.5;
@@ -4007,6 +4020,14 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-live.is-demo .ss-pulse{background:currentColor;animation:none}
 .t-app{overflow-x:clip}
 .t-rs .t-tr{column-gap:22px}
+.t-rs .t-tr b[role=cell]{display:flex;align-items:center;gap:12px;min-width:0}
+.t-top3{display:inline-flex;flex:none;gap:5px;width:76px}.t-top3>*{width:22px;height:22px}.t-top3>img{border-color:var(--line)}
+.t-top3-h{font-style:normal;font-weight:inherit;opacity:.8}
+@container app (max-width:640px){
+  .t-rs .t-tr{grid-template-columns:30px minmax(0,1.5fr) 58px minmax(0,1fr) 46px;column-gap:8px;padding:5px 12px}
+  .t-rs .t-tr b[role=cell]{flex-direction:column-reverse;align-items:flex-start;gap:3px}
+  .t-top3{width:auto;gap:4px}.t-top3>*{width:18px;height:18px}.t-top3-h{display:none}
+}
 @container app (max-width:1360px){.t-bar,.t-tlbar{padding-left:28px;padding-right:28px}}
 /* the timeline is outside .ss-flow, so it needs its own narrow-screen layout (the chart card's came from @container ssp) */
 @container app (max-width:760px){
