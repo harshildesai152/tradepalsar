@@ -17,6 +17,11 @@ Two rules keep that from happening:
 
 Cookies are cached process-wide for ``_COOKIE_TTL`` so a burst of calls
 primes the session once instead of once per request.
+
+NSE refuses whole ranges of server addresses for hours at a time (HTTP 403 on
+every call; seen on Render since 21 Dec 2026). Asking again at once has never
+helped and adds to the refusal, so after one every caller gets None until
+``retry_in()`` is over: 5 minutes at first, up to 30.
 """
 from __future__ import annotations
 
@@ -31,7 +36,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-NSE_BASE = "https://www.nseindia.com"
+# NSE's site lives on nseindia.in now; nseindia.com answers 301 to it.
+NSE_BASE = "https://www.nseindia.in"
 
 # Browser-ish headers. Deliberately no Accept-Encoding — see module docstring.
 BASE_HEADERS = {
@@ -51,6 +57,31 @@ BASE_HEADERS = {
 _COOKIE_TTL = 600.0  # 10 min — NSE session cookies live well past this
 _cookie_jar: httpx.Cookies | None = None
 _cookie_expires: float = 0.0
+
+_REFUSED = (401, 403, 429)
+_WAIT_FIRST, _WAIT_MAX = 300.0, 1800.0
+_refusals = 0
+_quiet_until = 0.0
+
+
+def retry_in() -> float:
+    """Seconds until NSE may be asked again; 0 when it may be asked now."""
+    return max(0.0, _quiet_until - time.monotonic())
+
+
+def _note_refusal(status: int, url: str) -> None:
+    global _refusals, _quiet_until
+    wait = min(_WAIT_FIRST * 2 ** min(_refusals, 5), _WAIT_MAX)
+    _refusals += 1
+    _quiet_until = time.monotonic() + wait
+    logger.warning("NSE refused %s (HTTP %s); next try in %d min", url, status, wait // 60)
+
+
+def _note_answer() -> None:
+    global _refusals, _quiet_until
+    if _refusals:
+        logger.info("NSE answers again after %d refusals", _refusals)
+    _refusals, _quiet_until = 0, 0.0
 
 
 def _decode_body(resp: httpx.Response) -> str:
@@ -102,22 +133,27 @@ def _decode_body(resp: httpx.Response) -> str:
     return text
 
 
-async def _prime(client: httpx.AsyncClient) -> None:
-    """Hit the NSE homepage so Akamai hands us session cookies."""
+async def _prime(client: httpx.AsyncClient) -> bool:
+    """Hit the NSE homepage so Akamai hands us session cookies.
+
+    True when the session is new, False when kept cookies were used.
+    """
     global _cookie_jar, _cookie_expires
     now = time.monotonic()
     if _cookie_jar is not None and _cookie_expires > now:
         client.cookies.update(_cookie_jar)
-        return
+        return False
     try:
         resp = await client.get(NSE_BASE, headers=BASE_HEADERS)
         logger.info(
             "NSE prime: status=%s cookies=%s", resp.status_code, list(client.cookies.keys())
         )
-        _cookie_jar = httpx.Cookies(client.cookies)
-        _cookie_expires = now + _COOKIE_TTL
+        if resp.status_code == 200:
+            _cookie_jar = httpx.Cookies(client.cookies)
+            _cookie_expires = now + _COOKIE_TTL
     except Exception as exc:  # pragma: no cover - network
         logger.warning("NSE prime failed: %s", exc)
+    return True
 
 
 def invalidate_session() -> None:
@@ -137,7 +173,10 @@ async def fetch_json(
     """GET an NSE JSON endpoint. Returns parsed JSON, or None on failure.
 
     ``path`` may be an absolute URL or a path like ``/api/marketStatus``.
+    None without a request while NSE is refusing us, see ``retry_in``.
     """
+    if retry_in() > 0:
+        return None
     url = path if path.startswith("http") else f"{NSE_BASE}{path}"
     headers = dict(BASE_HEADERS)
     if referer:
@@ -146,15 +185,21 @@ async def fetch_json(
     for attempt in range(retries + 1):
         try:
             async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-                await _prime(client)
+                new_session = await _prime(client)
                 resp = await client.get(url, headers=headers)
+                if resp.status_code in _REFUSED and new_session:
+                    invalidate_session()
+                    _note_refusal(resp.status_code, url)
+                    return None
                 if resp.status_code != 200:
                     logger.warning("NSE %s -> HTTP %s", url, resp.status_code)
                     invalidate_session()
                     continue
                 body = _decode_body(resp)
                 try:
-                    return json.loads(body)
+                    parsed = json.loads(body)
+                    _note_answer()
+                    return parsed
                 except json.JSONDecodeError:
                     logger.warning(
                         "NSE %s: body not JSON (enc=%s, first 80 bytes=%r)",

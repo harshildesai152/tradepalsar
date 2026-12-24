@@ -764,6 +764,20 @@ async def _consume_feed(app: FastAPI) -> None:
 
     app.state.tasks.append(asyncio.create_task(warm_ping()))
 
+    # News page: the calendars' sources (NSE, BLS, Fed, RBI ...) are asked on a timer
+    # and kept in the database, so a reader never waits for them and a source that
+    # does not answer for a while does not empty the page.
+    async def news_calendars():
+        from app.services.calendar_prices import fno_symbols
+        from app.services.market_calendar import keep_fresh
+
+        await asyncio.sleep(30)     # after the start-up work
+        await fno_symbols(source)
+        await keep_fresh()
+
+    if not settings.replay_mode:
+        app.state.tasks.append(asyncio.create_task(news_calendars()))
+
     # Idle flusher: close out any 1-min candle whose minute has already passed
     # even if the symbol didn't tick again (sparse stocks) and the final 15:29
     # candle that no 15:30 tick would otherwise flush. Complements the tick path,

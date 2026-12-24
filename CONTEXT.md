@@ -180,6 +180,15 @@ private groups and one-to-one chats, updated by short polling (no WebSocket). Ro
 `chat_rooms` rows with a `ts_` id prefix, messages are `chat_messages` rows, and access is
 decided only by `chat_room_members`; `/api/chat` refuses `ts_` rooms.
 
+**News page** (`api/routes/news.py`, News tab → `components/NewsSectionDashboard.js` and
+`components/news/`): three calendars (`services/market_calendar.py`) and RSS news
+(`services/gemini.py`). Every outside source of the calendars is a `SavedFeed`
+(`services/saved_feed.py`): asked on a timer, kept in `system_settings` (`feed:*`), and shown
+with its own time while it does not answer. NSE refuses Render's addresses for hours at a time
+(HTTP 403); `nse_client` then pauses every caller for 5-30 minutes. The day % of a stock is
+against the previous close (`services/calendar_prices.py`), never `orch.pct_changes`, which runs
+from 09:15. No sample rows: an empty table says why it is empty.
+
 **Persistence:** async SQLAlchemy; SQLite locally, Neon Postgres in prod.
 `candle_1m` is the only TTL table (`CANDLE_RETENTION_DAYS`, default 4) — signal
 tables (CZ / breakout / SP / sector) are never auto-deleted. Optional Redis
