@@ -37,12 +37,10 @@ async def persist_for(event: str, orch) -> None:
             if await repo.save_breakouts(orch.state.breakout_filter) == 0:
                 return
         elif event == "cz":
-            # Runs every 15s. run_cz sets cz_changed when the rows actually moved,
-            # and save_cz_events writes only those; a quiet scan touches the DB zero
-            # times and writes no app-log row either, like the breakout filter above.
+            # save_cz_events writes only the rows that moved since the last save, so a
+            # quiet scan touches the DB zero times and writes no app-log row either,
+            # like the breakout filter above.
             await save_cz_marks(orch)
-            if not (getattr(orch, "cz_changed", True) or orch.cz_corrections):
-                return
             if await _save_cz(orch) == 0:
                 return
         await repo.log_event("INFO", event, f"updated_at={orch.state.updated_at}")

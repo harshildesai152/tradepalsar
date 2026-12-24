@@ -277,6 +277,18 @@ async def test_restart_joins_the_stored_zones(db):
     assert set(await repository.load_cz_events()) == {S, "AHEAD"}
 
 
+def test_the_quick_look_reports_only_a_change(clock):
+    told = []
+    o = engine(ticks((110, 100), (109, 101), upto=at(11, 20)))
+    job = sched_mod.build_scheduler(o, on_update=told.append).get_job("cz_quick").func
+    job()
+    job()
+    assert told == ["cz"]
+    o.books[S].add_minute(bar(at(11, 20), 111), live=True)
+    job()
+    assert told == ["cz", "cz"] and state(o) == [(1, "BREAKOUT")]
+
+
 async def test_a_failed_save_keeps_the_corrections(monkeypatch):
     async def broken(*_a):
         raise OSError("db away")

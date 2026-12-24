@@ -8,7 +8,8 @@ Schedule (all IST, weekdays):
   10:15  -> SP 1H FINAL rank
   10:15-15:59 (every 15s)    -> Breakout Filter scan
   10:15-11:16 (every 5s)     -> quick Breakout scan, pushes only a new break
-  11:00-15:59 (every 15s)    -> Consolidation Zone scan (:10 :25 :40 :55)
+  11:00-15:59 (every 15s)    -> Consolidation Zone scan (:10 :25 :40 :55), and quick
+                                looks at :13 :17 :21 :33 that push only a change
   10:08-15:08 (hourly, :08)  -> pre-sweep: books+DB broker-exact before :15 calcs (6 min)
   09:25-15:30 (every 2 min)  -> high/low differ-detector: targeted repairs
   15:35  -> post-close reconcile: overwrite today's candles from getCandleData
@@ -485,6 +486,33 @@ def build_scheduler(
         max_instances=1,
         coalesce=True,
         misfire_grace_time=10,
+    )
+
+    # A closed minute is complete (its last trade processed) some 10-20 s later, so
+    # look again right then: a break reaches the page at :15 instead of :25-:28. Sends
+    # and writes nothing unless a zone moved.
+    def _cz_quick():
+        try:
+            orch.run_cz()
+            if not orch.cz_changed:
+                return
+        except Exception:
+            logger.exception("scheduler job cz_quick failed")
+            return
+        if on_update:
+            on_update("cz")
+        if on_persist and loop is not None:
+            coro = on_persist("cz")
+            if coro is not None:
+                loop.call_soon_threadsafe(lambda: loop.create_task(coro))
+
+    scheduler.add_job(
+        _cz_quick,
+        CronTrigger(day_of_week="mon-fri", hour="11-15", minute="*", second="13,17,21,33", timezone=IST),
+        id="cz_quick",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3,
     )
 
     # --- live accuracy layers (pre-sweep + high/low differ-detector) ----------
