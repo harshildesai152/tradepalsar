@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { MultiChartsView } from "@/components/sectorscope/MultiChartsView";
 
 export const metadata = {
-  title: "Orbit — Selected Stocks Multi-Charts",
+  title: "Multi Charts | Trade Pulsar",
   description: "Live TradingView candlestick chart viewer for multiple selected stocks.",
 };
 

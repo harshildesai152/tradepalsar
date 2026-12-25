@@ -1,7 +1,7 @@
 import { SectorScopeStructureDashboard } from "@/components/pages/SectorScopeStructureDashboard";
 
 export const metadata = {
-  title: "Orbit — Sector Scope & Stocks",
+  title: "Sector Scope & Stocks | Trade Pulsar",
   description: "Live NSE sector performance, the Sector Flux board and Sector Scope with every stock, on one replayable timeline.",
 };
 

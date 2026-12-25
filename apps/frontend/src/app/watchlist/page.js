@@ -1,7 +1,7 @@
 import { WatchlistDashboard } from "@/components/pages/WatchlistDashboard";
 
 export const metadata = {
-  title: "Orbit — Stock Watchlist",
+  title: "Watchlist | Trade Pulsar",
   description: "Monitor real-time momentum scores, breakouts, breakdowns, and sector distribution for your watched stocks.",
 };
 

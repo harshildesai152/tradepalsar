@@ -1,7 +1,7 @@
 import { AngelOpsPage } from "@/components/pages/AngelOpsPage";
 
 export const metadata = {
-  title: "Orbit — Angel data health",
+  title: "Data Health | Trade Pulsar",
   description: "Angel One REST router, WebSocket feed and data-collection ledger.",
 };
 

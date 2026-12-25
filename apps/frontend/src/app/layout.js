@@ -56,7 +56,7 @@ const jetbrainsMono = localFont({
 });
 
 export const metadata = {
-  title: "Orbit — Market Dashboard",
+  title: "Trade Pulsar",
   description: "Market Dashboard indices, open interest analytics, strike distribution, and intraday build-up statistics.",
 };
 

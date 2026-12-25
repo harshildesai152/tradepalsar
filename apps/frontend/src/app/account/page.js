@@ -1,7 +1,7 @@
 import { AccountPage } from "@/components/pages/AccountPage";
 
 export const metadata = {
-  title: "Orbit — Account Information",
+  title: "Account | Trade Pulsar",
   description: "Your plan, profile and account security.",
 };
 

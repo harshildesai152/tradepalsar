@@ -2,7 +2,7 @@ import { Suspense } from "react";
 import { SpStructureDashboard } from "@/components/pages/SpStructureDashboard";
 
 export const metadata = {
-  title: "Orbit — SP Structure Dashboard",
+  title: "SP Structure | Trade Pulsar",
   description: "Live Nifty Sector SP structure calculation displays, breakouts, and overall rankings.",
 };
 

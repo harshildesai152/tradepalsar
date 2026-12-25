@@ -61,6 +61,74 @@ function NavSpinner() {
   );
 }
 
+/**
+ * Menu entry as a real link, so the browser can open it elsewhere too: right click (new tab, new
+ * window, split view), Ctrl/Cmd or middle click, or dragging it to the tab strip. A plain click runs
+ * `onSelect` and stays in this tab. The arrow shown on hover opens the page in a new tab.
+ */
+function MenuLink({ href, label, isLoading, arrowClassName, onSelect, children, ...rest }) {
+  const url = encodeURI(href);
+  return (
+    <div className="relative group">
+      <a
+        href={url}
+        onClick={(e) => {
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          onSelect();
+        }}
+        aria-busy={isLoading || undefined}
+        // public/style.css gives every <button> the inherited font and colour, over its classes.
+        // These entries were buttons: the same here keeps the menu's look.
+        style={{ font: "inherit", color: "inherit" }}
+        {...rest}
+      >
+        {children}
+      </a>
+      {arrowClassName && !isLoading && (
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener"
+          tabIndex={-1} // the keyboard has Ctrl/Cmd + Enter on the entry itself
+          title="Open in new tab"
+          aria-label={`Open ${label} in new tab`}
+          className={cn(
+            "absolute top-1/2 -translate-y-1/2 grid place-items-center w-5 h-5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-300 hover:text-blue-600 hover:border-blue-300 dark:hover:text-blue-400 shadow-sm invisible group-hover:visible",
+            arrowClassName
+          )}
+        >
+          <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5" aria-hidden="true">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M7 17L17 7M9 7h8v8" />
+          </svg>
+        </a>
+      )}
+    </div>
+  );
+}
+
+function SubMenuLink({ href, label, isActive, pendingHref, onSelect }) {
+  const isLoading = pendingHref === href;
+  return (
+    <MenuLink
+      href={href}
+      label={label}
+      isLoading={isLoading}
+      arrowClassName="-left-4.5" // the longest label leaves no room on the right
+      onSelect={onSelect}
+      className={cn(
+        "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 group-hover:bg-slate-100/70 dark:group-hover:bg-slate-800/40",
+        isActive || isLoading
+          ? "text-blue-600 dark:text-blue-400 font-extrabold"
+          : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+      )}
+    >
+      {label}
+      {isLoading && <NavSpinner />}
+    </MenuLink>
+  );
+}
+
 export function Sidebar({
   currentPage, // "oianalytics" | "signals" | "sectorscope" | "sectorscopestructure" | "journal"
   activeSidebarTab,
@@ -120,6 +188,26 @@ export function Sidebar({
       }
     }
   }
+
+  // Trade Chat and News open inside other pages: name the browser tab after them meanwhile.
+  useEffect(() => {
+    if (!isInPageTabOpen) return undefined;
+    const title = `${activeSidebarTab === "News" ? "News" : "Trade Chat"} | Trade Pulsar`;
+    let pageTitle = title;
+    const name = () => {
+      if (document.title === title) return;
+      pageTitle = document.title;
+      document.title = title;
+    };
+    name();
+    // The page's own title often arrives after this, above all in a newly opened tab.
+    const watch = new MutationObserver(name);
+    watch.observe(document.head, { childList: true, subtree: true, characterData: true });
+    return () => {
+      watch.disconnect();
+      document.title = pageTitle; // the page's own again, or the next page's if that is in already
+    };
+  }, [isInPageTabOpen, activeSidebarTab]);
 
   // The NSE holidays come with the market status; not every page has the Header that asks for it.
   useEffect(() => {
@@ -519,15 +607,18 @@ export function Sidebar({
 
           return (
             <React.Fragment key={item.id}>
-              <button
-                type="button"
-                onClick={item.onClick}
-                aria-busy={isLoading || undefined}
+              <MenuLink
+                href={ITEM_HREF[item.id]}
+                label={item.label}
+                isLoading={isLoading}
+                // The two groups have their caret there; their pages below have the arrow.
+                arrowClassName={item.id !== "OI Analytics" && item.id !== "Scanners" ? "right-1" : undefined}
+                onSelect={item.onClick}
                 className={cn(
-                  "w-full flex items-center py-3 px-4 cursor-pointer transition-all duration-150 relative group select-none active:scale-[0.98] active:bg-blue-50 dark:active:bg-blue-950/30 focus-visible:outline-2 focus-visible:outline-blue-500 focus-visible:-outline-offset-2",
+                  "w-full flex items-center py-3 px-4 cursor-pointer transition-all duration-150 relative select-none active:scale-[0.98] active:bg-blue-50 dark:active:bg-blue-950/30 focus-visible:outline-2 focus-visible:outline-blue-500 focus-visible:-outline-offset-2",
                   isActive || isLoading
                     ? "bg-gradient-to-r from-blue-50/70 to-transparent dark:from-blue-950/25 dark:to-transparent"
-                    : "hover:bg-slate-100/70 dark:hover:bg-slate-800/40"
+                    : "group-hover:bg-slate-100/70 dark:group-hover:bg-slate-800/40"
                 )}
                 title={item.label}
               >
@@ -590,107 +681,59 @@ export function Sidebar({
                     <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                   </svg>
                 )}
-              </button>
+              </MenuLink>
 
               {/* Sub-menu dropdown list for OI Analytics */}
               {item.id === "OI Analytics" && isOiDropdownOpen && (
                 <div className="flex flex-col pl-7 pr-3 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4 animate-fade-in">
-                  <button
-                    type="button"
-                    onClick={() => go("/oianalytics", () => setActiveSidebarTab("OI Analytics"))}
-                    className={cn(
-                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      (currentPage === "oianalytics" && !isInPageTabOpen) || pendingHref === "/oianalytics"
-                        ? "text-blue-600 dark:text-blue-400 font-extrabold"
-                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                    )}
-                  >
-                    Analytics Dashboard
-                    {pendingHref === "/oianalytics" && <NavSpinner />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      go("/oianalytics/buildup");
-                    }}
-                    className={cn(
-                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      currentPage === "buildup" || pendingHref === "/oianalytics/buildup"
-                        ? "text-blue-600 dark:text-blue-400 font-extrabold"
-                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                    )}
-                  >
-                    OI Build-Up
-                    {pendingHref === "/oianalytics/buildup" && <NavSpinner />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      go("/oianalytics/stock-oi");
-                    }}
-                    className={cn(
-                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      currentPage === "stock-oi" || pendingHref === "/oianalytics/stock-oi"
-                        ? "text-blue-600 dark:text-blue-400 font-extrabold"
-                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                    )}
-                  >
-                    Stock OI
-                    {pendingHref === "/oianalytics/stock-oi" && <NavSpinner />}
-                  </button>
+                  <SubMenuLink
+                    href="/oianalytics"
+                    label="Analytics Dashboard"
+                    isActive={currentPage === "oianalytics" && !isInPageTabOpen}
+                    pendingHref={pendingHref}
+                    onSelect={() => go("/oianalytics", () => setActiveSidebarTab("OI Analytics"))}
+                  />
+                  <SubMenuLink
+                    href="/oianalytics/buildup"
+                    label="OI Build-Up"
+                    isActive={currentPage === "buildup"}
+                    pendingHref={pendingHref}
+                    onSelect={() => go("/oianalytics/buildup")}
+                  />
+                  <SubMenuLink
+                    href="/oianalytics/stock-oi"
+                    label="Stock OI"
+                    isActive={currentPage === "stock-oi"}
+                    pendingHref={pendingHref}
+                    onSelect={() => go("/oianalytics/stock-oi")}
+                  />
                 </div>
               )}
 
               {/* Sub-menu dropdown list for SP ENGINE */}
               {item.id === "Scanners" && isSpDropdownOpen && (
                 <div className="flex flex-col pl-7 pr-3 py-1.5 gap-1 bg-slate-50/20 dark:bg-slate-900/10 border-l-[3px] border-blue-500/30 ml-4 animate-fade-in">
-                  <button
-                    type="button"
-                    onClick={() => go("/sectorscope", () => setActiveSidebarTab("Scanners"))}
-                    className={cn(
-                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      (currentPage === "sectorscope" && !isInPageTabOpen) || pendingHref === "/sectorscope"
-                        ? "text-blue-600 dark:text-blue-400 font-extrabold"
-                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                    )}
-                  >
-                    Sector Flux
-                    {pendingHref === "/sectorscope" && <NavSpinner />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (currentPage !== "spstructure") {
-                        go("/sectorscope/sp-structure");
-                      }
-                    }}
-                    className={cn(
-                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      currentPage === "spstructure" || pendingHref === "/sectorscope/sp-structure"
-                        ? "text-blue-600 dark:text-blue-400 font-extrabold"
-                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                    )}
-                  >
-                    SP Structure
-                    {pendingHref === "/sectorscope/sp-structure" && <NavSpinner />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (currentPage !== "sectorscopestructure") {
-                        go("/sectorscopestructure");
-                      }
-                    }}
-                    className={cn(
-                      "w-full flex items-center gap-2 text-left py-1.5 px-2.5 text-[10px] leading-tight font-extrabold uppercase tracking-wider rounded-lg transition-colors cursor-pointer whitespace-nowrap active:scale-[0.98] active:bg-blue-100/60 dark:active:bg-blue-950/40 hover:bg-slate-100/70 dark:hover:bg-slate-800/40",
-                      currentPage === "sectorscopestructure" || pendingHref === "/sectorscopestructure"
-                        ? "text-blue-600 dark:text-blue-400 font-extrabold"
-                        : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
-                    )}
-                  >
-                    Sector Scope &amp; Stocks
-                    {pendingHref === "/sectorscopestructure" && <NavSpinner />}
-                  </button>
+                  <SubMenuLink
+                    href="/sectorscope"
+                    label="Sector Flux"
+                    isActive={currentPage === "sectorscope" && !isInPageTabOpen}
+                    pendingHref={pendingHref}
+                    onSelect={() => go("/sectorscope", () => setActiveSidebarTab("Scanners"))}
+                  />
+                  <SubMenuLink
+                    href="/sectorscope/sp-structure"
+                    label="SP Structure"
+                    isActive={currentPage === "spstructure"}
+                    pendingHref={pendingHref}
+                    onSelect={() => currentPage !== "spstructure" && go("/sectorscope/sp-structure")}
+                  />
+                  <SubMenuLink
+                    href="/sectorscopestructure"
+                    label="Sector Scope & Stocks"
+                    isActive={currentPage === "sectorscopestructure"}
+                    pendingHref={pendingHref}
+                    onSelect={() => currentPage !== "sectorscopestructure" && go("/sectorscopestructure")}
+                  />
                 </div>
               )}
 
