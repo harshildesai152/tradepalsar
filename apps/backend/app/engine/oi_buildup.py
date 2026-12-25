@@ -330,7 +330,16 @@ def _num(k: float) -> float | int:
 
 
 def to_json(day: ChainDay, live: tuple[int, float, list] | None, quote: dict | None, meta: dict) -> str:
-    """The page's payload, every array running from 09:15 to the newest slot.
+    """The page's whole payload, see `to_parts`."""
+    text, calls, puts = to_parts(day, live, quote, meta)
+    return f'{text[:-1]},"call_oi":[{",".join(calls)}],"put_oi":[{",".join(puts)}]}}'
+
+
+def to_parts(
+    day: ChainDay, live: tuple[int, float, list] | None, quote: dict | None, meta: dict
+) -> tuple[str, list[str], list[str]]:
+    """The page's payload, every array running from 09:15 to the newest slot, as JSON in three
+    parts: all but the two big tables, then the call OI and the put OI, one text per slot.
 
     `meta` is merged in as it is (index, dates, status ...); its "prev_close" = {"spot",
     "futures"} is the previous session's close of each (None = unknown)."""
@@ -397,8 +406,4 @@ def to_json(day: ChainDay, live: tuple[int, float, list] | None, quote: dict | N
         "put_wall": wall("put"),
         "regime": regimes(slots),
     }
-    text = json.dumps(body, separators=(",", ":"))
-    return (
-        f'{text[:-1]},"call_oi":[{",".join([s.call_json for s in slots])}]'
-        f',"put_oi":[{",".join([s.put_json for s in slots])}]}}'
-    )
+    return json.dumps(body, separators=(",", ":")), [s.call_json for s in slots], [s.put_json for s in slots]

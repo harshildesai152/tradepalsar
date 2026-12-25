@@ -14,6 +14,22 @@ const messageOf = (err) => {
 };
 
 /**
+ * The whole answer again. When the request names the tables the page holds (`have`), the
+ * server leaves out call_oi / put_oi and sends the slots that changed since (`oi_patch`).
+ */
+function complete(held, { oi_patch: patch, ...answer }) {
+  if (!patch) return answer;
+  if (held?.oi_rev !== patch.from) throw new Error("The OI update does not fit the data on the page.");
+  for (const side of ["call_oi", "put_oi"]) {
+    answer[side] = held[side].slice(0, answer.times.length);
+    patch.slots.forEach((slot, i) => {
+      answer[side][slot] = patch[side][i];
+    });
+  }
+  return answer;
+}
+
+/**
  * Live data of one index + expiry ("" = the nearest one, chosen by the server).
  *
  * The server says when to ask again (`poll_s`): every 10 s while the market is
@@ -34,6 +50,7 @@ export function useBuildup(idx, exp) {
     let timer = null;
     let due = 0; // when the next poll should happen; 0 = one is running
     let fails = 0;
+    let held = null; // the last whole answer
 
     const plan = (seconds) => {
       clearTimeout(timer);
@@ -46,9 +63,15 @@ export function useBuildup(idx, exp) {
       if (document.hidden && due) return; // resumed by onVisible
       due = 0;
       try {
-        const query = exp ? `?expiry=${encodeURIComponent(exp)}` : "";
-        const p = await apiGet(`/api/oi/index/${encodeURIComponent(idx)}/buildup${query}`);
+        const query = new URLSearchParams();
+        if (exp) query.set("expiry", exp);
+        if (held?.oi_rev) query.set("have", held.oi_rev);
+        const res = await apiGet(`/api/oi/index/${encodeURIComponent(idx)}/buildup?${query}`);
         if (!alive) return;
+        const before = held;
+        held = null; // should the update not fit, the next poll gets the whole answer
+        const p = complete(before, res);
+        held = p;
         fails = 0;
         const D = toDataset(p);
         setView({ key, D, fresh: true, error: null });

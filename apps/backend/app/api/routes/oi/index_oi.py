@@ -221,6 +221,10 @@ async def index_buildup(
     expiry: str | None = Query(
         None, pattern=r"^\d{2}[A-Za-z]{3}\d{4}$", description="Option expiry, e.g. 29DEC2026 (default: the nearest)."
     ),
+    have: str | None = Query(
+        None, max_length=32,
+        description="`oi_rev` of the answer the page holds: call_oi / put_oi then come as the changed slots only (`oi_patch`).",
+    ),
     user: models.User = Depends(get_current_user),
 ) -> Response:
     """One session of one option chain on a 3-minute grid: OI per strike, totals, PCR, max pain,
@@ -245,10 +249,14 @@ async def index_buildup(
     except Exception as e:
         logger.exception("OI build-up failed for %s %s", key, expiry)
         raise HTTPException(503, "The OI data cannot be read right now, please try again in a moment.") from e
+    gzipped = "gzip" in request.headers.get("accept-encoding", "").lower()
+    if have and gzipped and (patch := answer.patch(have)):
+        return Response(patch, media_type="application/json",
+                        headers={"Vary": "Accept-Encoding", "Content-Encoding": "gzip"})
     headers = {"ETag": answer.etag, "Vary": "Accept-Encoding"}
     if answer.etag in request.headers.get("if-none-match", ""):
         return Response(status_code=304, headers=headers)
-    if "gzip" in request.headers.get("accept-encoding", "").lower():
+    if gzipped:
         return Response(answer.body, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
     return Response(gzip.decompress(answer.body), media_type="application/json", headers=headers)
 

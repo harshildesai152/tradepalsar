@@ -21,7 +21,7 @@ from datetime import date, datetime, time
 
 from app.core.timeframes import IST, MARKET_OPEN, is_trading_day, to_ist
 from app.db import repository
-from app.engine.oi_buildup import SLOTS, ChainDay, fingerprint, label, slot_of, to_json
+from app.engine.oi_buildup import SLOTS, ChainDay, fingerprint, label, slot_of, to_parts
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ _CLOSE_FIELD_END = time(15, 15)  # after the close a quote's "close" turns into 
 _DELAYED_S = 240              # a bucket plus the collector's delay
 _TTL_LIVE_S = 4.0
 _MAX_CHAINS = 8               # ~1.5 MB each
+_MAX_REVS = 40                # answers a page can catch up from: the last ~7 minutes of live refreshes
 
 
 @dataclass(slots=True)
@@ -58,6 +59,34 @@ class _Chain:
     etag: str = ""
     built: float = 0.0
     expires: float = 0.0
+    # the same answer in parts, for `patch`
+    rev: str = ""                                    # names its two tables
+    light: str = ""                                  # all but the tables
+    tables: tuple = ((), ())                         # call and put OI, one JSON text per slot
+    revs: dict = field(default_factory=dict)         # recent rev -> a hash per slot
+    patches: dict = field(default_factory=dict)      # rev a page has -> its answer
+
+    def patch(self, have: str) -> bytes | None:
+        """The answer (gzipped) for a page that holds the tables named `have`: only the slots that
+        changed since, as `oi_patch`. None = send the whole answer: that version is no longer
+        remembered, or most of it changed.
+
+        The tables are 95% of the answer and a poll changes one slot of up to 126: a page left
+        open downloaded the whole day again every 10-15 s, 25-40 MB an hour."""
+        if have not in self.revs or not self.rev:
+            return None
+        if have not in self.patches:
+            then, now = self.revs[have], self.revs[self.rev]
+            slots = [i for i, mark in enumerate(now) if i >= len(then) or mark != then[i]]
+            if len(slots) > len(now) // 2:
+                return None
+            calls, puts = (",".join([table[i] for i in slots]) for table in self.tables)
+            text = (
+                f'{self.light[:-1]},"oi_rev":"{self.rev}","oi_patch":{{"from":"{have}","slots":{json.dumps(slots)},'
+                f'"call_oi":[{calls}],"put_oi":[{puts}]}}}}'
+            )
+            self.patches[have] = gzip.compress(text.encode(), 5)
+        return self.patches[have]
 
 
 _chains: dict[tuple[str, str], _Chain] = {}
@@ -165,12 +194,23 @@ async def _refresh(source, orch, c: _Chain) -> None:
         "futures_contract": (c.quote or {}).get("expiry"),
     }
 
-    def build() -> bytes:
+    def build() -> tuple:
         c.data.set_base(base["strikes"] if base else None)
-        text = to_json(c.data, live and live[:3], c.quote, meta)
-        return gzip.compress(text.encode(), 5)
+        light, calls, puts = to_parts(c.data, live and live[:3], c.quote, meta)
+        digest = hashlib.sha256()
+        for text in (json.dumps(c.data.strikes), *calls, *puts):
+            digest.update(text.encode())
+        rev, axis = digest.hexdigest()[:16], hash(tuple(c.data.strikes))
+        text = f'{light[:-1]},"oi_rev":"{rev}","call_oi":[{",".join(calls)}],"put_oi":[{",".join(puts)}]}}'
+        marks = [hash((axis, call, put)) for call, put in zip(calls, puts)]
+        return gzip.compress(text.encode(), 5), rev, light, (calls, puts), marks
 
-    c.body = await asyncio.to_thread(build)
+    c.body, c.rev, c.light, c.tables, marks = await asyncio.to_thread(build)
+    c.patches = {}
+    c.revs.pop(c.rev, None)
+    c.revs[c.rev] = marks                            # the newest last
+    for old in list(c.revs)[:-_MAX_REVS]:
+        del c.revs[old]
     # The response cache in front of the API hashes the body the same way: one ETag for both.
     c.etag = f'"{hashlib.sha256(c.body).hexdigest()[:16]}"'
     c.built = _mono.monotonic()

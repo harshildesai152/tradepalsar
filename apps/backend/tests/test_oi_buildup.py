@@ -332,6 +332,49 @@ def test_unchanged_answer_is_a_304(page):
     assert "content-encoding" not in plain.headers and plain.json() == r.json()
 
 
+def test_an_open_page_downloads_only_the_changed_slots(page):
+    """Every 10-15 s an open page downloaded the whole day again: 25-40 MB an hour."""
+
+    def poll(held, **headers):
+        """What useBuildup.js does with an answer."""
+        page.get()                                                 # refreshes the server's answer
+        r = page.client.get(URL, params={"expiry": EXP, "have": held["oi_rev"]}, headers=headers).json()
+        patch = r.pop("oi_patch", None)
+        if patch:
+            assert patch["from"] == held["oi_rev"] and not {"call_oi", "put_oi"} & set(r)
+            for side in ("call_oi", "put_oi"):
+                r[side] = held[side][:len(r["times"])]
+                for i, slot in enumerate(patch["slots"]):
+                    r[side][slot:slot + 1] = [patch[side][i]]
+        return r, patch and patch["slots"]
+
+    for m in range(15, 60, 3):
+        page.store(at(9, m), 100, [10, 50, 100], [100, 50, m])
+    held = page.get().json()
+    assert held["oi_rev"] and "oi_patch" not in held
+
+    page.store(at(10, 0), 101, [11, 50, 100], [100, 50, 60], feed=True)
+    r, slots = poll(held)
+    assert slots == [15] and r == page.get().json()                # 10:00, the 16th slot
+    again, slots = poll(r)
+    assert slots == [] and again == r                              # nothing new
+    page.store(at(9, 30), 100, [10, 77, 100], [100, 50, 30], feed=True)
+    r2, slots = poll(r)
+    assert slots == [5] and r2 == page.get().json()                # an old slot corrected
+    r3, slots = poll(held)
+    assert slots == [5, 15] and r3 == r2                           # a page that missed one answer
+
+    # the whole answer: a version nobody knows, and no gzip
+    assert poll({**r2, "oi_rev": "0" * 16}) == (r2, None)
+    assert poll(r2, **{"Accept-Encoding": "identity"}) == (r2, None)
+    # a strike more shifts the tables: no slot can be patched
+    asyncio.run(page.repo.save_index_oi_5m(at(10, 3), a := {"NIFTY 50": analytics(101, [1, 2, 3, 4], [4, 3, 2, 1], [*K, 140])}))
+    page.svc.feed(at(10, 3), a)
+    page.now = at(10, 4)
+    r4, slots = poll(r2)
+    assert slots is None and len(r4["strikes"]) == 4 and r4 == page.get().json()
+
+
 def test_holiday_shows_the_last_session(page):
     page.now = at(9, 31, day=DAY)
     for m in (15, 18, 21, 24, 27):                                 # the frozen chain, stored all day
