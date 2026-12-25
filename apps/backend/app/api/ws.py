@@ -18,21 +18,31 @@ logger = logging.getLogger(__name__)
 
 class ConnectionManager:
     def __init__(self) -> None:
-        self._connections: set[WebSocket] = set()
+        # socket -> the events its page asked for; None = every event
+        self._connections: dict[WebSocket, frozenset[str] | None] = {}
         self._lock = asyncio.Lock()
 
     async def connect(self, ws: WebSocket) -> None:
         await ws.accept()
+        # /ws?events=price_update,cz_update: a page gets only the frames it shows. Every
+        # frame used to go to every page: an OI tab received the full stock list several
+        # times a minute and threw it away, out of the host's 5 GB a month.
+        asked = frozenset(e for e in ws.query_params.get("events", "").split(",") if e)
         async with self._lock:
-            self._connections.add(ws)
+            self._connections[ws] = asked or None
 
     async def disconnect(self, ws: WebSocket) -> None:
         async with self._lock:
-            self._connections.discard(ws)
+            self._connections.pop(ws, None)
+
+    def wanted(self, event: str) -> bool:
+        """Whether an open page shows this event; if none does, its payload need not be built."""
+        return any(asked is None or event in asked for asked in self._connections.values())
 
     async def broadcast(self, message: dict) -> None:
+        event = message.get("event")
         async with self._lock:
-            targets = list(self._connections)
+            targets = [ws for ws, asked in self._connections.items() if asked is None or event in asked]
         if not targets:
             return
 
@@ -62,7 +72,7 @@ class ConnectionManager:
         if dead:
             async with self._lock:
                 for ws in dead:
-                    self._connections.discard(ws)
+                    self._connections.pop(ws, None)
             # Close them too: a dropped-but-open socket gets no frames and the
             # client never learns it should reconnect.
             for ws in dead:

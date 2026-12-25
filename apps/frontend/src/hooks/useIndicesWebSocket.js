@@ -102,7 +102,7 @@ export function useIndicesWebSocket(endpoint = "/ws", initialData = [], onUpdate
     }
   }, []);
 
-  const { connected } = useWebSocket(endpoint, {
+  const { connected } = useWebSocket(`${endpoint}?events=price_update`, {
     onMessage: handleMessage,
   });
 

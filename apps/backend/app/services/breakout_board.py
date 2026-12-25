@@ -45,7 +45,7 @@ class BoardFeed:
         if not self.orch.instruments:            # the server is still starting
             return
         await self.keep_previous_closes(now)
-        if not is_market_open(now) or not self.manager._connections:
+        if not is_market_open(now) or not self.manager.wanted("board_prices"):
             return
         frame = build_board_prices(self.orch, now)
         if frame["prices"] and frame["prices"] != self._last_sent:

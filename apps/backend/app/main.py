@@ -661,7 +661,7 @@ async def _consume_feed(app: FastAPI) -> None:
         while True:
             await asyncio.sleep(2)
             try:
-                if not orch.indices or not manager._connections:
+                if not orch.indices or not manager.wanted("price_update"):
                     continue
                 # Skip a no-op push: if nothing moved since the last broadcast the
                 # board is either genuinely flat or frozen (fetch failing). Either
@@ -733,8 +733,7 @@ async def _consume_feed(app: FastAPI) -> None:
             build_stocks_payload,
         )
 
-        last_state_ts = None
-        last_oi_ts = None
+        sent_ts: dict[str, object] = {}  # event -> the state it last carried
         while True:
             # Wake as soon as an engine job reports new state (state_dirty is
             # set by on_update, below), instead of always sleeping out a fixed
@@ -753,13 +752,20 @@ async def _consume_feed(app: FastAPI) -> None:
                 pass
             state_dirty.clear()
             try:
-                if not manager._connections:
-                    continue
                 state_ts = orch.state.updated_at
                 oi_ts = orch.state.oi_updated_at
-                state_changed = state_ts is not None and state_ts != last_state_ts
-                oi_changed = oi_ts is not None and oi_ts != last_oi_ts
-                if not state_changed and not oi_changed:
+                # Only what changed AND an open page shows: the rest is not even built.
+                due = [
+                    event
+                    for event, ts in (
+                        ("stocks_update", state_ts),
+                        ("cz_update", state_ts),
+                        ("sp_update", state_ts),
+                        ("oi_update", oi_ts),
+                    )
+                    if ts is not None and ts != sent_ts.get(event) and manager.wanted(event)
+                ]
+                if not due:
                     continue
 
                 # stocks_update / sp_update / oi_update carry datetimes too
@@ -767,7 +773,7 @@ async def _consume_feed(app: FastAPI) -> None:
                 # Sector Scope never got a live frame. Encode them like cz_update.
                 from app.core.jsonresponse import to_ist_jsonable
 
-                if state_changed:
+                if "stocks_update" in due:
                     stocks = await build_stocks_payload(orch)      # plain JSON types already
                     await manager.broadcast(
                         {
@@ -780,6 +786,8 @@ async def _consume_feed(app: FastAPI) -> None:
                             "stocks": stocks["stocks"],
                         }
                     )
+                    sent_ts["stocks_update"] = state_ts
+                if "cz_update" in due:
                     # The CZ rows hold datetimes; the broadcaster's json.dumps
                     # rejected them ("payload not serializable (cz_update)"), so
                     # the scanner never got a live frame and fell back to slow
@@ -797,12 +805,14 @@ async def _consume_feed(app: FastAPI) -> None:
                             }
                         )
                     )
+                    sent_ts["cz_update"] = state_ts
+                if "sp_update" in due:
                     await manager.broadcast(
                         to_ist_jsonable({"event": "sp_update", **build_sp_meta(orch)})
                     )
-                    last_state_ts = state_ts
+                    sent_ts["sp_update"] = state_ts
 
-                if oi_changed:
+                if "oi_update" in due:
                     await manager.broadcast(
                         to_ist_jsonable(
                             {
@@ -812,7 +822,7 @@ async def _consume_feed(app: FastAPI) -> None:
                             }
                         )
                     )
-                    last_oi_ts = oi_ts
+                    sent_ts["oi_update"] = oi_ts
 
                 await asyncio.sleep(MIN_PUSH_GAP)
             except Exception:

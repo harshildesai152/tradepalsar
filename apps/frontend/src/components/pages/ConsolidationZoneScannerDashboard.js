@@ -497,7 +497,7 @@ export function ConsolidationZoneScannerDashboard() {
 
   // Live push: the backend sends the full /api/cz list over /ws whenever the engine
   // state changes.
-  const live = useFullStateWebSocket();
+  const live = useFullStateWebSocket("cz_update");
 
   // Resolves to true when it got data. Rows already on screen are never cleared: after a
   // failure they are the last known truth, and the status chip says that they are old.

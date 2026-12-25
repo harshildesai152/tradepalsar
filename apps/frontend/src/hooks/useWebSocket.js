@@ -54,6 +54,34 @@ export function buildWebSocketUrl(endpoint = "/ws") {
 }
 
 /**
+ * Runs `sleep` once the tab has been hidden for a minute, and `wake` when it is shown again.
+ * A hidden tab shows nothing, but its socket kept receiving every frame. Flipping between
+ * tabs stays inside the minute and keeps the connection. Returns the cleanup.
+ */
+export function onLongHidden(sleep, wake) {
+  let timer = null;
+  let asleep = false;
+  const check = () => {
+    clearTimeout(timer);
+    if (document.hidden) {
+      timer = setTimeout(() => {
+        asleep = true;
+        sleep();
+      }, 60000);
+    } else if (asleep) {
+      asleep = false;
+      wake();
+    }
+  };
+  document.addEventListener("visibilitychange", check);
+  check();
+  return () => {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", check);
+  };
+}
+
+/**
  * A generic and reusable React hook for managing WebSocket connections.
  * Automatically handles protocol safety, StrictMode double-rendering cleanups,
  * and resilient reconnect backoffs.
@@ -141,11 +169,7 @@ export function useWebSocket(endpoint = "/ws", options = {}) {
       };
     };
 
-    connect();
-
-    // Clean up lifecycle - detach events and close socket on unmount
-    return () => {
-      console.log(`[useWebSocket] Cleaning up WebSocket connection`);
+    const disconnect = () => {
       if (socketRef.current) {
         socketRef.current.onclose = null;
         socketRef.current.onerror = null;
@@ -154,6 +178,16 @@ export function useWebSocket(endpoint = "/ws", options = {}) {
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
       }
+    };
+
+    connect();
+    const stopWatching = onLongHidden(disconnect, connect);
+
+    // Clean up lifecycle - detach events and close socket on unmount
+    return () => {
+      console.log(`[useWebSocket] Cleaning up WebSocket connection`);
+      stopWatching();
+      disconnect();
     };
   }, [wsUrl, reconnectLimit]);
 

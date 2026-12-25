@@ -1,8 +1,8 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 
-import { buildWebSocketUrl } from "./useWebSocket";
+import { buildWebSocketUrl, onLongHidden } from "./useWebSocket";
 
 /**
  * Live full-state WebSocket hook.
@@ -22,7 +22,10 @@ import { buildWebSocketUrl } from "./useWebSocket";
  * sends nothing and consumers keep their last good values. The store is shared
  * at module level: every component that calls this hook consumes ONE socket and
  * one set of snapshots. The connection opens on first subscriber and closes
- * when the last one unmounts.
+ * when the last one unmounts, and while the tab stays hidden.
+ *
+ * `events`: the events above that the page shows, comma separated. The server
+ * sends only those; the fields of the others stay null.
  *
  * Returns:
  *   { connected, indices, indicesStale, feedSource, stocks, stocksUpdatedAt,
@@ -50,16 +53,18 @@ const EMPTY = Object.freeze({
 });
 
 let snapshot = { ...EMPTY };
-const listeners = new Set();
+const listeners = new Map(); // callback -> the events its page shows
+let stopWatching = null;
 
 let socket = null;
+let socketEvents = []; // what the open socket was asked for
 let reconnectTimer = null;
 let backoff = 1000;
 const RECONNECT_LIMIT = 15000;
 
 function emit() {
   snapshot = { ...snapshot }; // new reference so useSyncExternalStore re-renders
-  listeners.forEach((cb) => cb());
+  listeners.forEach((events, cb) => cb());
 }
 
 function getSnapshot() {
@@ -146,14 +151,35 @@ function subscribePrices(cb) {
   return () => priceListeners.delete(cb);
 }
 
+function closeSocket() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (socket) {
+    socket.onclose = null; // closed on purpose: no reconnect
+    try {
+      socket.close();
+    } catch (err) {
+      /* noop */
+    }
+    socket = null;
+  }
+}
+
 function ensureConnected() {
   if (typeof window === "undefined") return;
-  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) return;
+  const events = [...new Set([...listeners.values()].flatMap((list) => list.split(",")))];
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    if (events.every((event) => socketEvents.includes(event))) return;
+    closeSocket(); // another page needs more than this socket was asked for
+  }
   if (reconnectTimer) return; // a reconnect is already scheduled
 
-  const url = buildWebSocketUrl("/ws");
+  const url = buildWebSocketUrl(`/ws?events=${events.join(",")}`);
   if (!url) return;
 
+  socketEvents = events;
   socket = new WebSocket(url);
   socket.onopen = () => {
     backoff = 1000;
@@ -183,31 +209,24 @@ function ensureConnected() {
   };
 }
 
-function subscribe(cb) {
-  listeners.add(cb);
+function subscribe(cb, events) {
+  listeners.set(cb, events);
   ensureConnected();
+  stopWatching ??= onLongHidden(closeSocket, ensureConnected);
   return () => {
     listeners.delete(cb);
     if (listeners.size === 0) {
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (socket) {
-        try {
-          socket.close();
-        } catch (err) {
-          /* noop */
-        }
-        socket = null;
-      }
+      stopWatching?.();
+      stopWatching = null;
+      closeSocket();
       snapshot = { ...EMPTY };
     }
   };
 }
 
-export function useFullStateWebSocket() {
-  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+export function useFullStateWebSocket(events) {
+  const subscribeToEvents = useCallback((cb) => subscribe(cb, events), [events]);
+  return useSyncExternalStore(subscribeToEvents, getSnapshot, getServerSnapshot);
 }
 
 export function useBoardPrices() {

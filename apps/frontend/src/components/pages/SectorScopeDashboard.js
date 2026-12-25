@@ -46,7 +46,7 @@ export function SectorScopeDashboard() {
 
   // Live push: a full /api/stocks payload whenever the engine state changes, and
   // the newest prices of the stocks on the board every few seconds in between.
-  const live = useFullStateWebSocket();
+  const live = useFullStateWebSocket("stocks_update,sp_update,board_prices");
   const prices = useBoardPrices();
 
   // REST: the first load and the safety net. Resolves to true when it got data.
