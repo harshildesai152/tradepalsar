@@ -298,7 +298,8 @@ async def test_price_frames_go_out_only_when_a_price_moved():
     sent = []
 
     class _Manager:
-        _connections = {1}
+        def wanted(self, event):
+            return event == "board_prices"
 
         async def broadcast(self, msg):
             sent.append(msg)
@@ -375,13 +376,13 @@ async def test_previous_closes_are_read_once_and_saved_for_the_day(db, monkeypat
 
     o = engine("TCS")
     source = SimpleNamespace(live_stock_quotes=lambda: {"TCS": {"close": 98.05}})
-    feed = BoardFeed(o, source, SimpleNamespace(_connections=set()), persistence=True)
+    feed = BoardFeed(o, source, SimpleNamespace(wanted=lambda event: False), persistence=True)
     await feed.step(at(10, 30))
     assert o.prev_closes.stored == {"TCS": 98.0} and o.prev_closes.official == {"TCS": 98.05}
     saved = await repository.get_system_setting("sfprev:2026-12-23")
     assert json.loads(saved) == {"TCS": 98.05}           # the key Sector Scope & Stocks reads
 
     restarted = engine("TCS")                            # evening: no live quotes any more
-    feed = BoardFeed(restarted, SimpleNamespace(), SimpleNamespace(_connections=set()), persistence=True)
+    feed = BoardFeed(restarted, SimpleNamespace(), SimpleNamespace(wanted=lambda event: False), persistence=True)
     await feed.step(at(17, 0))
     assert restarted.prev_closes.official == {"TCS": 98.05}
