@@ -269,21 +269,21 @@
     "name": "BPCL",
     "company": "Bharat Petroleum",
     "sector": "ENERGY",
-    "is_nifty": true,
+    "is_nifty": false,
     "is_liquid": true
   },
   "BRITANNIA": {
     "name": "BRITANNIA",
     "company": "Britannia Industries",
     "sector": "FMCG",
-    "is_nifty": true,
+    "is_nifty": false,
     "is_liquid": true
   },
   "BSE": {
     "name": "BSE",
     "company": "BSE Ltd",
     "sector": "CAP MARKET",
-    "is_nifty": false,
+    "is_nifty": true,
     "is_liquid": true
   },
   "CAMS": {
@@ -423,7 +423,7 @@
     "name": "DIVISLAB",
     "company": "Divi's Laboratories",
     "sector": "PHARMA",
-    "is_nifty": true,
+    "is_nifty": false,
     "is_liquid": true
   },
   "DIXON": {
@@ -612,7 +612,7 @@
     "name": "HEROMOTOCO",
     "company": "Hero MotoCorp",
     "sector": "AUTO",
-    "is_nifty": true,
+    "is_nifty": false,
     "is_liquid": true
   },
   "HINDALCO": {
@@ -703,14 +703,14 @@
     "name": "INDIGO",
     "company": "InterGlobe Aviation (IndiGo)",
     "sector": "INFRA",
-    "is_nifty": false,
+    "is_nifty": true,
     "is_liquid": true
   },
   "INDUSINDBK": {
     "name": "INDUSINDBK",
     "company": "IndusInd Bank",
     "sector": "BANKING",
-    "is_nifty": true,
+    "is_nifty": false,
     "is_liquid": true
   },
   "INDUSTOWER": {
@@ -955,7 +955,7 @@
     "name": "MAXHEALTH",
     "company": "Max Healthcare",
     "sector": "PHARMA",
-    "is_nifty": false,
+    "is_nifty": true,
     "is_liquid": true
   },
   "MAZDOCK": {
@@ -1445,7 +1445,7 @@
     "name": "TMPV",
     "company": "Tata Motors Passenger Vehicles",
     "sector": "AUTO",
-    "is_nifty": false,
+    "is_nifty": true,
     "is_liquid": true
   },
   "TORNTPHARM": {
@@ -1550,7 +1550,7 @@
     "name": "WIPRO",
     "company": "Wipro",
     "sector": "IT",
-    "is_nifty": true,
+    "is_nifty": false,
     "is_liquid": true
   },
   "WOCKPHARMA": {

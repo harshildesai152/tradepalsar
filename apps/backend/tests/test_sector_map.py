@@ -158,3 +158,10 @@ def test_a_watchlist_row_saved_with_an_old_sector_name_shows_todays():
     assert watchlist._fmt_entry(row)["sector"] == "BANKING"
     left = SimpleNamespace(symbol="EXIDEIND", sector="AUTO", sort_order=0, added_at=None)
     assert watchlist._fmt_entry(left)["sector"] == "AUTO"      # out of F&O: its saved sector stays
+
+
+def test_nifty_50_is_the_list_of_30_september_2026():
+    tagged = {s for s, row in load_sector_map().items() if row["is_nifty"]}
+    assert len(tagged) == 50
+    assert {"BSE", "INDIGO", "MAXHEALTH", "TMPV"} <= tagged
+    assert not tagged & {"WIPRO", "BPCL", "BRITANNIA", "DIVISLAB", "HEROMOTOCO", "INDUSINDBK"}
