@@ -9,6 +9,7 @@
    displays it. No mock prices: with no data the board says so.
    ===================================================================== */
 import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { StockLogo } from "@/components/ui/StockLogo";
 
 const TFS = ["5M", "10M", "15M", "30M", "1H"];
 // REGULAR mode: 12 columns, 09:20 to 10:15; each is the 5M candle ending at that time
@@ -139,9 +140,11 @@ const Pill = memo(function Pill({ v, on, small }) {
   const long = v.side === "L";
   return <span title={tip} style={{ ...base, background: long ? (on ? C.gb : C.gs) : on ? C.rb : C.rs, color: long ? C.gt : C.rt }}>{v.sp}</span>;
 });
+// The stock's logo from the app's shared set; coloured initial when it has none.
 const Logo = ({ sym, size = 30 }) => {
   const h = hash(sym) % 360;
-  return <span style={{ width: size, height: size, borderRadius: "50%", background: `linear-gradient(135deg,hsl(${h} 65% 52%),hsl(${(h + 40) % 360} 60% 40%))`, color: "#fff", fontSize: size * 0.4, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none" }}>{sym[0]}</span>;
+  const initial = <span style={{ width: size, height: size, borderRadius: "50%", background: `linear-gradient(135deg,hsl(${h} 65% 52%),hsl(${(h + 40) % 360} 60% 40%))`, color: "#fff", fontSize: size * 0.4, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", flex: "none" }}>{sym[0]}</span>;
+  return <span aria-hidden="true" style={{ display: "inline-flex", flex: "none" }}><StockLogo symbol={sym} className="w-[30px] h-[30px]" fallback={initial} /></span>;
 };
 function Chip({ on, children, ...p }) {
   const C = useT();
