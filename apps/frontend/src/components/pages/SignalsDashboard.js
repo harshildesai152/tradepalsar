@@ -11,6 +11,7 @@ import { SignalsBroadcastRegistry } from "@/components/tradesignal/SignalsBroadc
 import { useAuthStore } from "@/store/useAuthStore";
 import { apiClient, apiGet, apiPost, deleteCookie, getCookie, unwrapStocks } from "@/lib/api";
 import { TipChat } from "@/components/ui/TipChat";
+import { usePolling } from "@/components/tradesharing/shared";
 import { Sidebar } from "@/components/ui/Sidebar";
 import { NewsSectionDashboard } from "@/components/NewsSectionDashboard";
 import { useISTClock } from "@/hooks/useISTClock";
@@ -79,50 +80,45 @@ export function SignalsDashboard() {
     }
   }, [activeSidebarTab, router]);
 
-  // Fetch live stock prices every 30s
-  useEffect(() => {
-    const fetchStocks = () => {
-      apiGet("/api/stocks")
-        .then(res => {
-          const data = unwrapStocks(res);
-          const map = {};
-          if (data.length > 0) {
-            data.slice(0, 6).forEach(s => {
-              map[s.symbol] = {
-                name: s.name ?? s.symbol,
-                price: s.last_price ?? s.ltp ?? 0,
-                prevPrice: s.last_price ?? s.ltp ?? 0,
-                change: s.pct_change ?? s.chg ?? 0,
-              };
-            });
-          }
-
-          // No hardcoded price backfill. The old TCS/INFY/RELIANCE defaults were
-          // injected even on a successful fetch and rendered as live ticking
-          // quotes -- they had drifted 32-87% from the real market.
-
-          setStocks(prev => {
-            // preserve prevPrice from previous fetch
-            const next = {};
-            Object.keys(map).forEach(sym => {
-              next[sym] = { ...map[sym], prevPrice: prev[sym]?.price ?? map[sym].price };
-            });
-            return next;
+  // Fetch live stock prices every 30s, not while the tab is hidden
+  const fetchStocks = () =>
+    apiGet("/api/stocks")
+      .then(res => {
+        const data = unwrapStocks(res);
+        const map = {};
+        if (data.length > 0) {
+          data.slice(0, 6).forEach(s => {
+            map[s.symbol] = {
+              name: s.name ?? s.symbol,
+              price: s.last_price ?? s.ltp ?? 0,
+              prevPrice: s.last_price ?? s.ltp ?? 0,
+              change: s.pct_change ?? s.chg ?? 0,
+            };
           });
-          setSelectedStock(prev => prev || Object.keys(map)[0] || "");
-          setPriceError(null);
-        })
-        .catch(() => {
-          // Show nothing rather than invented quotes: a failed fetch used to
-          // render three stale hardcoded prices as a live ticking board.
-          setStocks({});
-          setPriceError("Couldn't load live prices.");
+        }
+
+        // No hardcoded price backfill. The old TCS/INFY/RELIANCE defaults were
+        // injected even on a successful fetch and rendered as live ticking
+        // quotes -- they had drifted 32-87% from the real market.
+
+        setStocks(prev => {
+          // preserve prevPrice from previous fetch
+          const next = {};
+          Object.keys(map).forEach(sym => {
+            next[sym] = { ...map[sym], prevPrice: prev[sym]?.price ?? map[sym].price };
+          });
+          return next;
         });
-    };
-    fetchStocks();
-    const interval = setInterval(fetchStocks, 30000);
-    return () => clearInterval(interval);
-  }, []);
+        setSelectedStock(prev => prev || Object.keys(map)[0] || "");
+        setPriceError(null);
+      })
+      .catch(() => {
+        // Show nothing rather than invented quotes: a failed fetch used to
+        // render three stale hardcoded prices as a live ticking board.
+        setStocks({});
+        setPriceError("Couldn't load live prices.");
+      });
+  usePolling(fetchStocks, 30000);
 
   // Fetch active signals on mount
   useEffect(() => {

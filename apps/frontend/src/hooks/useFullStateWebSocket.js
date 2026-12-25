@@ -212,7 +212,12 @@ function ensureConnected() {
 function subscribe(cb, events) {
   listeners.set(cb, events);
   ensureConnected();
-  stopWatching ??= onLongHidden(closeSocket, ensureConnected);
+  // Not connected while asleep: the page then asks over REST the moment it is shown again.
+  stopWatching ??= onLongHidden(() => {
+    closeSocket();
+    snapshot.connected = false;
+    emit();
+  }, ensureConnected);
   return () => {
     listeners.delete(cb);
     if (listeners.size === 0) {

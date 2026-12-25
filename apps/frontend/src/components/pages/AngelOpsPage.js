@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { Sidebar } from "@/components/ui/Sidebar";
 import { Header } from "@/components/sectorscope/Header";
 import { apiGet } from "@/lib/api";
 import { useISTClock } from "@/hooks/useISTClock";
+import { usePolling } from "@/components/tradesharing/shared";
 
 const REFRESH_MS = 30000;
 const ENDPOINTS = ["quote", "candle", "other"];
@@ -51,11 +52,7 @@ export function AngelOpsPage() {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-    const id = setInterval(load, REFRESH_MS);
-    return () => clearInterval(id);
-  }, [load]);
+  usePolling(load, REFRESH_MS);
 
   const accounts = data?.router?.accounts || [];
   const ws = data?.websocket;

@@ -121,6 +121,7 @@ export function useExpiries() {
     let timer = null;
     let day = "";
     const load = async () => {
+      clearTimeout(timer);
       let next = 60;
       if (day !== istDay() && !document.hidden) {
         try {
@@ -135,13 +136,20 @@ export function useExpiries() {
           next = 15; // the page works without it: the server picks the nearest expiry
         }
       }
+      clearTimeout(timer);
       if (alive) timer = setTimeout(load, next * 1000);
     };
+    // A page opened in a background tab asks when it is first shown.
+    const onShow = () => {
+      if (!document.hidden && day !== istDay()) load();
+    };
+    document.addEventListener("visibilitychange", onShow);
     Promise.resolve(readExpiries()).then((cached) => alive && cached && setMap((m) => m || cached));
     load();
     return () => {
       alive = false;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onShow);
     };
   }, []);
 

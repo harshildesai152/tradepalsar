@@ -192,32 +192,26 @@ function TipChatThreads() {
       });
   }, [activeProfileId]);
 
-  // Fetch live stock prices (for CMP in tip cards)
-  useEffect(() => {
-    const fetchPrices = () => {
-      apiGet("/api/stocks")
-        .then(data => {
-          if (!Array.isArray(data)) return;
-          const map = {};
-          data.forEach(s => { 
-            map[s.symbol] = { 
-              price: s.last_price ?? s.ltp ?? 0, 
-              change: s.pct_change ?? s.chg ?? 0 
-            }; 
-          });
-          setStockPrices(map);
-        })
-        .catch(() => {
-          // No fabricated fallback prices — leave the map empty so the UI
-          // renders a "—" instead of a made-up CMP next to a LIVE badge.
-          setStockPrices({});
+  // Fetch live stock prices (for CMP in tip cards), not while the tab is hidden
+  const fetchPrices = () =>
+    apiGet("/api/stocks")
+      .then(data => {
+        if (!Array.isArray(data)) return;
+        const map = {};
+        data.forEach(s => { 
+          map[s.symbol] = { 
+            price: s.last_price ?? s.ltp ?? 0, 
+            change: s.pct_change ?? s.chg ?? 0 
+          }; 
         });
-    };
-
-    fetchPrices();
-    const interval = setInterval(fetchPrices, 30000);
-    return () => clearInterval(interval);
-  }, []);
+        setStockPrices(map);
+      })
+      .catch(() => {
+        // No fabricated fallback prices — leave the map empty so the UI
+        // renders a "—" instead of a made-up CMP next to a LIVE badge.
+        setStockPrices({});
+      });
+  usePolling(fetchPrices, 30000);
 
   // Scroll to bottom on new messages
   useEffect(() => {

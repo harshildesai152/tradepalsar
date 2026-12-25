@@ -65,8 +65,9 @@ export function useIndexQuotes() {
 
   useEffect(() => {
     let stopped = false, timer = null;
-    const check = async () => {
-      const quiet = Date.now() - lastAt.current > QUIET_MS && isMarketOpenIST();
+    const check = async (shown = false) => {
+      clearTimeout(timer);
+      const quiet = Date.now() - lastAt.current > QUIET_MS && (shown || isMarketOpenIST());
       if (!document.hidden && (!lastAt.current || quiet)) {
         try {
           const res = await apiGet("/api/indices");
@@ -75,12 +76,19 @@ export function useIndexQuotes() {
           if (!stopped && !lastAt.current) setError("Couldn't load live index prices.");
         }
       }
+      clearTimeout(timer);
       if (!stopped) timer = setTimeout(check, CHECK_MS);
     };
+    // Back on this tab: after hours too, the closing prices may have come while it was hidden.
+    const onShow = () => {
+      if (!document.hidden) check(true);
+    };
     check();
+    document.addEventListener("visibilitychange", onShow);
     return () => {
       stopped = true;
       clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onShow);
     };
   }, [merge]);
 

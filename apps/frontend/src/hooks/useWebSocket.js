@@ -181,7 +181,10 @@ export function useWebSocket(endpoint = "/ws", options = {}) {
     };
 
     connect();
-    const stopWatching = onLongHidden(disconnect, connect);
+    const stopWatching = onLongHidden(() => {
+      disconnect();
+      setConnected(false);
+    }, connect);
 
     // Clean up lifecycle - detach events and close socket on unmount
     return () => {

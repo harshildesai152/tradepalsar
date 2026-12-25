@@ -9,6 +9,7 @@ import { useWatchlistStore } from "@/store/useWatchlistStore";
 import { pollInterval, isMarketOpenIST } from "@/lib/market";
 import { useISTClock } from "@/hooks/useISTClock";
 import { StockLogo } from "@/components/ui/StockLogo";
+import { usePolling } from "@/components/tradesharing/shared";
 
 // ---------- Subcomponents (unchanged) ----------
 
@@ -386,21 +387,15 @@ export function WatchlistDashboard() {
     }
   }, [showToast]);
 
-  // On mount: load watchlists
-  useEffect(() => {
-    loadWatchlists().then(() => setLoading(false));
-  }, [loadWatchlists]);
-
-  // Auto-refresh so the "LIVE" badge is truthful. Skips while the user is
-  // mid-interaction (rename, create, ⋮ menu) so a refetch never clobbers the
-  // optimistic local state those flows rely on.
-  useEffect(() => {
-    const id = setInterval(() => {
-      if (menuOpenId || renamingId || isCreating) return;
-      loadWatchlists();
-    }, pollInterval());
-    return () => clearInterval(id);
-  }, [loadWatchlists, menuOpenId, renamingId, isCreating]);
+  // Load, then auto-refresh so the "LIVE" badge is truthful: nothing while the tab is
+  // hidden, at once when it is shown again. Skips while the user is mid-interaction
+  // (rename, create, ⋮ menu) so a refetch never clobbers the optimistic local state
+  // those flows rely on.
+  usePolling(async () => {
+    if (menuOpenId || renamingId || isCreating) return;
+    await loadWatchlists();
+    setLoading(false);
+  }, pollInterval());
 
   // Keep global store in sync
   useEffect(() => {
