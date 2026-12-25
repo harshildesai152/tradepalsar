@@ -72,6 +72,9 @@ function rateLimitCooldownMs(response) {
 // Request interceptor: wait out an active 429 cooldown, then attach the token
 apiClient.interceptors.request.use(
   async (config) => {
+    // Through this site, so that the login cookie is its own: Safari and Incognito refuse
+    // another site's cookie, and Sign Out has to reach it to end the session on the server.
+    if (isAuthUrl(config.url)) config.baseURL = "";
     const wait = rateLimitedUntil - Date.now();
     if (wait > 0 && !isAuthUrl(config.url)) {
       // Jitter so the queued requests don't all fire on the same tick.
