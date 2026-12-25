@@ -279,6 +279,37 @@ async def save_oi_5m(bucket: datetime, oi_raw: dict[str, dict]) -> int:
 
 
 _INDEX_OI_INSERT_CHUNK = 300  # rows bound per call; the loop gets a turn in between
+_STRIKE_COLS = ("strike", "call_oi", "put_oi", "call_oi_change", "put_oi_change",
+                "call_ltp", "put_ltp", "call_volume", "put_volume")
+
+
+async def _upsert_strikes_pg(session, rows: list[dict]) -> None:
+    """The strike rows, one statement per chain with a column of numbers per array.
+
+    Same rows as the insert below, for half the bytes: that one names the index, day, bucket
+    and expiry again for each of ~1,800 strikes, 0.4 MB every 3 minutes to a database outside
+    Render, whose free plan has 5 GB a month."""
+    from sqlalchemy import text
+
+    stmt = text(
+        f"INSERT INTO {models.IndexOIStrike5m.__tablename__} "
+        f"(index_name, expiry, trade_date, bucket, {', '.join(_STRIKE_COLS)}) "
+        "SELECT CAST(:index_name AS varchar), CAST(:expiry AS varchar), CAST(:trade_date AS date), "
+        "CAST(:bucket AS timestamptz), t.* "
+        f"FROM unnest({', '.join(f'CAST(:{c} AS float8[])' for c in _STRIKE_COLS)}) AS t "
+        "ON CONFLICT (index_name, bucket, expiry, strike) DO UPDATE SET "
+        + ", ".join(f"{c} = EXCLUDED.{c}" for c in _STRIKE_COLS[1:])
+    )
+    chains: dict[tuple, dict[float, dict]] = {}
+    for r in rows:  # by strike: one statement cannot write a row twice, the last one counts
+        chains.setdefault((r["index_name"], r["expiry"]), {})[r["strike"]] = r
+    for (index_name, expiry), by_strike in chains.items():
+        some = next(iter(by_strike.values()))
+        await session.execute(stmt, {
+            "index_name": index_name, "expiry": expiry,
+            "trade_date": some["trade_date"], "bucket": some["bucket"],
+            **{c: [r[c] for r in by_strike.values()] for c in _STRIKE_COLS},
+        })
 
 
 async def save_index_oi_5m(bucket: datetime, analytics_by_index: dict[str, dict]) -> int:
@@ -367,6 +398,9 @@ async def save_index_oi_5m(bucket: datetime, analytics_by_index: dict[str, dict]
     async with sm() as session:
         for table, key, rows in writes:
             if not rows:
+                continue
+            if rows is strike_rows and get_engine().dialect.name == "postgresql":
+                await _upsert_strikes_pg(session, rows)
                 continue
             stmt, idx = _upsert_stmt(table, key)
             stmt = stmt.on_conflict_do_update(
