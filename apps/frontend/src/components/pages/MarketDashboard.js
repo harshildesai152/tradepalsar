@@ -85,7 +85,7 @@ export function MarketDashboard() {
   // ---- selection state (what the backend is asked for)
   const [selectedIndex, setSelectedIndex] = useState("NIFTY 50");
   const [expirySel, setExpirySel] = useState("all"); // "all" or an Angel expiry e.g. "08DEC2026"
-  const [strikeCount, setStrikeCount] = useState("Show All"); // "Show All" | 5 | 10 | 15
+  const [strikeCount, setStrikeCount] = useState(15); // strikes each side of ATM: 5 | 10 | 15 | "Show All"
   // Intraday window: a preset, or a custom one. `end: null` = "now": the window
   // keeps following the clock until its end is dragged to an earlier time.
   const [range, setRange] = useState(FULL_DAY);
