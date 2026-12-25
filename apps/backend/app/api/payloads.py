@@ -17,6 +17,7 @@ from sqlalchemy import select
 from app.core.timeframes import SP_PANEL_WINDOW_END, SP_PANEL_WINDOW_START, is_trading_day, session_day, to_ist
 from app.db.models import BreakoutEvent
 from app.db.session import get_sessionmaker
+from app.services import scz_groups
 
 _IST = ZoneInfo("Asia/Kolkata")
 logger = logging.getLogger(__name__)
@@ -357,10 +358,7 @@ def cz_status(orch, now: datetime) -> dict:
 async def build_cz_payload(orch) -> list[dict]:
     """Every CZ event as a dict with the frontend ``category`` attached,
     broken zones first, each group oldest first."""
-    category = {
-        i.symbol: "NIFTY" if i.is_nifty else "NON_NIFTY_LIQUID" if i.is_liquid else "NON_NIFTY"
-        for i in orch.instruments
-    }
+    category = scz_groups.categories(orch)
     out = []
     for events in list(orch.state.cz_events.values()):
         for e in events:

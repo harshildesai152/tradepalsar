@@ -42,6 +42,7 @@ from app.data.angel_one import OPT_UNDERLYING
 from app.db.models import BreakoutEvent, CZEventRow, IndexOISummary5m, SectorScopeSnapshot
 from app.db.session import get_sessionmaker
 from app.models.domain import StockCategory
+from app.services import scz_groups
 
 _IST = ZoneInfo("Asia/Kolkata")
 _TIMESTEPS = (
@@ -360,7 +361,7 @@ async def cz_overall(
     * `cz`       — comma-separated CZ numbers, e.g. `?cz=1` or `?cz=1,2`
     * `status`   — comma-separated statuses: FORMING, ACTIVE, BREAKOUT, BREAKDOWN, EXPIRED
                    e.g. `?status=BREAKOUT,BREAKDOWN` (the BO/BD buttons)
-    * `category` — NIFTY, NON_NIFTY, or NON_NIFTY_LIQUID (the category pill filters)
+    * `category` — NIFTY, NON_NIFTY (all outside NIFTY, the liquid ones too), or NON_NIFTY_LIQUID
     """
     orch = _orch(request)
 
@@ -377,7 +378,8 @@ async def cz_overall(
             continue
         if want_status and row["status"].upper() not in want_status:
             continue
-        if want_cat and row["category"] != want_cat:
+        if want_cat and row["category"] != want_cat and not (
+                want_cat == "NON_NIFTY" and row["category"] == "NON_NIFTY_LIQUID"):
             continue
         out.append(row)
 
@@ -410,14 +412,7 @@ async def cz_counts(request: Request):
     """
     orch = _orch(request)
 
-    sym_cat: dict[str, str] = {}
-    for inst in orch.instruments:
-        if inst.is_nifty:
-            sym_cat[inst.symbol] = "NIFTY"
-        elif inst.is_liquid:
-            sym_cat[inst.symbol] = "NON_NIFTY_LIQUID"
-        else:
-            sym_cat[inst.symbol] = "NON_NIFTY"
+    sym_cat = scz_groups.categories(orch)
 
     by_cz: dict[int, int] = {}
     by_status: dict[str, int] = {}
@@ -433,6 +428,8 @@ async def cz_counts(request: Request):
             by_sector[e.sector] = by_sector.get(e.sector, 0) + 1
             cat = sym_cat.get(e.symbol, "NON_NIFTY")
             by_category[cat] = by_category.get(cat, 0) + 1
+            if cat == "NON_NIFTY_LIQUID":       # they are NON NIFTY stocks too
+                by_category["NON_NIFTY"] = by_category.get("NON_NIFTY", 0) + 1
 
     return {
         "total": total,

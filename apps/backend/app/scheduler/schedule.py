@@ -682,8 +682,13 @@ def build_scheduler(
             if source._ws_threads_started:
                 source.restart_ws()  # subscribe the new stocks
 
+    async def _before_open():
+        from app.services import scz_groups
+        await _refresh_fno_list()
+        await scz_groups.refresh(orch)
+
     scheduler.add_job(
-        _refresh_fno_list,
+        _before_open,
         CronTrigger(day_of_week="mon-fri", hour=9, minute=2, timezone=IST),
         id="fno_list_refresh",
         misfire_grace_time=600,

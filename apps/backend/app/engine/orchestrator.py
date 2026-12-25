@@ -90,6 +90,7 @@ class EngineState:
 class Orchestrator:
     def __init__(self) -> None:
         self.instruments: list[Instrument] = []
+        self.scz_liquid: frozenset[str] = frozenset()   # NON NIFTY LIQUID of the SCZ page (services/scz_groups.py)
         self.books: dict[str, SymbolCandleBook] = {}
         self.index_pct: dict[str, float] = {}
         # Live index data: name -> {ltp, pct_change, sector}.

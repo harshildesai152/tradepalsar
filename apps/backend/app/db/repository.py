@@ -2610,6 +2610,22 @@ async def load_prev_session_closes(before: date) -> dict[str, float]:
     return closing_prices(rows)
 
 
+async def turnover_by_session(after: date, before: date) -> dict[date, dict[str, float]]:
+    """{session: {symbol: traded value in crore}} of the stored sessions between two days (both left out)."""
+    c = models.Candle1m
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(
+            select(c.trade_date, c.symbol, func.sum(c.volume * c.close) / 1e7)
+            .where(c.trade_date > after, c.trade_date < before, traded_only(c.trade_date))
+            .group_by(c.trade_date, c.symbol)
+        )).all()
+    out: dict[date, dict[str, float]] = {}
+    for day, symbol, crore in rows:
+        if crore:
+            out.setdefault(day, {})[symbol] = float(crore)
+    return out
+
+
 async def load_latest_session_candles() -> tuple[date | None, list[Candle]]:
     """Candles for the most recent trade_date that HAS candles (today if it has
     them, else the last session -- e.g. Friday's on a weekend), bounded to the

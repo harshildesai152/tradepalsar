@@ -160,8 +160,10 @@ async def _consume_feed(app: FastAPI) -> None:
 
     if settings.persistence_enabled:
         from app.db import persistence, repository
+        from app.services import scz_groups
 
         await persistence.persist_instruments(orch)
+        await scz_groups.refresh(orch)
         # Rehydrate the most recent session's candles so a restart rebuilds
         # state. Falls back to the last trading day (within retention) when
         # today has none -- a weekend / pre-open redeploy then still shows the

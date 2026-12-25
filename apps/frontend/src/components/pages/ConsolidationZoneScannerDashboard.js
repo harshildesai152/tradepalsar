@@ -242,7 +242,7 @@ function getSectorPillStyles(sector) {
 }
 
 // The API classifies every CZ row itself (`category`: NIFTY | NON_NIFTY |
-// NON_NIFTY_LIQUID), derived from the backend's sector map. Map that value
+// NON_NIFTY_LIQUID: services/scz_groups.py). Map that value
 // straight through -- a hardcoded symbol list here silently drifts out of date
 // as the index is rebalanced, and mislabels rows the server already filtered.
 const CATEGORY_LABELS = {
@@ -295,6 +295,10 @@ const splitMeridiem = (text) => {
   return m ? [m[1], m[2].toUpperCase()] : [String(text), null];
 };
 
+// NON NIFTY is every stock outside the NIFTY 50, the liquid ones included.
+const inIndexTab = (row, tab) =>
+  tab === DEFAULT_INDEX_TAB || (tab === "NON NIFTY" ? row.indexType !== "NIFTY" : row.indexType === tab);
+
 // All filters run here, over the full list the server sends: a click answers at once,
 // and the badge counts always come from the same data as the table.
 //   base  -> index tab + CZ level (what the sector tiles and BO/BD badges count)
@@ -302,7 +306,7 @@ const splitMeridiem = (text) => {
 function applyCzFilters(rows, { indexTab, czLevels, sectors, statuses }) {
   const base = rows.filter(
     (row) =>
-      (indexTab === DEFAULT_INDEX_TAB || row.indexType === indexTab) &&
+      inIndexTab(row, indexTab) &&
       (czLevels.length === 0 || czLevels.includes(row.czNumber))
   );
   const table = base.filter(
