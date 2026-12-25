@@ -353,8 +353,10 @@ class AngelOneDataSource:
         from SmartApi import SmartConnect  # type: ignore
 
         from app.data.angel_log_redact import install as _redact_angel_logs
+        from app.data.angel_http import install as _keep_connections
 
         _redact_angel_logs()  # SDK logs request headers (API key) on errors
+        _keep_connections()
 
         s = self.settings
         if not all([s.angel_api_key, s.angel_client_id, s.angel_password, s.angel_totp_secret]):

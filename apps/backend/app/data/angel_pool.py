@@ -456,8 +456,10 @@ class _Account:
         from SmartApi import SmartConnect  # type: ignore
 
         from app.data.angel_log_redact import install as _redact_angel_logs
+        from app.data.angel_http import install as _keep_connections
 
         _redact_angel_logs()  # SDK logs request headers (API key) on errors
+        _keep_connections()
 
         cls = _Account
         with cls._login_gate:
