@@ -123,13 +123,37 @@ async def _closing_index_board(orch: Orchestrator, source, day, persistence: boo
     return board, certain
 
 
+async def _stock_list(source, settings) -> list:
+    """The F&O stocks to track.
+
+    Angel refused its contract file on 25 Dec 2026 (403) just as a deploy restarted the
+    server, and every page stayed empty. Then the list kept in the database is used.
+    """
+    while True:
+        try:
+            return await source.load_instruments()
+        except Exception:
+            logger.exception("Angel's contract file is not available")
+        if settings.persistence_enabled and hasattr(source, "use_saved_instruments"):
+            from app.db import repository
+
+            try:
+                saved = await repository.load_instruments()
+            except Exception:
+                logger.exception("saved stock list not readable")
+                saved = []
+            if saved:
+                return source.use_saved_instruments(saved)
+        await asyncio.sleep(60)
+
+
 async def _consume_feed(app: FastAPI) -> None:
     """Background task: pull candles + market data into the orchestrator."""
     orch: Orchestrator = app.state.orchestrator
     source = app.state.data_source
     settings = get_settings()
 
-    instruments = await source.load_instruments()
+    instruments = await _stock_list(source, settings)
     orch.set_instruments(instruments)
     logger.info("Engine tracking %d instruments", len(instruments))
 

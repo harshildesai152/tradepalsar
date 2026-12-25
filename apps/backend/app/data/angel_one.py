@@ -242,6 +242,8 @@ class AngelOneDataSource:
         # boot downloads it ONCE instead of 3x. A futures/option roll lands on a
         # new day -> cache miss -> fresh pull.
         self._scrip_cache: "tuple[object, list] | None" = None  # (date, list[_Scrip])
+        self._scrip_refused_at: float | None = None   # when Angel last refused the file
+        self.contracts_missing = False                # running on the saved stock list, see use_saved_instruments
         # In-progress 1-minute aggregation: symbol -> (minute_start, o,h,l,c).
         # Written by the WS tick thread and by flush_stale_building on the event
         # loop, so every access is guarded by _building_lock.
@@ -497,6 +499,9 @@ class AngelOneDataSource:
             chunk.clear()
         return out
 
+    # Several loops need the contract file. After a refusal none of them asks again for this long.
+    SCRIP_RETRY_SECONDS = 300
+
     async def _get_scrip_master(self) -> list:
         """Angel's scrip master (~30MB JSON), cached per IST calendar day and
         shared by load_instruments and the option-index builders. One boot pulls
@@ -509,10 +514,18 @@ class AngelOneDataSource:
         today = datetime.now(IST).date()
         if self._scrip_cache is not None and self._scrip_cache[0] == today:
             return self._scrip_cache[1]
-        async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.get(INSTRUMENT_MASTER_URL)
-            resp.raise_for_status()
-            payload = resp.content
+        refused = self._scrip_refused_at
+        if refused is not None and time.monotonic() - refused < self.SCRIP_RETRY_SECONDS:
+            raise RuntimeError("Angel refused its contract file a moment ago; not asking again yet")
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                resp = await client.get(INSTRUMENT_MASTER_URL)
+                resp.raise_for_status()
+                payload = resp.content
+        except httpx.HTTPError:
+            self._scrip_refused_at = time.monotonic()
+            raise
+        self._scrip_refused_at = None
         scrips = await asyncio.to_thread(self._compact_scrips, payload)
         del payload
         self._scrip_cache = (today, scrips)
@@ -528,10 +541,14 @@ class AngelOneDataSource:
         sector_map = load_sector_map()
         if not sector_map:
             return []
+        kept = self._scrip_cache
         if fresh:
             self._scrip_cache = None
-
-        scrips = await self._get_scrip_master()
+        try:
+            scrips = await self._get_scrip_master()
+        except Exception:
+            self._scrip_cache = kept      # yesterday's file is better than none
+            raise
 
         # Build symbol -> token from the NSE equity segment.
         token_by_symbol: dict[str, str] = {}
@@ -574,9 +591,26 @@ class AngelOneDataSource:
         self._instruments = instruments
         self._token_symbol = token_symbol
         self._fut_token_symbol = fut_token_symbol
+        self.contracts_missing = False
         logger.info("Loaded %d instruments (%d with futures tokens).",
                     len(instruments), len(self._fut_token_symbol))
         return instruments
+
+    def use_saved_instruments(self, saved: list[Instrument]) -> list[Instrument]:
+        """Run on the stock list kept in the database while Angel refuses its contract file.
+
+        The pages then show the last session instead of nothing. Futures and option
+        contracts are only in the file: the live feed waits for it (stream_minute_candles).
+        """
+        rows = load_sector_map()
+        self._instruments = [
+            i.model_copy(update={k: rows[i.symbol][k] for k in ("sector", "is_nifty", "is_liquid")})
+            if i.symbol in rows else i for i in saved
+        ]
+        self._token_symbol = {i.token: i.symbol for i in self._instruments}
+        self.contracts_missing = True
+        logger.warning("Running on the %d saved stocks until Angel gives its contract file.", len(self._instruments))
+        return self._instruments
 
     @staticmethod
     def _todays_fno(sector_map: dict[str, dict], scrips: list) -> dict[str, dict]:
@@ -2488,6 +2522,12 @@ class AngelOneDataSource:
         marshalled onto an asyncio queue this coroutine drains.
         """
         self._loop = asyncio.get_running_loop()
+        while self.contracts_missing:
+            try:
+                await self.load_instruments()
+            except Exception as exc:
+                logger.warning("Contract file still not available (%s); next try in %d s", exc, self.SCRIP_RETRY_SECONDS)
+                await asyncio.sleep(self.SCRIP_RETRY_SECONDS)
         if not self._instruments:
             await self.load_instruments()
         if not hasattr(self, "_opt_chains") or self._opt_chains is None:
