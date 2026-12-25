@@ -51,12 +51,13 @@ from __future__ import annotations
 
 import asyncio
 import time as _clock
-from datetime import date as _date, datetime, time as _time, timedelta, timezone
+from datetime import date as _date, time as _time, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from app.core.config import get_settings
+from app.core.timeframes import session_day
 from app.db.repository import (
     load_stock_option_oi_all,
     load_stock_option_oi_baselines,
@@ -77,12 +78,11 @@ def _parse_params(
     to_str: Optional[str],
     expiries_str: Optional[str],
 ) -> tuple[_date, _time, _time, list[_date]]:
-    d = datetime.now(IST).date()  # never date.today(): the server clock is UTC
-    if date_str:
-        try:
-            d = _date.fromisoformat(date_str)
-        except ValueError:
-            raise HTTPException(400, detail={"message": f"Invalid date '{date_str}', expected YYYY-MM-DD"})
+    try:
+        # without a date, or on one without trading: the last session
+        d = session_day(asked=_date.fromisoformat(date_str) if date_str else None)
+    except ValueError:
+        raise HTTPException(400, detail={"message": f"Invalid date '{date_str}', expected YYYY-MM-DD"})
 
     def parse_t(val: str, name: str) -> _time:
         try:

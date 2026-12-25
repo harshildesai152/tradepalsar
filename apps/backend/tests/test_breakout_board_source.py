@@ -245,9 +245,7 @@ def test_engine_records_the_day_it_scanned():
     assert orch.state.breakout_scan_date is None
     orch.run_breakout_filter()
 
-    from datetime import datetime as _dt
+    from app.core.timeframes import session_day
 
-    from app.core.timeframes import IST as _IST
-
-    assert orch.state.breakout_scan_date == _dt.now(_IST).date()
+    assert orch.state.breakout_scan_date == session_day()       # today, or the last session while closed
     assert orch.state.breakout_filter == []

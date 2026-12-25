@@ -579,7 +579,7 @@ export function StockChart({ symbol, timeframe = "5m", onTimeframeChange }) {
           {meta?.is_previous_session && (
             <span
               className="text-[9px] font-black uppercase tracking-wider rounded-full px-2 py-1 border bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25"
-              title={`Showing ${meta.trade_date} — waiting for today's first candle`}
+              title={`Showing the last session (${meta.trade_date}) until the next one opens`}
             >
               Prev · {meta.trade_date}
             </span>

@@ -34,7 +34,7 @@ import json
 import threading
 from datetime import date, datetime, time, timedelta
 
-from app.core.timeframes import IST
+from app.core.timeframes import IST, is_trading_day
 
 SLOT_COUNT = 12          # 09:20 ... 10:15
 SLOT_SECONDS = 300
@@ -108,7 +108,7 @@ class SpTracker:
         if ltp <= 0 or day_open <= 0 or day_high <= 0 or day_low <= 0:
             return
         ts = ts.astimezone(IST)
-        if ts.weekday() >= 5:
+        if not is_trading_day(ts.date()):
             return
         open_dt = IST.localize(datetime.combine(ts.date(), OPEN_T))
         secs = (ts - open_dt).total_seconds()

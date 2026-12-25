@@ -22,13 +22,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from datetime import datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 import asyncio
 
-from app.core.timeframes import CZ_START, IST
+from app.core.timeframes import CZ_START, IST, is_trading_day
 from app.engine.orchestrator import Orchestrator
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,8 @@ def build_scheduler(
 
     def job(name: str, fn: Callable[[], None]):
         def wrapped():
+            if not is_trading_day(datetime.now(IST).date()):
+                return      # a holiday: the last session stays as it ended
             try:
                 fn()
                 logger.info("scheduler: ran %s", name)
@@ -560,7 +563,7 @@ def build_scheduler(
         from datetime import datetime as _dt
         now = _dt.now(IST)
         from app.core.timeframes import MARKET_CLOSE, MARKET_OPEN
-        if now.weekday() >= 5 or not (MARKET_OPEN <= now.time() <= MARKET_CLOSE):
+        if not is_trading_day(now.date()) or not (MARKET_OPEN <= now.time() <= MARKET_CLOSE):
             return None
         return now
 
@@ -869,6 +872,8 @@ def build_scheduler(
         from datetime import datetime as _dt
 
         now = _dt.now(IST)
+        if not is_trading_day(now.date()):
+            return
         to = now.replace(hour=15, minute=30, second=0, microsecond=0)
         # The 15:08 pre-sweep already made 09:15->15:08 broker-exact; this pass
         # only needs the 15:08->15:30 tail. hwm reflects real exactness, so if any

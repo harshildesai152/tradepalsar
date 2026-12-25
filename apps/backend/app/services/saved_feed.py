@@ -35,9 +35,9 @@ class SourceDown(Exception):
 
 class SavedFeed:
     def __init__(self, key: str, name: str, fetch: Callable[[], Awaitable[list[dict]]],
-                 every: float, retry: float = 600.0) -> None:
+                 every: float, retry: float = 600.0, on_rows: Callable[[], None] | None = None) -> None:
         self.key, self.name, self.every, self.retry = f"feed:{key}", name, every, retry
-        self._fetch = fetch
+        self._fetch, self._on_rows = fetch, on_rows or (lambda: None)     # on_rows: called when the rows changed
         self.reset()
 
     def reset(self) -> None:
@@ -100,6 +100,7 @@ class SavedFeed:
             reason, wait = type(exc).__name__, 0.0
         else:
             self.rows, self.as_of, self.error = rows, datetime.now(IST), None
+            self._on_rows()
             self.next_ask = time.monotonic() + self.every
             logger.info("feed %s: %d rows", self.name, len(rows))
             await self._save()
@@ -109,6 +110,12 @@ class SavedFeed:
         self.next_ask = time.monotonic() + wait
         logger.warning("feed %s: %s; showing %s, next try in %d min", self.name, reason,
                        f"the copy of {self.as_of:%d %b %H:%M}" if self.as_of else "nothing", wait // 60)
+
+    async def correct(self, rows: list[dict]) -> None:
+        """Better rows than the source gave; they stand until it is asked again."""
+        self.rows = rows
+        self._on_rows()
+        await self._save()
 
     # --- the stored copy ------------------------------------------------------
 
@@ -135,6 +142,7 @@ class SavedFeed:
                 try:
                     data = json.loads(self._unpack(raw))
                     self.rows, self.as_of = data["rows"], datetime.fromisoformat(data["as_of"])
+                    self._on_rows()
                 except Exception as exc:
                     logger.warning("feed %s: stored copy is damaged (%r), left out", self.name, exc)
                     return

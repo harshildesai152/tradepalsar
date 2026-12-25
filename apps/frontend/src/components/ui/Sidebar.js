@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
+import { apiGet } from "@/lib/api";
+import { isMarketHoliday, setMarketHolidays } from "@/lib/market";
 import { useMenuNavigation } from "@/hooks/useMenuNavigation";
 
 // Page each main menu item opens (used to mark the clicked item while loading).
@@ -119,6 +121,11 @@ export function Sidebar({
     }
   }
 
+  // The NSE holidays come with the market status; not every page has the Header that asks for it.
+  useEffect(() => {
+    apiGet("/api/market-status").then((status) => setMarketHolidays(status?.holidays)).catch(() => {});
+  }, []);
+
   // Live ticking clock and Indian stock market status check
   useEffect(() => {
     const updateTimeAndStatus = () => {
@@ -134,7 +141,7 @@ export function Sidebar({
         const formatted = new Intl.DateTimeFormat("en-US", options).format(now);
         setTime(formatted);
 
-        // Indian market hours are Monday to Friday, 9:15 AM to 3:30 PM (IST)
+        // Indian market hours are Monday to Friday, 9:15 AM to 3:30 PM (IST), except NSE holidays
         const marketTimeOptions = { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false };
         const timeStr = new Intl.DateTimeFormat('en-US', marketTimeOptions).format(now);
         const [hour, minute] = timeStr.split(':').map(Number);
@@ -142,12 +149,12 @@ export function Sidebar({
         const dayFormatter = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', weekday: 'short' });
         const day = dayFormatter.format(now);
 
-        const isWeekend = day === 'Sat' || day === 'Sun';
+        const isDayOff = day === 'Sat' || day === 'Sun' || isMarketHoliday(now);
         const totalMinutes = hour * 60 + minute;
         const startMinutes = 9 * 60 + 15; // 09:15
         const endMinutes = 15 * 60 + 30; // 15:30
 
-        setIsMarketOpen(!isWeekend && totalMinutes >= startMinutes && totalMinutes < endMinutes);
+        setIsMarketOpen(!isDayOff && totalMinutes >= startMinutes && totalMinutes < endMinutes);
       } catch (e) {
         // Fallback if timezone formatting fails
         const now = new Date();

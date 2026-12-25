@@ -18,6 +18,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import select
 from app.db.session import get_sessionmaker
 from app.core.config import get_settings
+from app.core.timeframes import session_day
 from app.db.repository import (
     load_stock_option_oi_day_light,
     load_stock_option_oi_strikes,
@@ -100,10 +101,11 @@ def _parse_t(val: Optional[str], default: _time) -> _time:
 
 
 def _parse_date(val: Optional[str]) -> _date:
+    """The session to show: without a date, or on one without trading, the last one."""
     if not val:
-        return datetime.now(IST).date()
+        return session_day()
     try:
-        return _date.fromisoformat(val)
+        return session_day(asked=_date.fromisoformat(val))
     except ValueError:
         raise HTTPException(400, detail=f"Invalid date '{val}', expected YYYY-MM-DD")
 

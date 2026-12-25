@@ -3,13 +3,15 @@ full pipeline produces coherent results across all four parts.
 """
 import pytest
 
+from app.core.config import get_settings
 from app.data.replay import ReplayDataSource
 from app.engine.orchestrator import Orchestrator
 from app.models.domain import MarketDirection
 
 
 @pytest.fixture
-async def loaded_orchestrator():
+async def loaded_orchestrator(monkeypatch):
+    monkeypatch.setattr(get_settings(), "replay_mode", True)
     source = ReplayDataSource("data/replay_sample.json")
     orch = Orchestrator()
     orch.set_instruments(await source.load_instruments())

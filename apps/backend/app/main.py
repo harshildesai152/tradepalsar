@@ -35,7 +35,7 @@ from app.api.routes.stock_oi_analytics import router as stock_oi_analytics_route
 from app.api.ws import manager
 from app.api.chart_ws import chart_manager
 from app.core.config import get_settings
-from app.core.timeframes import OI_BUCKET_MINUTES, floor_to_bucket, is_market_open
+from app.core.timeframes import OI_BUCKET_MINUTES, floor_to_bucket, is_market_open, is_trading_day, session_day
 from app.data.angel_one import OPT_UNDERLYING
 from app.data.angel_pool import is_rate_limited
 from app.engine.orchestrator import Orchestrator
@@ -93,6 +93,36 @@ async def _warm_oi_bucket_cache(bucket, analytics_by_key: dict, source=None) -> 
         logger.exception("OI bucket cache warm failed (persistence unaffected)")
 
 
+async def _closing_index_board(orch: Orchestrator, source, day, persistence: bool) -> tuple[dict, bool]:
+    """(the index board as session `day` ended, is its day change certain?)
+
+    Ours when we saw the close, after a restart the one saved then, else the broker's last
+    quotes. Once a session is over a quote's own "close" is already that session's, and the
+    change it gives is close to nothing: every change is measured from the close before
+    `day`, which was kept while the market was open."""
+    import json
+
+    from app.db.repository import get_system_setting, set_system_setting
+    from app.services.oi_buildup import saved_closes
+
+    ours = bool(orch.indices)
+    if not ours and persistence:
+        saved = json.loads(await get_system_setting("index_board", "") or "{}")
+        if saved.get("day") == day.isoformat():
+            return saved["board"], True
+    board = orch.indices or (await source.fetch_indices() if hasattr(source, "fetch_indices") else {})
+    board = {name: dict(quote) for name, quote in board.items()}
+    closes = await saved_closes(day) if board and persistence else {}
+    for name, quote in board.items():
+        prev, ltp = (closes.get(name) or {}).get("spot"), quote.get("ltp")
+        if prev and ltp:
+            quote.update(change=round(ltp - prev, 2), pct_change=round((ltp / prev - 1) * 100, 2))
+    certain = bool((closes.get("NIFTY 50") or {}).get("spot"))
+    if ours and certain:
+        await set_system_setting("index_board", json.dumps({"day": day.isoformat(), "board": board}))
+    return board, certain
+
+
 async def _consume_feed(app: FastAPI) -> None:
     """Background task: pull candles + market data into the orchestrator."""
     orch: Orchestrator = app.state.orchestrator
@@ -125,6 +155,8 @@ async def _consume_feed(app: FastAPI) -> None:
 
     app.state.tasks.append(asyncio.create_task(
         BoardFeed(orch, source, manager, settings.persistence_enabled).run()))
+
+    oi_measured_on = None       # the session whose previous close the futures OI is measured from
 
     if settings.persistence_enabled:
         from app.db import persistence, repository
@@ -213,7 +245,9 @@ async def _consume_feed(app: FastAPI) -> None:
 
                     def _recompute() -> None:
                         orch.run_sector_scope()
-                        orch.run_sp(finalized=_dt0.now(_IST0).time() >= SP_SNAPSHOTS[Timeframe.H1])
+                        _now0 = _dt0.now(_IST0)
+                        orch.run_sp(finalized=session_day(_now0) != _now0.date()
+                                    or _now0.time() >= SP_SNAPSHOTS[Timeframe.H1])
                         orch.run_breakout_filter()
                         orch.run_cz(force=True)
                         orch.run_mpi()
@@ -233,10 +267,17 @@ async def _consume_feed(app: FastAPI) -> None:
             logger.exception("rehydration failed (continuing fresh)")
         # Seed the prev-day OI baseline so today's OI change is day-over-day.
         try:
-            baseline = await repository.load_latest_oi_baseline()
+            day = session_day()
+            baseline = await repository.load_latest_oi_baseline(day)
+            oi_measured_on = day
             if baseline:
                 orch.set_prev_day_oi(baseline)
                 logger.info("Seeded prev-day OI baseline for %d symbols", len(baseline))
+            # Market closed: no OI comes in until the next open, so the session's last reading.
+            closing_oi = {} if is_market_open() else await repository.load_closing_futures_oi(day)
+            if closing_oi:
+                orch.update_oi(closing_oi)
+                logger.info("Futures OI of the last session restored for %d symbols", len(closing_oi))
         except Exception:
             logger.exception("OI baseline seed failed (will self-seed intraday)")
         # CZ DB restore: today's rows the recompute could not judge yet, or the last
@@ -255,14 +296,14 @@ async def _consume_feed(app: FastAPI) -> None:
             from app.core.timeframes import IST as _IST4, BREAKOUT_WINDOW_END as _BWE4
             from app.engine.breakout_filter import rank_breakouts as _rank4
 
-            _now4 = _dt4.now(_IST4)
-            if _now4.time() >= _BWE4:
-                db_bf = await repository.load_breakouts()
+            _now4, _day4 = _dt4.now(_IST4), session_day()
+            if _day4 != _now4.date() or _now4.time() >= _BWE4:
+                db_bf = await repository.load_breakouts(_day4)
                 _found = {e.symbol for e in orch.state.breakout_filter}
                 _kept = [e for e in db_bf if e.symbol not in _found
-                         and not orch.breakout_judged(e.symbol, _now4.date())]
+                         and not orch.breakout_judged(e.symbol, _day4)]
                 _gone = [e.symbol for e in db_bf if e.symbol not in _found
-                         and orch.breakout_judged(e.symbol, _now4.date())]
+                         and orch.breakout_judged(e.symbol, _day4)]
                 for _bfe in _kept:
                     _bfe.current_price = orch.last_prices.get(_bfe.symbol) or _bfe.current_price
                 if _kept:
@@ -291,7 +332,7 @@ async def _consume_feed(app: FastAPI) -> None:
             from app.core.timeframes import SP_SNAPSHOTS, Timeframe
 
             now = _dt2.now(_IST2)
-            if now.weekday() >= 5 or now.time() > _MC2 or (now.hour == 9 and now.minute < 20):
+            if not is_trading_day(now.date()) or not time(9, 20) <= now.time() <= _MC2:
                 return
 
             def _ingest(candles):
@@ -486,22 +527,44 @@ async def _consume_feed(app: FastAPI) -> None:
         # board still updates via the on-change broadcast and stays 30s-fresh;
         # stock %s keep their 15s cadence. orch.index_pct retains the last fetch on
         # skipped cycles, so update_market_data still feeds live values.
+        from datetime import datetime
+
+        from app.core.timeframes import IST
+        from app.services.market_calendar import not_a_holiday
+
         cycle = 0
         board_tried_at = -1e9
+        board_day = None        # the session whose closing board is on screen
+
+        def _rescore() -> None:
+            orch.run_sector_scope()
+            orch.run_mpi()
+            orch.run_dmpe()
+
         while True:
             try:
-                if (not is_market_open() and not orch.indices and hasattr(source, "fetch_indices")
+                if len(getattr(source, "holiday_trades", ())) >= 10:
+                    source.holiday_trades.clear()
+                    await not_a_holiday(datetime.now(IST).date())
+                if (not is_market_open() and board_day != session_day()
                         and _time.monotonic() - board_tried_at >= 300):
-                    # Started while the market is closed (deploy / restart): nothing
-                    # else fills the index board until the next open, so the index
-                    # cards had no change, high or low. One REST call for the last
-                    # session's quotes.
-                    board_tried_at = _time.monotonic()
-                    board = await source.fetch_indices()
+                    # The market is closed: the board of the session that ended stays up
+                    # until the next open, also when we (re)started after it. Sector
+                    # order, MPI and DMPE depend on the index moves too.
+                    board_tried_at, day = _time.monotonic(), session_day()
+                    board, certain = await _closing_index_board(orch, source, day, settings.persistence_enabled)
                     if board:
-                        orch.seed_index_board(board)
-                        logger.info("Index board: last session's quotes loaded for %d indices", len(board))
+                        if certain:
+                            orch.update_indices(board)
+                            await asyncio.to_thread(_rescore)
+                        else:
+                            orch.seed_index_board(board)
+                        board_day = day
+                        logger.info("Index board: closing quotes of %s for %d indices", day, len(board))
                 if is_market_open():
+                    if orch.state.breakout_scan_date != session_day():
+                        # A session has begun: the breaks of the last one leave the board.
+                        await asyncio.to_thread(orch.run_breakout_filter)
                     pct = await source.snapshot_pct_changes()
                     if hasattr(source, "fetch_indices"):
                         # Live: index_pct_changes() is dead ({} -- _index_pct is never
@@ -810,8 +873,8 @@ async def _consume_feed(app: FastAPI) -> None:
         STALL_SECONDS = 90
 
         def _market_open_now() -> bool:
-            t = _dt.now(_IST).time()
-            return _MO <= t <= _MC and _dt.now(_IST).weekday() < 5
+            now = _dt.now(_IST)
+            return _MO <= now.time() <= _MC and is_trading_day(now.date())
 
         async def feed_watchdog():
             # Poll every 15s so, once stalled, REST snapshots arrive frequently
@@ -848,6 +911,7 @@ async def _consume_feed(app: FastAPI) -> None:
         app.state.oi_status = {"last_error": None, "last_count": 0, "runs": 0}
 
         async def refresh_oi():
+            nonlocal oi_measured_on
             # Small initial delay so the WS login settles before we fetch OI.
             # Jitter so this heavy loop doesn't phase-align with the other sweeps.
             await asyncio.sleep(20 + random.uniform(0, 10))
@@ -861,6 +925,10 @@ async def _consume_feed(app: FastAPI) -> None:
             while True:
                 try:
                     if is_market_open():
+                        if oi_measured_on != session_day() and settings.persistence_enabled:
+                            # A session began since we started: measure from the last close.
+                            orch.set_prev_day_oi(await repository.load_latest_oi_baseline())
+                            oi_measured_on = session_day()
                         oi_raw = await source.fetch_oi()
                         app.state.oi_status["runs"] += 1
                         app.state.oi_status["last_count"] = len(oi_raw)
@@ -872,7 +940,7 @@ async def _consume_feed(app: FastAPI) -> None:
                             # so a day is ~16k rows (not ~78k). Market hours only.
                             if settings.persistence_enabled and settings.persist_candles:
                                 now = _dtoi.now(_ISToi)
-                                in_session = now.weekday() < 5 and _MOoi <= now.time() <= _MCoi
+                                in_session = is_trading_day(now.date()) and _MOoi <= now.time() <= _MCoi
                                 bucket = floor_to_bucket(now)
                                 if in_session and bucket != last_oi_bucket:
                                     try:
@@ -1061,9 +1129,9 @@ async def _consume_feed(app: FastAPI) -> None:
                 now = _dtoa.now(_IStoa)
                 today = now.date()
                 in_fetch_window = (
-                    now.weekday() < 5 and _MOoa <= now.time() <= _FETCH_END_TIME_OA
+                    is_trading_day(today) and _MOoa <= now.time() <= _FETCH_END_TIME_OA
                 )
-                pre_open = now.weekday() < 5 and _PREOPEN_OA <= now.time() < _MOoa
+                pre_open = is_trading_day(today) and _PREOPEN_OA <= now.time() < _MOoa
                 if (in_fetch_window or pre_open) and prev_close_day != today:
                     orch.prev_close_oi.clear()
                     orch.prev_close_date.clear()
@@ -1246,7 +1314,7 @@ async def _consume_feed(app: FastAPI) -> None:
             while True:
                 try:
                     now = _dtw.now(_ISTcol)
-                    if now.weekday() >= 5 or not (_MOcol <= now.time() <= _tw(15, 41)):
+                    if not is_trading_day(now.date()) or not (_MOcol <= now.time() <= _tw(15, 41)):
                         await asyncio.sleep(5)
                         continue
                     bucket = floor_to_bucket(now)
@@ -1328,7 +1396,7 @@ async def _consume_feed(app: FastAPI) -> None:
                     now = _dtcol.now(_ISTcol)
                     today = now.date()
                     in_fetch_window = (
-                        now.weekday() < 5 and _MOcol <= now.time() <= _FETCH_END_TIME
+                        is_trading_day(today) and _MOcol <= now.time() <= _FETCH_END_TIME
                     )
                     if not in_fetch_window:
                         await asyncio.sleep(10)
@@ -1559,7 +1627,7 @@ async def _consume_feed(app: FastAPI) -> None:
                     today = now.date()
                     due = [i for i, t in enumerate(passes)
                            if now.time() >= t and i not in done_passes.get(today, set())]
-                    if now.weekday() >= 5 or now.time() > _tf(23, 30) or not due:
+                    if not is_trading_day(today) or now.time() > _tf(23, 30) or not due:
                         await asyncio.sleep(60)
                         continue
                     # The list rotates, so its first entry can be an index that never trades.
@@ -1667,7 +1735,7 @@ async def _consume_feed(app: FastAPI) -> None:
         def _soi_in_session(now) -> bool:
             # OI stops changing at 15:30; a pass may finish a few minutes later
             # and is then stamped 15:30 (bucket_of clamps), capturing the close.
-            return now.weekday() < 5 and _MOs <= now.time() <= _tm(15, 40)
+            return is_trading_day(now.date()) and _MOs <= now.time() <= _tm(15, 40)
 
         def _soi_spots() -> dict[str, float]:
             return {
@@ -1743,7 +1811,7 @@ async def _consume_feed(app: FastAPI) -> None:
                 # baseline (a fallback: NSE's bhavcopy replaces it ~18:00). It
                 # starts at 15:45, not 15:30: the exchange's final OI lands a few
                 # minutes after the close (Dec 8 2026: a 15:31 read was stale).
-                closing = now.weekday() < 5 and _tm(15, 45) <= now.time() <= _tm(16, 45)
+                closing = is_trading_day(now.date()) and _tm(15, 45) <= now.time() <= _tm(16, 45)
                 if closing:
                     due = not close_done
                 else:
@@ -1999,6 +2067,7 @@ async def lifespan(app: FastAPI):
     # restart to create tables.
     from app.core.app_settings import load_settings_from_db
     from app.db.session import init_models
+    from app.services.market_calendar import HOLIDAYS
 
     for _attempt in range(3):
         try:
@@ -2014,6 +2083,9 @@ async def lifespan(app: FastAPI):
             "DB unreachable at startup -- booting anyway; DB-backed "
             "features resume when the DB is reachable"
         )
+    # What is restored and what runs depends on whether today is a trading day.
+    if not settings.replay_mode:
+        await HOLIDAYS.ready(8)
 
     # Exact SP: every stock tick carries the exchange's day open/high/low.
     if hasattr(app.state.data_source, "on_day_quote"):
@@ -2041,7 +2113,7 @@ async def lifespan(app: FastAPI):
         try:
             from app.db.persistence import load_breakout_zones
 
-            _n = await load_breakout_zones(orch, _dt_sp.now(_IST_SP).date())
+            _n = await load_breakout_zones(orch, session_day())
             if _n:
                 logger.info("Breakout zones restored from DB: %d", _n)
         except Exception:
@@ -2049,7 +2121,7 @@ async def lifespan(app: FastAPI):
         try:
             from app.db.persistence import load_cz_marks
 
-            _n = await load_cz_marks(orch, _dt_sp.now(_IST_SP).date())
+            _n = await load_cz_marks(orch, session_day())
             if _n:
                 logger.info("CZ hour marks restored from DB: %d stocks", _n)
         except Exception:
@@ -2283,35 +2355,17 @@ async def _fetch_market_status_from_nse():
     MARKET_OPEN = time(9, 15)
     MARKET_CLOSE = time(15, 30)
 
-    holiday_name = None
     live_status = None
 
     # NSE session priming + content-encoding handling live in nse_client, so
     # market status and the News-page calendars share one hardened client.
-    from app.services import nse_client
+    from app.services import market_calendar, nse_client
 
-    # 1. Holiday name (if today is a holiday)
-    try:
-        data = await nse_client.fetch_json(
-            "/api/holiday-master?type=trading",
-            referer="https://www.nseindia.com/resources/exchange-communication-holidays",
-        )
-        if isinstance(data, dict):
-            for holiday in (data.get("FO") or []) + (data.get("CM") or []):
-                trading_date = holiday.get("tradingDate")
-                if not trading_date:
-                    continue
-                try:
-                    dt = datetime.strptime(trading_date, "%d-%b-%Y").date()
-                except ValueError:
-                    continue
-                if dt.isoformat() == today_str:
-                    holiday_name = holiday.get("description") or holiday.get("name")
-                    break
-        else:
-            logger.warning("NSE holiday-master unavailable")
-    except Exception as e:
-        logger.warning(f"NSE holiday-master error: {e}")
+    # 1. Holiday name (if today is a holiday), from the list the News page keeps.
+    # It is saved in the database and has a second source, so a holiday is also
+    # known while NSE refuses our server (asking NSE here showed "open" on those days).
+    await market_calendar.HOLIDAYS.ready()
+    holiday_name = market_calendar.closed_days().get(today_str)
 
     # 2. Live market status
     try:
@@ -2320,7 +2374,7 @@ async def _fetch_market_status_from_nse():
             for market in data.get("marketState", []):
                 if market.get("market") in ["Capital Market", "Equity", "F&O", "Equity Derivatives"]:
                     status = (market.get("marketStatus") or "").strip().lower()
-                    if status in ["open", "close", "pre-open", "pre_open", "preopen"]:
+                    if status in ["open", "close", "closed", "pre-open", "pre_open", "preopen"]:
                         live_status = "PRE_OPEN" if "pre" in status else status.upper()
                         break
         else:
@@ -2359,7 +2413,7 @@ async def _fetch_market_status_from_nse():
         next_open = _next_trading_day_open(now, None, MARKET_OPEN, IST)
         return {
             "status": "closed",
-            "source": "nse_api",
+            "source": "nse_api" if live_status else "fallback_schedule",
             "is_trading_day": False,
             "next_change": next_open.isoformat() if next_open else None,
             "message": f"Market holiday: {holiday_name}",
@@ -2433,6 +2487,10 @@ async def market_status():
             "holiday_name": None,
         }
 
+    # The holiday dates go along, so the pages' own clocks know them too.
+    from app.services.market_calendar import closed_days
+    fresh_data["holidays"] = list(closed_days())
+
     # Calculate adaptive TTL from next_change timestamp
     next_change_str = fresh_data.get("next_change")
     if next_change_str:
@@ -2464,11 +2522,13 @@ async def market_status():
 
 
 def _next_trading_day_open(now: datetime, holiday_name: str | None, open_time: time, IST) -> datetime | None:
-    """Find next trading day 09:15 - simplified to next weekday."""
+    """Find next trading day 09:15 - the next weekday that is not a listed holiday."""
     from datetime import timedelta, datetime as dt_datetime
+    from app.services.market_calendar import closed_days
+    shut = closed_days()
     next_day = now.date() + timedelta(days=1)
     for _ in range(14):
-        if next_day.weekday() < 5:
+        if next_day.weekday() < 5 and next_day.isoformat() not in shut:
             return dt_datetime.combine(next_day, open_time, tzinfo=IST)
         next_day += timedelta(days=1)
     return None

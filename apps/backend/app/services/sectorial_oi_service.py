@@ -453,7 +453,7 @@ class SectorialOIService:
         self, source: Any, get_spots: Any, interval: float = 300.0
     ) -> None:
         """Background loop: snapshot every 5 min in session, EOD baseline after close."""
-        from app.core.timeframes import MARKET_CLOSE, MARKET_OPEN
+        from app.core.timeframes import MARKET_CLOSE, MARKET_OPEN, is_trading_day
 
         self.is_running = True
         await asyncio.sleep(75 + random.uniform(0, 10))
@@ -461,7 +461,7 @@ class SectorialOIService:
         while True:
             try:
                 now = datetime.now(IST)
-                if now.weekday() < 5 and MARKET_OPEN <= now.time() <= MARKET_CLOSE:
+                if is_trading_day(now.date()) and MARKET_OPEN <= now.time() <= MARKET_CLOSE:
                     # Wait (bounded) for REST headroom instead of skipping the
                     # cycle -- a skipped cycle is a missing 5-min point.
                     if hasattr(source, "wait_for_rest_budget"):
@@ -469,7 +469,7 @@ class SectorialOIService:
                     stored = await self.collect_once(source, get_spots() or {})
                     logger.info("[Sectorial] stored %d rows at %s", stored, now.strftime("%H:%M"))
                 elif (
-                    now.weekday() < 5
+                    is_trading_day(now.date())
                     and now.time() > MARKET_CLOSE
                     and last_baseline != now.date()
                 ):

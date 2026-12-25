@@ -10,7 +10,7 @@ All timings come directly from the strategy docs (Parts 1-4):
 """
 from __future__ import annotations
 
-from datetime import time
+from datetime import date, time, timedelta
 from enum import Enum
 
 import pytz
@@ -133,14 +133,56 @@ def to_ist(dt):
     return IST.localize(dt) if hasattr(IST, "localize") else dt.replace(tzinfo=IST)
 
 
+# NSE holidays, kept up to date by the list of the News page (services/market_calendar).
+_holidays: frozenset[date] = frozenset()
+
+
+def set_holidays(days) -> None:
+    global _holidays
+    _holidays = frozenset(days)
+
+
+def holidays() -> frozenset[date]:
+    return _holidays
+
+
+def is_trading_day(day: date) -> bool:
+    """A weekday that is not an NSE holiday."""
+    return day.weekday() < 5 and day not in _holidays
+
+
+def last_trading_day(day: date) -> date:
+    """`day` itself when the market trades on it, else the trading day before it."""
+    while not is_trading_day(day):
+        day -= timedelta(days=1)
+    return day
+
+
+def session_day(now=None, asked: date | None = None) -> date:
+    """The trading day whose data the pages show.
+
+    Today's from the 09:15 open on. Until then -- before the open, on weekends and on
+    holidays -- the last session's, so there is always a full day to look at. `asked` is
+    the date a page requested: a day without trading gives the session before it."""
+    from datetime import datetime
+
+    from app.core.config import get_settings
+
+    now = datetime.now(IST) if now is None else to_ist(now)
+    if get_settings().replay_mode:      # a recorded day is stamped with today's date
+        return asked or now.date()
+    newest = now.date() if now.time() >= MARKET_OPEN else now.date() - timedelta(days=1)
+    return last_trading_day(newest if asked is None else min(asked, newest))
+
+
 def is_market_open(dt=None) -> bool:
-    """True during NSE market hours (Mon-Fri 09:15 to 15:40 IST)."""
+    """True during NSE market hours (09:15 to 15:40 IST on trading days)."""
     from datetime import datetime
     if dt is None:
         dt = datetime.now(IST)
     else:
         dt = to_ist(dt)
-    if dt.weekday() >= 5:
+    if not is_trading_day(dt.date()):
         return False
     return MARKET_OPEN <= dt.time() <= MARKET_CLOSE
 

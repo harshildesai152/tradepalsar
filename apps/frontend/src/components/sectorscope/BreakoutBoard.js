@@ -85,6 +85,14 @@ function emptyBoard(board, { tracked, failed, now, plural }) {
   };
 }
 
+// "Thu, 24 Dec" while the board still holds an earlier session (holiday, weekend, before the open).
+function lastSessionLabel(tradeDate, now) {
+  if (!tradeDate || tradeDate === new Date(now + 330 * 60000).toISOString().slice(0, 10)) return null;
+  return new Date(`${tradeDate}T00:00:00Z`).toLocaleDateString("en-IN", {
+    weekday: "short", day: "2-digit", month: "short", timeZone: "UTC",
+  });
+}
+
 const CHIP_TONE = {
   live: ["border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400", "bg-emerald-500 animate-pulse"],
   warn: ["border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400", "bg-amber-500 animate-pulse"],
@@ -409,6 +417,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
   // The time of the prices themselves, not of the server's last calculation.
   const updated = fmtUpdated(sectors.board ? sectors.board.as_of : sectors.updated_at);
   const [chipClass, dotClass] = CHIP_TONE[status.tone];
+  const lastSession = lastSessionLabel(tradeDate, now);
+  const none = !tracked ? "Waiting for data" : lastSession ? "None in this session" : "None yet today";
   const empty = emptyBoard(sectors.board, {
     tracked, failed, now, plural: isAll ? "events" : `${label.toLowerCase()}s`,
   });
@@ -430,6 +440,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
             <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
             {status.label}
           </span>
+          {lastSession && <span className="text-xs font-bold text-muted-foreground">Last session · {lastSession}</span>}
         </div>
         <p className="mt-1 text-xs font-medium text-muted-foreground">
           Stocks whose 1-minute close crossed the 09:15–10:15 zone {isAll ? "high or low" : mode === "BO" ? "high" : "low"} between 10:15 and 11:15 AM.{" "}
@@ -476,7 +487,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
               }
             />
           ) : (
-            <StatEmpty text={tracked ? "None yet today" : "Waiting for data"} />
+            <StatEmpty text={none} />
           )}
         </StatShell>
 
@@ -497,7 +508,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
               }
             />
           ) : (
-            <StatEmpty text={tracked ? "None yet today" : "Waiting for data"} />
+            <StatEmpty text={none} />
           )}
         </StatShell>
 
@@ -520,7 +531,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
               }
             />
           ) : (
-            <StatEmpty text={tracked ? "None yet today" : "Waiting for data"} />
+            <StatEmpty text={none} />
           )}
         </StatShell>
       </div>

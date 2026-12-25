@@ -6,6 +6,7 @@ import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { NotificationsDropdown } from "./NotificationsDropdown";
 import { useAuthStore } from "@/store/useAuthStore";
 import { apiClient, apiGet, deleteCookie, getCookie } from "@/lib/api";
+import { setMarketHolidays } from "@/lib/market";
 import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 
@@ -51,6 +52,7 @@ export function Header({
         const data = (res && typeof res === "object" && res.status) ? res : (res?.data || res);
 
         if (data && data.status) {
+          setMarketHolidays(data.holidays);
           setMarketStatus(data);
           setIsMarketOpen(data.status === "open" || data.status === "pre-open");
         }
@@ -149,7 +151,7 @@ export function Header({
         {/* Market Status and Clock */}
         <div className="flex items-center gap-3">
           {/* pulsating market status indicator - shows detailed status from NSE API */}
-          <div className={cn(
+          <div title={marketStatus?.holiday_name || undefined} className={cn(
             "flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase select-none border",
             (() => {
               if (!marketStatus) return "bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400";
@@ -159,7 +161,7 @@ export function Header({
                 case "post-close": return "bg-purple-500/10 border-purple-500/20 text-purple-600 dark:text-purple-400";
                 case "halted": return "bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400";
                 case "closed":
-                  return marketStatus.source === "holiday"
+                  return marketStatus.holiday_name
                     ? "bg-gray-500/10 border-gray-500/20 text-gray-600 dark:text-gray-400"
                     : "bg-rose-500/10 border-rose-500/20 text-rose-600 dark:text-rose-500";
                 default: return "bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400";
@@ -188,7 +190,7 @@ export function Header({
                   {marketStatus.status === "post-close" && "Post-Close"}
                   {marketStatus.status === "halted" && "Halted / No Data"}
                   {marketStatus.status === "closed" && (
-                    marketStatus.source === "holiday" ? "Holiday" : "Market Closed"
+                    marketStatus.holiday_name ? "Market Holiday" : "Market Closed"
                   )}
                 </>
               ) : (

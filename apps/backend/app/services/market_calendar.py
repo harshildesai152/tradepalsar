@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from app.core.timeframes import IST
+from app.core.timeframes import IST, set_holidays
 from app.services import nse_client
 from app.services.saved_feed import SavedFeed, SourceDown
 from app.services.saved_feed import keep_fresh as _keep_fresh
@@ -515,7 +515,8 @@ def _upstox_holiday_rows(raw: dict) -> list[dict]:
 
 
 async def _fetch_holidays() -> list[dict]:
-    """NSE's own list; the broker's public copy only when we have none for the days ahead."""
+    """NSE's own list; while it refuses us the broker's public copy (asked again every day,
+    a holiday can be moved), unless we still have NSE's own for the days ahead."""
     try:
         raw = await _nse("/api/holiday-master?type=trading", "resources/exchange-communication-holidays")
         rows = _nse_holiday_rows(raw) if isinstance(raw, dict) else []
@@ -523,7 +524,7 @@ async def _fetch_holidays() -> list[dict]:
             return rows
         raise SourceDown("NSE sent an empty list")
     except SourceDown as nse:
-        if any(r["date_iso"] >= _today().isoformat() for r in HOLIDAYS.rows):
+        if any(r["date_iso"] >= _today().isoformat() and r["source"] != "Upstox" for r in HOLIDAYS.rows):
             raise
         try:
             rows = _upstox_holiday_rows((await _get("https://api.upstox.com/v2/market/holidays", OUR_UA)).json())
@@ -535,7 +536,8 @@ async def _fetch_holidays() -> list[dict]:
         return rows
 
 
-HOLIDAYS = SavedFeed("holidays", "Trading holidays", _fetch_holidays, 24 * 3600)
+HOLIDAYS = SavedFeed("holidays", "Trading holidays", _fetch_holidays, 24 * 3600,
+                     on_rows=lambda: set_holidays(map(date.fromisoformat, closed_days())))
 
 
 async def get_holidays(year: int | None = None) -> tuple[list[dict], list[dict]]:
@@ -543,6 +545,21 @@ async def get_holidays(year: int | None = None) -> tuple[list[dict], list[dict]]
     await HOLIDAYS.ready()
     rows = [r for r in HOLIDAYS.rows if not year or r["date_iso"].startswith(f"{year}-")]
     return rows, [HOLIDAYS.status()]
+
+
+def closed_days() -> dict[str, str]:
+    """Days the stock market is shut -> the holiday's name, from the kept list.
+
+    A Muhurat day counts: Upstox lists it by its one special hour, not as closed.
+    """
+    return {r["date_iso"]: r["name"] for r in HOLIDAYS.rows
+            if r.get("equity_closed") or (r.get("note") or "").startswith("Special session")}
+
+
+async def not_a_holiday(day: date) -> None:
+    """Stocks trade on `day` although it is listed: the exchange moved the holiday."""
+    logger.warning("holidays: %s is listed, but stocks are trading: taken off the list", day)
+    await HOLIDAYS.correct([r for r in HOLIDAYS.rows if r["date_iso"] != day.isoformat()])
 
 
 # ── Economic Calendar ──────────────────────────────────────────────────────
@@ -839,5 +856,6 @@ def forget() -> None:
     """Drop everything kept in memory (tests)."""
     for feed in _all_feeds():
         feed.reset()
+    set_holidays(())
     _older.clear()
     _provider_rows.clear()

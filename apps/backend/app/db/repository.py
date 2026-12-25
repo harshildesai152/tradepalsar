@@ -20,7 +20,9 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.timeframes import IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, to_ist
+from app.core.timeframes import (
+    IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, holidays, last_trading_day, session_day, to_ist,
+)
 from app.engine.oi_aggregate import fold_strikes, fold_summary
 from app.engine.oi_prev_close import closing_bucket, official_prev_close_usable, rebase_history
 from app.db import models
@@ -32,6 +34,12 @@ logger = logging.getLogger(__name__)
 
 def _today_ist() -> date:
     return datetime.now(IST).date()
+
+
+def traded_only(day_column):
+    """Only days with trading. On a holiday the collectors used to store the last session's
+    standing prices and OI again; such a day must not hide, or replace, the real session."""
+    return day_column.notin_(list(holidays()))
 
 
 def _expiry_sort_key(exp: str):
@@ -379,6 +387,7 @@ async def latest_index_oi_date(index_name: str, min_buckets: int = 30) -> date |
             .where(
                 models.IndexOISummary5m.index_name == index_name,
                 models.IndexOISummary5m.total_call_oi > 0,
+                traded_only(models.IndexOISummary5m.trade_date),
             )
             .group_by(models.IndexOISummary5m.trade_date)
             .having(func.count(models.IndexOISummary5m.id) >= min_buckets)
@@ -395,6 +404,7 @@ async def latest_index_oi_date(index_name: str, min_buckets: int = 30) -> date |
             .where(
                 models.IndexOISummary5m.index_name == index_name,
                 models.IndexOISummary5m.total_call_oi > 0,
+                traded_only(models.IndexOISummary5m.trade_date),
             )
             .group_by(models.IndexOISummary5m.trade_date)
             .order_by(func.count(models.IndexOISummary5m.id).desc(), models.IndexOISummary5m.trade_date.desc())
@@ -793,6 +803,7 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
                     models.IndexOISummary5m.index_name == index_name,
                     models.IndexOISummary5m.expiry == expiry,
                     models.IndexOISummary5m.trade_date < before,
+                    traded_only(models.IndexOISummary5m.trade_date),
                 )
             )
         ).scalar_one_or_none()
@@ -836,7 +847,7 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
             "source": "official",
         }
         if result["day"] is None:
-            result["day"] = before - timedelta(days=1)
+            result["day"] = last_trading_day(before - timedelta(days=1))
 
     ttl = 6 * 3600 if result else 300
     _PREV_CLOSE_CACHE[key] = (_mono_t.monotonic() + ttl, result)
@@ -868,7 +879,7 @@ async def latest_index_oi_session(index_name: str, expiry: str, upto: date, skip
             await session.execute(
                 select(func.max(S.trade_date)).where(
                     S.index_name == index_name, S.expiry == expiry, S.trade_date <= upto,
-                    S.trade_date.notin_(list(skip)),
+                    S.trade_date.notin_(list(skip)), traded_only(S.trade_date),
                 )
             )
         ).scalar_one_or_none()
@@ -1239,14 +1250,20 @@ async def save_cached_logo(symbol: str, ok: bool, content_type: str, data: bytes
         await session.commit()
 
 
+def _candle_floor() -> date:
+    """Oldest day kept. Never younger than the session before the last one: after a long
+    weekend the pages still show the last session, measured from the closes before it."""
+    before_last = last_trading_day(session_day() - timedelta(days=1))
+    return min(_today_ist() - timedelta(days=get_settings().candle_retention_days), before_last)
+
+
 async def cleanup_old_candles() -> int:
     """Delete 1-minute candles + 5-min OI older than the retention window.
 
     Returns candle rows deleted. Both TTL tables (candle_1m, oi_5m) are pruned;
     the signal tables are intentionally NOT touched.
     """
-    cfg = get_settings()
-    cutoff = _today_ist() - timedelta(days=cfg.candle_retention_days)
+    cutoff = _candle_floor()
     sm = get_sessionmaker()
     async with sm() as session:
         result = await session.execute(
@@ -1293,6 +1310,7 @@ async def cleanup_old_index_oi(keep_trading_days: int = INDEX_OI_RETENTION_TRADI
             (
                 await session.execute(
                     select(models.IndexOIStrike5m.trade_date)
+                    .where(traded_only(models.IndexOIStrike5m.trade_date))
                     .distinct()
                     .order_by(models.IndexOIStrike5m.trade_date.desc())
                 )
@@ -1325,8 +1343,8 @@ async def cleanup_old_index_oi(keep_trading_days: int = INDEX_OI_RETENTION_TRADI
 async def cleanup_stock_option_oi(keep_trading_days: int = 1) -> int:
     """Prune per-stock 1-min Call/Put OI, keeping only the last trading day(s).
 
-    Same trade_date-driven approach as cleanup_old_index_oi (no holiday calendar
-    needed -- every stored date IS a trading day). With the default keep=1 we
+    Same trade_date-driven approach as cleanup_old_index_oi (rows of a holiday do not
+    count as a session: they once pushed out the real one). With the default keep=1 we
     keep only the newest stored session, so once a new day starts writing rows
     at market open the prior day is deleted -- the site shows exactly the last
     trading day and nothing is kept long-term. The baseline table is untouched
@@ -1339,6 +1357,7 @@ async def cleanup_stock_option_oi(keep_trading_days: int = 1) -> int:
             (
                 await session.execute(
                     select(models.StockOptionOI.trade_date)
+                    .where(traded_only(models.StockOptionOI.trade_date))
                     .distinct()
                     .order_by(models.StockOptionOI.trade_date.desc())
                 )
@@ -1513,7 +1532,8 @@ async def load_cz_events() -> dict[str, list]:
     sm = get_sessionmaker()
     async with sm() as session:
         latest_date = (
-            await session.execute(select(func.max(models.CZEventRow.trade_date)))
+            await session.execute(
+                select(func.max(models.CZEventRow.trade_date)).where(traded_only(models.CZEventRow.trade_date)))
         ).scalar_one_or_none()
         if latest_date is None:
             return {}
@@ -1655,8 +1675,8 @@ async def save_cz_events(cz_by_symbol: dict[str, list], corrections: dict | None
     return len(pending) + len(expired)
 
 
-async def load_breakouts() -> list:
-    """Restore today's breakout filter entries from DB.
+async def load_breakouts(day: date) -> list:
+    """Restore the breakout filter entries of session `day` from DB.
 
     Used on post-11:00 restarts: the detection window is closed so recomputing
     with a potentially-flipped sector direction is unreliable; the DB rows
@@ -1665,13 +1685,12 @@ async def load_breakouts() -> list:
     from app.engine.breakout_filter import BreakoutEntry
 
     sm = get_sessionmaker()
-    today = _today_ist()
     async with sm() as session:
         rows = (
             (
                 await session.execute(
                     select(models.BreakoutEvent)
-                    .where(models.BreakoutEvent.trade_date == today)
+                    .where(models.BreakoutEvent.trade_date == day)
                     .order_by(models.BreakoutEvent.breakout_time)
                 )
             )
@@ -1735,20 +1754,20 @@ async def save_oi_baseline(oi_by_symbol: dict[str, float]) -> int:
     return len(oi_by_symbol)
 
 
-async def load_latest_oi_baseline() -> dict[str, float]:
+async def load_latest_oi_baseline(before: date | None = None) -> dict[str, float]:
     """Return the most recent OI baseline per symbol (for prev_day_oi seeding).
 
-    Picks each symbol's latest trade_date strictly before today, so intraday
-    OI change is measured against the previous session's close.
+    Picks each symbol's latest trade_date strictly before `before` (default today), so
+    intraday OI change is measured against the previous session's close.
     """
     sm = get_sessionmaker()
-    today = _today_ist()
+    before = before or _today_ist()
     async with sm() as session:
         rows = (
             (
                 await session.execute(
                     select(models.OIBaseline)
-                    .where(models.OIBaseline.trade_date < today)
+                    .where(models.OIBaseline.trade_date < before)
                     .order_by(models.OIBaseline.symbol, models.OIBaseline.trade_date.desc())
                 )
             )
@@ -1759,6 +1778,22 @@ async def load_latest_oi_baseline() -> dict[str, float]:
     for r in rows:
         out.setdefault(r.symbol, r.oi)  # first seen = latest (desc order)
     return out
+
+
+async def load_closing_futures_oi(day: date) -> dict[str, dict]:
+    """Every stock's last stored futures reading of `day`, in the shape of fetch_oi()."""
+    m = models.OI5m
+    async with get_sessionmaker()() as session:
+        newest = (select(m.symbol, func.max(m.bucket).label("bucket")).where(m.trade_date == day)
+                  .group_by(m.symbol).subquery())
+        rows = (await session.execute(
+            select(m.symbol, m.oi, m.ltp, m.price_change_pct)
+            .join(newest, and_(m.symbol == newest.c.symbol, m.bucket == newest.c.bucket))
+        )).all()
+    return {
+        symbol: {"oi": oi, "ltp": ltp, "price_change_pct": pct, "price_change": round(ltp - ltp / (1 + pct / 100), 2)}
+        for symbol, oi, ltp, pct in rows
+    }
 
 
 # --- per-stock option-chain OI (timed snapshot module) -----------------------
@@ -2121,6 +2156,7 @@ async def latest_stock_option_oi_date(symbol: str) -> date | None:
                 .where(
                     models.StockOptionOI.symbol == symbol,
                     models.StockOptionOI.strikes.is_not(None),
+                    traded_only(models.StockOptionOI.trade_date),
                 )
                 .order_by(models.StockOptionOI.trade_date.desc())
                 .limit(1)
@@ -2325,6 +2361,7 @@ async def ensure_stock_option_oi_baseline() -> int:
                 select(func.max(models.StockOptionOI.trade_date)).where(
                     models.StockOptionOI.trade_date < today,
                     models.StockOptionOI.strikes.is_not(None),
+                    traded_only(models.StockOptionOI.trade_date),
                 )
             )
         ).scalar_one_or_none()
@@ -2445,6 +2482,7 @@ async def load_symbol_latest_candles(
                 select(func.max(models.Candle1m.trade_date)).where(
                     models.Candle1m.symbol == symbol,
                     models.Candle1m.trade_date <= on_or_before,
+                    traded_only(models.Candle1m.trade_date),
                 )
             )
         ).scalar_one_or_none()
@@ -2480,6 +2518,7 @@ async def load_prev_day_high_low(symbol: str, before: date) -> tuple[float, floa
                 select(func.max(models.Candle1m.trade_date)).where(
                     models.Candle1m.symbol == symbol,
                     models.Candle1m.trade_date < before,
+                    traded_only(models.Candle1m.trade_date),
                 )
             )
         ).scalar_one_or_none()
@@ -2546,7 +2585,8 @@ async def load_prev_session_closes(before: date) -> dict[str, float]:
     async with sm() as session:
         prev = (
             await session.execute(
-                select(func.max(models.Candle1m.trade_date)).where(models.Candle1m.trade_date < before)
+                select(func.max(models.Candle1m.trade_date)).where(
+                    models.Candle1m.trade_date < before, traded_only(models.Candle1m.trade_date))
             )
         ).scalar_one_or_none()
         if prev is None:
@@ -2571,14 +2611,13 @@ async def load_latest_session_candles() -> tuple[date | None, list[Candle]]:
     before open) still restore the last session's CZ/SP/breakout/prices instead
     of showing blank, since previous-day candles are still in the DB.
     """
-    cfg = get_settings()
-    floor = _today_ist() - timedelta(days=cfg.candle_retention_days)
+    floor = _candle_floor()
     sm = get_sessionmaker()
     async with sm() as session:
         latest = (
             await session.execute(
                 select(func.max(models.Candle1m.trade_date)).where(
-                    models.Candle1m.trade_date >= floor
+                    models.Candle1m.trade_date >= floor, traded_only(models.Candle1m.trade_date)
                 )
             )
         ).scalar_one_or_none()

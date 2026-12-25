@@ -1,5 +1,5 @@
 // Shared Indian-market session helpers. IST = Asia/Kolkata, session 09:15-15:30
-// on weekdays. Used to drive auto-refresh cadence and market-status badges.
+// on weekdays that are not an NSE holiday. Used to drive auto-refresh cadence and market-status badges.
 
 export const MARKET_OPEN_MIN = 9 * 60 + 15; // 09:15 IST
 export const MARKET_CLOSE_MIN = 15 * 60 + 40; // 15:40 IST
@@ -20,6 +20,41 @@ export function nowIST() {
   return new Date(Date.now() + IST_OFFSET_MS);
 }
 
+// NSE holidays ("2026-12-25"), as the backend sends them with /api/market-status.
+// Kept in this browser, so a page knows them before the first answer.
+const HOLIDAYS_KEY = "nse_holidays";
+let holidays = null;
+
+export function setMarketHolidays(days) {
+  if (!Array.isArray(days) || !days.length) return; // the backend has no list yet: keep ours
+  holidays = new Set(days);
+  try {
+    localStorage.setItem(HOLIDAYS_KEY, JSON.stringify(days));
+  } catch {
+    // storage is blocked: known until the page is reloaded
+  }
+}
+
+export function isMarketHoliday(date = new Date()) {
+  if (!holidays) {
+    try {
+      holidays = new Set(JSON.parse(localStorage.getItem(HOLIDAYS_KEY)) || []);
+    } catch {
+      holidays = new Set();
+    }
+  }
+  return holidays.has(new Date(date.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10));
+}
+
+// The trading day whose data the pages show, as "2026-12-24": today's from the 09:15 open on,
+// until then the last session (weekends and holidays are stepped over).
+export function latestTradingDate(now = new Date()) {
+  let day = new Date(now.getTime() - MARKET_OPEN_MIN * 60 * 1000); // before the open: still the day before
+  const weekday = () => new Date(day.getTime() + IST_OFFSET_MS).getUTCDay();
+  while (weekday() === 0 || weekday() === 6 || isMarketHoliday(day)) day = new Date(day.getTime() - 24 * 60 * 60 * 1000);
+  return new Date(day.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
 export function isMarketOpenIST(date = new Date()) {
   try {
     const parts = new Intl.DateTimeFormat("en-US", {
@@ -36,7 +71,7 @@ export function isMarketOpenIST(date = new Date()) {
     const hour = Number(get("hour")) % 24;
     const minute = Number(get("minute"));
 
-    if (weekday === "Sat" || weekday === "Sun") return false;
+    if (weekday === "Sat" || weekday === "Sun" || isMarketHoliday(date)) return false;
     const mins = hour * 60 + minute;
     return mins >= MARKET_OPEN_MIN && mins < MARKET_CLOSE_MIN;
   } catch {
@@ -72,7 +107,7 @@ export function get3MinMarketTo(date = new Date()) {
 
     const get = (type) => parts.find((p) => p.type === type)?.value;
     const weekday = get("weekday");
-    if (weekday === "Sat" || weekday === "Sun") return "15:40";
+    if (weekday === "Sat" || weekday === "Sun" || isMarketHoliday(date)) return "15:40";
 
     const hour = Number(get("hour")) % 24;
     const minute = Number(get("minute"));

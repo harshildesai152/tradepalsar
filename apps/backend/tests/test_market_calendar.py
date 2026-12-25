@@ -6,7 +6,7 @@ Payloads are shaped like the ones NSE, Upstox, BLS, BEA, the Fed and RBI really 
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -423,8 +423,66 @@ def test_the_brokers_list_fills_in_only_when_there_is_none(monkeypatch):
     assert asked == []
 
 
+def test_the_brokers_list_is_asked_again_when_ours_came_from_it(monkeypatch):
+    _nse(monkeypatch, {})
+    _pages(monkeypatch, {"upstox": _Page(data=UPSTOX)})
+    moved = {"data": [{**UPSTOX["data"][2], "date": "2026-12-28"}]}
+
+    async def the_next_day():
+        await mc.get_holidays()
+        _pages(monkeypatch, {"upstox": _Page(data=moved)})
+        await mc.HOLIDAYS.refresh()
+        return list(mc.closed_days())
+
+    assert asyncio.run(the_next_day()) == ["2026-12-28"]
+
+
 def test_holidays_say_down_when_nobody_answers(monkeypatch):
     _nse(monkeypatch, {})
     _pages(monkeypatch, {})
     rows, sources = asyncio.run(mc.get_holidays(2027))
     assert rows == [] and sources[0]["state"] == "down"
+
+
+# ── market status: a listed holiday is never "open" ────────────────────────
+
+def _status(monkeypatch, *now):
+    """GET /api/market-status at this IST time."""
+    import app.main as main
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(*now, tzinfo=tz)
+
+    with monkeypatch.context() as m:
+        m.setattr("datetime.datetime", Now)
+        m.setattr(main, "_market_status_cache", {"data": None, "expires_at": 0.0})
+        return asyncio.run(main.market_status())
+
+
+def test_a_holiday_is_not_open_while_nse_refuses_us(monkeypatch):
+    _nse(monkeypatch, {})
+    _pages(monkeypatch, {"upstox": _Page(data=UPSTOX)})
+    christmas = _status(monkeypatch, 2026, 12, 25, 11, 11)
+    assert (christmas["status"], christmas["is_trading_day"]) == ("closed", False)
+    assert christmas["holiday_name"] == "Christmas"
+    assert christmas["next_change"].startswith("2026-12-28T09:15")          # Monday
+    assert christmas["holidays"] == ["2026-11-08", "2026-12-25"]            # 19 Feb: only currency is shut
+    assert _status(monkeypatch, 2026, 12, 25, 9, 0)["status"] == "closed"   # not "pre-open"
+
+    assert _status(monkeypatch, 2026, 12, 24, 11, 0)["status"] == "open"
+    eve = _status(monkeypatch, 2026, 12, 24, 16, 0)
+    assert eve["status"] == "post-close" and eve["next_change"].startswith("2026-12-28T09:15")
+
+
+def test_a_muhurat_day_on_a_weekday_is_a_holiday(monkeypatch):
+    _nse(monkeypatch, {})
+    _pages(monkeypatch, {"upstox": _Page(data={"data": [{**UPSTOX["data"][1], "date": "2027-10-29"}]})})
+    assert _status(monkeypatch, 2027, 10, 29, 11, 0)["holiday_name"] == "Diwali Laxmi Pujan"
+
+
+def test_nse_saying_closed_is_believed_without_a_list(monkeypatch):
+    _nse(monkeypatch, {"marketStatus": {"marketState": [{"market": "Capital Market", "marketStatus": "Closed"}]}})
+    _pages(monkeypatch, {})
+    assert _status(monkeypatch, 2026, 12, 28, 11, 0)["status"] == "post-close"

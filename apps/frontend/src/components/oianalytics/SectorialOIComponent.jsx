@@ -1,5 +1,7 @@
 "use client";
+import { useFollowSession } from "@/hooks/useFollowSession";
 import { apiClient } from "@/lib/api";
+import { latestTradingDate } from "@/lib/market";
 // React is imported by name so the file also works with the classic JSX runtime.
 // eslint-disable-next-line no-unused-vars
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -448,15 +450,6 @@ const istNowMin = () => {
 };
 // Newest bucket that can exist now: 09:15-anchored 3-min grid, never past 15:30.
 const bucketNow = () => Math.min(CLOSE_MIN, Math.max(OPEN_MIN, OPEN_MIN + Math.floor((istNowMin() - OPEN_MIN) / BUCKET_MIN) * BUCKET_MIN));
-// Default trading date: today (IST), or the last weekday when the market is closed.
-// Before the 09:15 open today has no data yet, so the last session is shown in full.
-// (Exchange holidays are not known here; the date picker lets the user override.)
-const latestTradingDate = () => {
-  const d = new Date(`${todayISO()}T12:00:00Z`);
-  if (istNowMin() < OPEN_MIN) d.setUTCDate(d.getUTCDate() - 1);
-  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
-  return d.toISOString().slice(0, 10);
-};
 const daysTo = (expIso, dateIso) => {
   const [a, b, c] = expIso.split("-").map(Number);
   const [x, y, z] = dateIso.split("-").map(Number);
@@ -1683,6 +1676,8 @@ const getCurrentMarketRange = (selectedDate) => {
 export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_API_URL, intradayApiUrl = INTRADAY_API_URL } = {}) {
   const [date, setDate] = useState(latestTradingDate);
   const [range, setRange] = useState(() => getCurrentMarketRange(date));
+  const showDate = (v) => { setDate(v); setRange(getCurrentMarketRange(v)); };
+  useFollowSession(date, showDate);
   const [expList, setExpList] = useState([]); // expiries offered: only the live stored list, never placeholders
   const [expiries, setExpiries] = useState([]); // ids of the expiries included (none = all)
   const [expLoaded, setExpLoaded] = useState(false); // the OI is requested once, after the expiry list is known
@@ -1846,10 +1841,10 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
       <div className="tp-head">
         <div>
           <h1 className="tp-title">Sectorial OI</h1>
-          {asOf && <span className="tp-asof num">Data as of {new Date(asOf).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true })} IST{isLive ? "" : ` · ${date}`}</span>}
+          {asOf && <span className="tp-asof num">Data as of {new Date(asOf).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: true })} IST{isLive ? "" : ` · ${asOf.slice(0, 10)}`}</span>}
         </div>
         <div className="tp-controls">
-          <DateField value={date} onChange={(v) => { setDate(v); setRange(getCurrentMarketRange(v)); }} />
+          <DateField value={date} onChange={showDate} />
         </div>
       </div>
 

@@ -33,6 +33,8 @@ from app.core.timeframes import (
     OI_ALLOWED_INTERVALS,
     OI_BUCKET_MINUTES,
     floor_to_bucket,
+    is_trading_day,
+    session_day,
     to_ist,
 )
 from app.data.angel_one import OPT_UNDERLYING
@@ -814,6 +816,7 @@ async def _sf_day(db, trade_date) -> tuple:
     from sqlalchemy import func
 
     from app.db.models import Candle1m
+    from app.db.repository import traded_only
     from app.engine.sector_flux import closing_prices, volume_curve
 
     day = _SF_DAY.get(trade_date)
@@ -823,7 +826,8 @@ async def _sf_day(db, trade_date) -> tuple:
     avg_volume: dict[str, float] = {}
     curve = None
     prev_date = (
-        await db.execute(select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date < trade_date))
+        await db.execute(select(func.max(Candle1m.trade_date)).where(
+            Candle1m.trade_date < trade_date, traded_only(Candle1m.trade_date)))
     ).scalar_one_or_none()
     if prev_date is not None:
         late = to_ist(datetime.combine(prev_date, time(14, 0)))      # the afternoon is enough
@@ -924,10 +928,11 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
     from sqlalchemy import func
 
     from app.db.models import Candle1m
+    from app.db.repository import traded_only
     from app.engine.sector_flux import build_sector_flux, session_phase
 
     now = datetime.now(_IST)
-    today = now.date()
+    today, shown = now.date(), session_day(now)
     orch = _orch(request)
     if not orch.instruments:                          # the server has just started
         raise HTTPException(503, "The server is starting up, please wait a moment.",
@@ -944,8 +949,9 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
         else:
             # the latest session on file (weekend / before the open)
             trade_date = (
-                await db.execute(select(func.max(Candle1m.trade_date)).where(Candle1m.trade_date <= today))
-            ).scalar_one_or_none() or today
+                await db.execute(select(func.max(Candle1m.trade_date)).where(
+                    Candle1m.trade_date <= shown, traded_only(Candle1m.trade_date)))
+            ).scalar_one_or_none() or shown
 
         keep = _SF_GRID if _SF_GRID.get("trade_date") == trade_date else {}
         grid = keep.get("grid")
@@ -962,7 +968,7 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
     official = await _sf_official(request, trade_date, now, sector_of)
 
     phase = session_phase(now) if trade_date == today else "closed"
-    benchmark = _sf_benchmark(orch) if trade_date == today else None
+    benchmark = _sf_benchmark(orch) if trade_date == shown else None
     updated = orch.state.updated_at
 
     def fold() -> tuple[dict, dict]:
@@ -993,8 +999,12 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
                 "etag": f'W/"{rev}"', "gz": gz}
 
     entry = await asyncio.to_thread(fold)
-    # live: 20 s; today after the last prints (15:45): 2 min; an earlier session: 30 min
-    ttl = 1800.0 if trade_date < today else 20.0 if now.time() < time(15, 45) else 120.0
+    # live: 20 s; today after the last prints (15:45): 2 min; an earlier session: 30 min,
+    # but on a trading day only until the first candles of the new one are due
+    ttl = 20.0 if now.time() < time(15, 45) else 120.0
+    if trade_date < today:
+        to_open = (datetime.combine(today, time(9, 16)) - now.replace(tzinfo=None)).total_seconds()
+        ttl = max(20.0, min(1800.0, to_open)) if is_trading_day(today) else 1800.0
     entry["expires"] = _mono.monotonic() + ttl
     return entry
 
@@ -1069,16 +1079,13 @@ async def feed_status(request: Request):
     `source` is "websocket" normally, or "rest_fallback" when the watchdog has
     switched to REST polling because the WS stalled.
     """
-    from datetime import datetime
-
-    from app.core.timeframes import IST, MARKET_CLOSE, MARKET_OPEN
+    from app.core.timeframes import is_market_open
 
     orch = _orch(request)
     health = orch.feed_health()
     age = health["seconds_since_last_candle"]
 
-    now = datetime.now(IST)
-    market_open = now.weekday() < 5 and MARKET_OPEN <= now.time() <= MARKET_CLOSE
+    market_open = is_market_open()
     health["market_status"] = "open" if market_open else "closed"
 
     # A stale feed is only a PROBLEM during market hours. Outside hours there are
@@ -1255,11 +1262,11 @@ async def stock_candles(
                 },
             )
     else:
-        trade_date = datetime.now(_IST).date()
+        trade_date = session_day()      # the last session until the next one opens
 
-    requested_date = trade_date
+    requested_date = trade_date if date else datetime.now(_IST).date()
     candles = await load_symbol_day_candles(symbol, trade_date)
-    is_previous_session = False
+    is_previous_session = trade_date != requested_date
     # Only the default "today" view falls back; an explicit ?date= stays strict.
     if not candles and not date:
         session_date, candles = await load_symbol_latest_candles(symbol, trade_date)

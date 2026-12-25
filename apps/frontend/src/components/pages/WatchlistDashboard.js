@@ -363,7 +363,7 @@ export function WatchlistDashboard() {
   useEffect(() => {
     const sync = () => setMarketOpen(isMarketOpenIST());
     sync();
-    const id = setInterval(sync, 30000);
+    const id = setInterval(sync, 2000); // the holiday list can arrive just after the page opens
     return () => clearInterval(id);
   }, []);
 

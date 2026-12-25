@@ -15,7 +15,7 @@ import time as _time
 from datetime import datetime
 
 from app.api.payloads import build_board_prices
-from app.core.timeframes import IST, is_market_open
+from app.core.timeframes import IST, is_market_open, session_day
 
 logger = logging.getLogger(__name__)
 
@@ -53,17 +53,17 @@ class BoardFeed:
             await self.manager.broadcast(frame)
 
     async def keep_previous_closes(self, now: datetime) -> None:
-        book, mono = self.orch.prev_closes, _time.monotonic()
-        if book.day != now.date():
+        book, mono, day = self.orch.prev_closes, _time.monotonic(), session_day(now)
+        if book.day != day:
             if mono < self._next_db:
                 return
             self._next_db = mono + DB_RETRY_SECONDS
-            official, stored = await self._read(now.date()) if self.persistence else ({}, {})
-            book.start_day(now.date(), official, stored)
+            official, stored = await self._read(day) if self.persistence else ({}, {})
+            book.start_day(day, official, stored)
             self._saved = dict(official)
             self._next_db = 0.0
             logger.info("breakout board: previous closes for %s: %d from the exchange, %d stored",
-                        now.date(), len(official), len(stored))
+                        day, len(official), len(stored))
         reader = getattr(self.source, "live_stock_quotes", None)
         if reader is None or mono < self._next_quotes:
             return
@@ -76,7 +76,7 @@ class BoardFeed:
 
             self._next_db = mono + DB_RETRY_SECONDS
             snapshot = dict(book.official)
-            await set_system_setting(f"{PREV_CLOSE_KEY}{now.date().isoformat()}", json.dumps(snapshot))
+            await set_system_setting(f"{PREV_CLOSE_KEY}{day.isoformat()}", json.dumps(snapshot))
             self._saved = snapshot
             await prune_system_settings(PREV_CLOSE_KEY, days=8)
 

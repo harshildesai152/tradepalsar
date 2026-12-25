@@ -2,7 +2,7 @@
 
 // The IST clock the OI Analytics page follows.
 import { useMemo, useSyncExternalStore } from "react";
-import { MARKET_CLOSE_MIN, get3MinMarketTo, isMarketOpenIST } from "@/lib/market";
+import { MARKET_CLOSE_MIN, get3MinMarketTo, isMarketHoliday, isMarketOpenIST } from "@/lib/market";
 
 const everySecond = (onTick) => {
   const id = setInterval(onTick, 1000);
@@ -36,7 +36,8 @@ export const useNowSeconds = () =>
 export function isSettlingIST() {
   const t = istWall();
   const mins = t.getUTCHours() * 60 + t.getUTCMinutes();
-  return t.getUTCDay() >= 1 && t.getUTCDay() <= 5 && mins >= MARKET_CLOSE_MIN && mins < MARKET_CLOSE_MIN + 70;
+  return t.getUTCDay() >= 1 && t.getUTCDay() <= 5 && !isMarketHoliday()
+    && mins >= MARKET_CLOSE_MIN && mins < MARKET_CLOSE_MIN + 70;
 }
 
 /** "2026-12-23" -> "23 Dec" */

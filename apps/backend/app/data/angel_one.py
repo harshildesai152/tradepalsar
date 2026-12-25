@@ -32,7 +32,7 @@ from pathlib import Path
 import httpx
 
 from app.core.config import get_settings
-from app.core.timeframes import IST, MARKET_CLOSE, MARKET_OPEN
+from app.core.timeframes import IST, MARKET_CLOSE, MARKET_OPEN, holidays, is_trading_day
 from app.data.angel_pool import AngelAccountPool, is_rate_limited
 from app.data.angel_ws import (
     EXCH_BSE_CM,
@@ -174,6 +174,12 @@ def _trade_time(tick: dict) -> datetime | None:
     return None
 
 
+def _holiday_trade(tick: dict) -> bool:
+    """A trade of today although today is a listed holiday?"""
+    at = _trade_time(tick) if tick.get("last_traded_timestamp") else None
+    return at is not None and at.date() == datetime.now(IST).date() and at.date() in holidays()
+
+
 class AngelOneDataSource:
     def __init__(self, sector_map_file: str = SECTOR_MAP_FILE) -> None:
         self.settings = get_settings()
@@ -212,6 +218,8 @@ class AngelOneDataSource:
         self.failed_candle_fetches: list[tuple] = []
         # (gap start, gap end) windows with no stock price ticks; see _on_tick.
         self.ws_gaps: list[tuple] = []
+        # Stocks seen trading on a listed holiday: main.py then corrects the list.
+        self.holiday_trades: set[str] = set()
         self._last_price_tick_at = None
         # Option / futures-OI packets waiting to be decoded; see _on_packet.
         self._latest_packets = LatestPackets()
@@ -1904,7 +1912,9 @@ class AngelOneDataSource:
             if minute_start is None:
                 minute_start = datetime.now(IST).replace(second=0, microsecond=0)
             t = minute_start.time()
-            if minute_start.weekday() >= 5 or not (MARKET_OPEN <= t <= MARKET_CLOSE):
+            if not is_trading_day(minute_start.date()) or not (MARKET_OPEN <= t <= MARKET_CLOSE):
+                if _holiday_trade(tick):
+                    self.holiday_trades.add(symbol)
                 continue
 
             # Use the day-open as the baseline when this is the first tick for

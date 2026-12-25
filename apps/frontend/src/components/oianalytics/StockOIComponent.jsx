@@ -1,5 +1,7 @@
 "use client";
+import { useFollowSession } from "@/hooks/useFollowSession";
 import { apiClient } from "@/lib/api";
+import { latestTradingDate } from "@/lib/market";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 /* ==========================================================================
@@ -92,14 +94,6 @@ function getInitialMarketRange() {
 const FINAL_BY_MIN = 17 * 60, POST_CLOSE_POLL_MS = 5 * 60_000;
 // Trading date as YYYY-MM-DD in IST.
 const istISO = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(d);
-// Default date: today, stepping back over Saturday / Sunday (exchange holidays are not known here).
-// Before the 09:15 open today has no data yet, so the last session is shown in full.
-function latestTradingDate() {
-  const d = new Date(`${istISO()}T12:00:00Z`);
-  if (istMinutes(new Date()) < OPEN_MIN) d.setUTCDate(d.getUTCDate() - 1);
-  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
-  return d.toISOString().slice(0, 10);
-}
 const hashStr = (s) => [...s].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261);
 
 // TEST DATA ONLY. Build-up / unwinding are cumulative through the day, so any range gives the OI added or removed
@@ -1493,6 +1487,7 @@ export default function StockOI() {
     const r = v === istISO() ? getInitialMarketRange() : FULL;
     setSel(r); setApplied(r);
   };
+  useFollowSession(date, pickDate);
   const expReady = req && exp && exp.symbol === req.symbol ? exp : null;
   const expChosen = expReady ? (expReady.chosen.length ? expReady.chosen : null) : undefined; // undefined = not loaded yet, null = no filter
   const expKey = expChosen === undefined ? "x" : expChosen === null ? "all" : expChosen.join(",");

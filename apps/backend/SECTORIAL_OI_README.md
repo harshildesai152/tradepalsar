@@ -21,7 +21,7 @@ This module provides real-time and historical Open Interest (OI) analytics aggre
   at startup for the last two sessions). `stock_option_oi_baseline.source` says
   which one is stored (`nse_bhavcopy` / `angel_close`).
 * The previous close is used only if it was captured on the **previous trading
-  session** (weekends and `NSE_HOLIDAYS` skipped). A missed close (Dec 4 2026) used
+  session** (weekends and NSE holidays skipped). A missed close (Dec 4 2026) used
   to make the next day silently compare against an older close; now the first
   snapshot of the day is used and the API reports `baselineSource: "first_snapshot"`.
 * Bias: LONG if put% - call% >= 1 pp and sector price >= +0.15 %; SHORT if
@@ -29,7 +29,8 @@ This module provides real-time and historical Open Interest (OI) analytics aggre
 
 ## Endpoints
 All endpoints accept query parameters:
-- `date`: `YYYY-MM-DD` IST (defaults to today in IST)
+- `date`: `YYYY-MM-DD` IST (defaults to the newest session: today from 09:15 on; on a
+  weekend, a holiday or before the open the last one. A date without trading gives the session before it)
 - `from`: `HH:MM` (default `09:15`)
 - `to`: `HH:MM` (default and maximum `15:30`)
 - `expiries`: Comma-separated list of expiry dates (`YYYY-MM-DD,YYYY-MM-DD`)

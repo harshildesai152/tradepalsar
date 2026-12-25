@@ -28,6 +28,7 @@ from app.core.timeframes import (
     IST,
     MARKET_CLOSE,
     Timeframe,
+    session_day,
 )
 from app.engine.aggregator import SymbolCandleBook
 from app.engine.breakout_filter import build_breakout_filter
@@ -384,7 +385,7 @@ class Orchestrator:
         """
         from app.engine.sp_live import SLOT_COUNT, SRC_BROKER, SRC_EXCHANGE, slot_close
 
-        today = now.astimezone(IST).date()
+        today = session_day(now)
         out: dict[str, tuple] = {}
         for inst in self.instruments:
             sym = inst.symbol
@@ -411,7 +412,8 @@ class Orchestrator:
                 # takes the slot saved in the morning if the feed reached 10:15.
                 live = self.sp_tracker.live(sym)
                 passed = live is not None and live[4] >= slot_close(today, i)
-                over = now.astimezone(IST).time() > MARKET_CLOSE and not (r.get("stale") or [True])[-1]
+                over = ((today != now.astimezone(IST).date() or now.astimezone(IST).time() > MARKET_CLOSE)
+                        and not (r.get("stale") or [True])[-1])
                 if not passed and not over:
                     continue
             zone = (slot[1], slot[2], slot[3])  # (o, h, l, c) -> high, low, close
@@ -516,13 +518,13 @@ class Orchestrator:
     def _scan_breakouts(self) -> bool:
         """Refresh state.breakout_filter; True when the set of breaks moved."""
         before = self._last_breaks
-        first_today = self.state.breakout_scan_date != datetime.now(IST).date()
         triples = [
             (inst.symbol, inst.sector, self._sector_is_bearish.get(inst.sector, False))
             for inst in self.instruments
         ]
         now = datetime.now(IST)
-        today = now.date()
+        today = session_day(now)        # closed: the last session's breaks stay on the board
+        first_today = self.state.breakout_scan_date != today
         self.state.breakout_filter = build_breakout_filter(
             triples,
             self.books,

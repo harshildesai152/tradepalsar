@@ -10,6 +10,7 @@
    ===================================================================== */
 import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { StockLogo } from "@/components/ui/StockLogo";
+import { isMarketHoliday } from "@/lib/market";
 
 const TFS = ["5M", "10M", "15M", "30M", "1H"];
 // REGULAR mode: 12 columns, 09:20 to 10:15; each is the 5M candle ending at that time
@@ -650,7 +651,7 @@ export function SpStructureBoard({ data, error, loading, updatedAt, theme = "lig
   // the clock runs in India time whatever the viewer's time zone is
   const [sec, setSec] = useState(istSeconds);
   useEffect(() => { const id = setInterval(() => setSec(istSeconds()), 1000); return () => clearInterval(id); }, []);
-  const weekend = [0, 6].includes(new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay());
+  const weekend = [0, 6].includes(new Date(Date.now() + 5.5 * 3600 * 1000).getUTCDay()) || isMarketHoliday();
 
   // heavy derivation only when a new API body arrives (deferred so the clock never waits on the tables)
   const shownData = useDeferredValue(data);

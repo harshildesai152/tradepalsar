@@ -19,7 +19,7 @@ import time as _mono
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 
-from app.core.timeframes import IST, MARKET_OPEN, to_ist
+from app.core.timeframes import IST, MARKET_OPEN, is_trading_day, to_ist
 from app.db import repository
 from app.engine.oi_buildup import SLOTS, ChainDay, fingerprint, label, slot_of, to_json
 
@@ -120,7 +120,7 @@ async def record_prev_closes(source, indices) -> None:
     now = datetime.now(IST)
     if not (hasattr(source, "index_day_closes") and MARKET_OPEN <= now.time() < _CLOSE_FIELD_END):
         return
-    saved = await _saved_closes(now.date())
+    saved = await saved_closes(now.date())
     changed = False
     for index in indices:
         got = source.index_day_closes(index)
@@ -258,7 +258,7 @@ def _state(c: _Chain, now: datetime, live: tuple | None) -> tuple[str, datetime 
         return "no_data", None
     at = live[3] if live else min(now, _slot_time(c.day, max(0, c.data.last)))
     if c.day != now.date():
-        return ("pre_open" if now.weekday() < 5 and now.time() < MARKET_OPEN else "previous"), at
+        return ("pre_open" if is_trading_day(now.date()) and now.time() < MARKET_OPEN else "previous"), at
     if now.time() >= _LIVE_END:
         return "closed", at
     return ("live" if (now - at).total_seconds() <= _DELAYED_S else "delayed"), at
@@ -268,7 +268,7 @@ def _next_poll(now: datetime, waiting: bool) -> int:
     """Seconds until the page should ask again."""
     if waiting:
         return 6                                     # just past the API's 5 s response cache
-    if now.weekday() < 5:
+    if is_trading_day(now.date()):
         if MARKET_OPEN <= now.time() < _LIVE_END:
             return 10
         if _LIVE_END <= now.time() < _FINAL_END:
@@ -317,7 +317,7 @@ async def _read_futures(source, c: _Chain, day: date) -> None:
             "expiry": q.get("expiry"),
         }
         if c.prev.get("futures") is None:
-            saved = (await _saved_closes(day)).get(c.index) or {}
+            saved = (await saved_closes(day)).get(c.index) or {}
             close = (saved.get("fut") or {}).get(str(q.get("expiry") or "").upper())
             if not close and day == now.date() and now.time() < _CLOSE_FIELD_END:
                 close = q.get("prev_close")
@@ -334,7 +334,7 @@ async def _spot_prev_close(source, c: _Chain) -> None:
     """The index's previous close: kept from the day's quotes, else our own last stored spot."""
     try:
         now = datetime.now(IST)
-        close = ((await _saved_closes(c.day)).get(c.index) or {}).get("spot")
+        close = ((await saved_closes(c.day)).get(c.index) or {}).get("spot")
         if not close and c.day == now.date() and now.time() < _CLOSE_FIELD_END and hasattr(source, "index_day_closes"):
             close = source.index_day_closes(c.index)["spot"]
         close = close or await repository.last_index_spot(c.index, c.day)
@@ -344,7 +344,7 @@ async def _spot_prev_close(source, c: _Chain) -> None:
         logger.exception("OI build-up: previous close of %s unavailable", c.index)
 
 
-async def _saved_closes(day: date) -> dict:
+async def saved_closes(day: date) -> dict:
     saved = _closes.get(day)
     if saved is None:
         stored = await repository.get_system_setting(f"oibprev:{day.isoformat()}", "")

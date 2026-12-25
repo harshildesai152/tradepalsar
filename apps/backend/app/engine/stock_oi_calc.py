@@ -77,14 +77,15 @@ def strike_changes(end: dict, start: dict, side: str) -> tuple[float, float]:
 
 
 def _holidays() -> frozenset[date]:
-    """NSE trading holidays from settings (NSE_HOLIDAYS=2026-12-25,...). Empty if unset."""
+    """NSE trading holidays: the published list and those of the settings (NSE_HOLIDAYS=2026-12-25,...)."""
     try:
         from app.core.config import get_settings
+        from app.core.timeframes import holidays
 
+        out = set(holidays())
         raw = getattr(get_settings(), "nse_holidays", "") or ""
     except Exception:  # engine stays usable without the app config (tests, scripts)
         return frozenset()
-    out = set()
     for part in raw.split(","):
         part = part.strip()
         if part:

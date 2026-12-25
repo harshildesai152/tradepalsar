@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.core.timeframes import SP_PANEL_WINDOW_END, SP_PANEL_WINDOW_START, to_ist
+from app.core.timeframes import SP_PANEL_WINDOW_END, SP_PANEL_WINDOW_START, is_trading_day, session_day, to_ist
 from app.db.models import BreakoutEvent
 from app.db.session import get_sessionmaker
 
@@ -206,16 +206,17 @@ def _board_price(orch, symbol: str, today) -> tuple[float | None, float | None]:
 def board_status(orch, now: datetime) -> dict:
     """What the page needs to say honestly how live it is.
 
+    - ``trade_date`` the session on the board: today's from the open on, until then the last one
     - ``phase``    pre | open | auction | closed (exchange session, IST)
-    - ``as_of``    time of the newest price in the engine, today; None before the first
+    - ``as_of``    time of that session's newest price in the engine; None before the first
     - ``delay_s``  how far that is behind the clock; only while trading runs
     - ``judged``   stocks the scan has really looked at, of ``tracked``
     """
     from app.engine.sector_flux import session_phase
 
     now = now.astimezone(_IST)
-    today = now.date()
-    phase = session_phase(now) if now.weekday() < 5 else "closed"
+    today = session_day(now)
+    phase = session_phase(now) if is_trading_day(now.date()) else "closed"
     as_of = orch.last_candle_at if orch.feed_source == "rest_fallback" else orch.sp_tracker.feed_last
     if as_of is None or as_of.astimezone(_IST).date() != today:
         # nothing live yet (just restarted): the newest stored minute
@@ -268,7 +269,7 @@ async def build_stocks_payload(orch, sector: str | None = None) -> dict:
     # Today's breakout / breakdown events, live engine first (see
     # _breakout_maps for why the DB alone is not enough).
     now = datetime.now(_IST)
-    today = now.date()
+    today = session_day(now)
     breakout_by_sym, breakdown_by_sym, panel_by_sym = await _breakout_maps(orch, today)
 
     wanted = sector.upper() if sector else None
@@ -343,6 +344,9 @@ def cz_status(orch, now: datetime) -> dict:
     days = [e.formation_time for evts in list(orch.state.cz_events.values()) for e in evts[:1]]
     status = board_status(orch, now)
     status.pop("judged")
+    today = now.astimezone(_IST).date().isoformat()
+    if status["trade_date"] != today:       # the page then names the day of the zones, not a time
+        status.update(trade_date=today, as_of=None)
     return {
         **status,
         "ready": not orch.restoring and bool(orch.instruments),
