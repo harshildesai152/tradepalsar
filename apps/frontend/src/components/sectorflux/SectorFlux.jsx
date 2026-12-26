@@ -252,8 +252,6 @@ const SectorFluxBoard = (() => {
      onRetry       called when the user presses Retry
      replayMs      milliseconds per bar while "Replay day" plays (default 1000, i.e. one
                    new bar every second, like a live market; use 300 for a fast replay)
-     marketClosed  true after the close (the "Go to live" button then says "Go to close"); also
-                   assumed automatically once the 15:30 reading is in the data
    An empty `data` array shows a "no data yet" card.
    Bar size, sort, view and the sector list choice are remembered in the browser.
 
@@ -692,7 +690,7 @@ const loadPrefs = () => { try { return JSON.parse(localStorage.getItem(PREF_KEY)
 const savePrefs = (p) => { try { localStorage.setItem(PREF_KEY, JSON.stringify(p)); } catch { /* storage unavailable */ } };
 const SORTS = ["chg", "perf"];
 
-function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChange, syncCursor }) {
+function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
   const [prefs] = useState(loadPrefs);
   const sectors = useMemo(() => {
     const base = (data ?? buildMock()).map((s) => ({ ...s, series: s.series.slice(0, TIMES.length) }));
@@ -705,7 +703,6 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
     }));
   }, [data]);
   const latest = Math.max(...sectors.map((s) => s.series.length)) - 1;
-  const marketClosed = closedProp || latest >= LAST;
   const [cursor, setCursor] = useState(latest);
   const [sort, setSort] = useState(SORTS.includes(prefs.sort) ? prefs.sort : "chg");
   const [view, setView] = useState(["grid", "heat"].includes(prefs.view) ? prefs.view : "table");
@@ -837,7 +834,6 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
 
   const cols = [0, 1, 2, 3, 4].map((k) => cursor - (4 - k) * tf);
   const sel = open && rows.find((r) => r.name === open);
-  const isLive = cursor === latest;
   const win = Math.max(6, tf);
   const [toneW, toneT] = toneOf(adv, dec, rows.length);
   const inn = rotIn(rows), out = rotOut(rows);
@@ -953,8 +949,7 @@ function SectorScopeInner({ data, marketClosed: closedProp, replayMs, onTimeChan
           </div>
           </div>
           <div className="dact">
-            {(from > 0 || cursor < latest) && <button className="btn" onClick={() => { setPlaying(false); setFrom(0); setCursor(latest); }}>Full day</button>}
-            {!isLive && <button className="btn live" onClick={() => { setCursor(latest); setPlaying(false); }}>{marketClosed ? "Go to close" : "Go to live"}</button>}
+            {(from > 0 || cursor < latest) && <button className="btn" title={`Back to the whole day, ${TIMES[0]} to ${TIMES[latest]}`} onClick={() => { setPlaying(false); setFrom(0); setCursor(latest); }}>Full day</button>}
             <button className="btn go" onClick={() => { if (cursor >= latest) setCursor(Math.min(latest, from + tf)); setPlaying((p) => !p); }}>{playing ? "Pause replay" : "Replay day"}</button>
           </div>
         </div>
@@ -1018,7 +1013,7 @@ function Shell({ children }) {
   return <div className="ss"><style>{css}</style>{children}</div>;
 }
 
-function SectorScope({ data, loading = false, error = null, onRetry, marketClosed = false, replayMs = 1000, onTimeChange, syncCursor }) {
+function SectorScope({ data, loading = false, error = null, onRetry, replayMs = 1000, onTimeChange, syncCursor }) {
   if (loading) {
     return (
       <Shell>
@@ -1052,7 +1047,7 @@ function SectorScope({ data, loading = false, error = null, onRetry, marketClose
       </Shell>
     );
   }
-  return <SectorScopeInner data={data} marketClosed={marketClosed} replayMs={replayMs} onTimeChange={onTimeChange} syncCursor={syncCursor} />;
+  return <SectorScopeInner data={data} replayMs={replayMs} onTimeChange={onTimeChange} syncCursor={syncCursor} />;
 }
 
 /* ───────── styles ───────── */
@@ -1213,7 +1208,7 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .tfsw{background:var(--pn2);border-radius:12px;padding:3px;height:40px;align-items:center}
 .rng2{font-size:13px;color:var(--ink-2)}.rng2 i{font-style:normal}.rng2 select{height:40px;padding:0 10px}
 .btn{height:40px;border:1px solid var(--line);background:var(--card);border-radius:10px;padding:0 16px;font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:8px}
-.btn.go{background:var(--acc);border-color:var(--acc);color:var(--on)}.btn.live{color:var(--up);border-color:var(--upl);background:var(--upt)}
+.btn.go{background:var(--acc);border-color:var(--acc);color:var(--on)}
 .lnk{border:0;background:none;color:var(--acc);font-weight:600;font-size:13px;padding:0 4px}.date input{height:40px;padding:0 12px}
 .tl2{position:relative;padding:38px 0 22px}
 .bub{position:absolute;top:6px;transform:translateX(-50%);font:700 12.5px 'IBM Plex Mono',monospace;padding:5px 10px;border-radius:8px;pointer-events:none;white-space:nowrap;z-index:5}
@@ -4343,7 +4338,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, f
 
         {/* ---------- the original Sector Flux board ---------- */}
         <div className="sx-flux">
-          <SectorFluxBoard data={fluxData} marketClosed={closed} replayMs={replayMs} onTimeChange={onFluxTime} />
+          <SectorFluxBoard data={fluxData} replayMs={replayMs} onTimeChange={onFluxTime} />
         </div>
       </div>
 
