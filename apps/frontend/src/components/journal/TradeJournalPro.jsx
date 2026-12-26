@@ -2091,14 +2091,13 @@ const pctText = (v) => (Number.isInteger(v) ? v : Math.round(v * 10) / 10) + "%"
 
 /* symbols whose logo file has another name: written without the dash or &, or renamed on the exchange */
 const LOGO_FILE = { BAJAJAUTO: "BAJAJ-AUTO", MM: "M&M", GVTD: "GVT&D", NAMINDIA: "NAM-INDIA", TATAMOTORS: "TMPV", ZOMATO: "ETERNAL", LTIM: "LTM" };
-/* No company logo to show. Indices have none; the files of the four stocks show something else (PNB: another
-   institute, BIOCON: a photo of a building). Take a stock off this list once its file in public/logos is right. */
-const NO_LOGO = /^(NIFTY|BANK$|BANKNIFTY|FINNIFTY|FIN$|MIDCP|MIDCAP|SENSEX|BANKEX|PNB$|BIOCON$|BRITANNIA$|PATANJALI$)/;
+/* No company logo to show: indices have none. */
+const NO_LOGO = /^(NIFTY|BANK$|BANKNIFTY|FINNIFTY|FIN$|MIDCP|MIDCAP|SENSEX|BANKEX)/;
 /* "HAL 4500 CE", "HAL-EQ", "HAL26DEC4500CE" -> "HAL"; "" when there is no logo */
 function logoOf(symbol) {
   const bare = (w) => (w || "").replace(/[^A-Z0-9]/g, "");
   const words = String(symbol || "").trim().toUpperCase().split(/\s+/);
-  const m = words[0].match(/^([A-Z&-]+?)\d{2}(?:[A-Z]{3}|[1-9OND]\d{2}).*(?:CE|PE|FUT)$/);
+  const m = words[0].match(/^(360ONE|[A-Z&-]+?)\d{2}(?:[A-Z]{3}|[1-9OND]\d{2}).*(?:CE|PE|FUT)$/);
   const one = m ? m[1] : words[0].replace(/-(EQ|BE)$/, "");
   const name = LOGO_FILE[bare(one) + bare(words[1])] || LOGO_FILE[bare(one)] || one;
   return name.length < 2 || NO_LOGO.test(name) ? "" : name;

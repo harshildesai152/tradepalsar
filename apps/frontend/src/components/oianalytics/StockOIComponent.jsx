@@ -42,8 +42,8 @@ const OPEN_MIN = 9 * 60 + 15, CLOSE_MIN = 15 * 60 + 30; // OI session 09:15 - 15
 const BUCKET_MIN = 1; // rows are stamped with the IST minute their quotes arrived (focused stock: every minute)
 const PRESETS = [[5, "Last 5 mins"], [10, "Last 10 mins"], [15, "Last 15 mins"], [30, "Last 30 mins"], [60, "Last 1 Hr"], [120, "Last 2 Hrs"], [180, "Last 3 Hrs"]];
 const FULL = { preset: "full" };
-// Logo for each symbol, e.g. "https://your-cdn.com/logos/{symbol}.png". Leave null to show the coloured symbol badge.
-const STOCK_LOGO_URL = null;
+// Logo for each symbol: the same files as on every other page. A symbol without a file shows the coloured symbol badge.
+const STOCK_LOGO_URL = "/logos/{symbol}.png";
 const stockLogo = (symbol) => (STOCK_LOGO_URL ? STOCK_LOGO_URL.replace("{symbol}", encodeURIComponent(symbol)) : null);
 const POLL_MS = 30_000;        // the stock open here is refreshed every minute by the backend; check twice a minute
 const DEMO_AUTO_ANALYSE = true; // preview only: loads RELIANCE on open. Set false for production (loads only after ANALYSE).

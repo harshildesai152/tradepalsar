@@ -20,6 +20,7 @@ import {
   isUsableDay, istDay, istTime, relativeTime, shortDay,
 } from "@/components/news/format";
 import { SectorLogo } from "@/components/ui/SectorLogo";
+import { StockLogo } from "@/components/ui/StockLogo";
 import { rowsOf, sourcesOf, useCalendar, useNews, useNow, usePrices } from "@/components/news/useNewsData";
 
 const PAGE_SIZE = 12;
@@ -62,6 +63,15 @@ function Icon({ name, className = "h-4 w-4", width = 2 }) {
     </svg>
   );
 }
+
+/* the calendar also lists small companies that have no logo file: a plain building stands in for theirs */
+const NO_LOGO = (
+  <span aria-hidden="true" className="flex h-6 w-6 shrink-0 min-[1360px]:h-7 min-[1360px]:w-7 items-center justify-center rounded-full border border-border bg-secondary text-muted-foreground">
+    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 21V5a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v16M15 9h3a2 2 0 0 1 2 2v10M2 21h20M8 7h3M8 11h3M8 15h3" />
+    </svg>
+  </span>
+);
 
 function Chip({ className = "", children }) {
   return (
@@ -277,13 +287,18 @@ function RowCells({ kind, row, quote }) {
     return (
       <>
         <td className="px-4 py-4">
-          <p className={name}>{row.stock_name}</p>
-          {(row.sector || row.liquid) && (
-            <p className={`${sub} flex items-center gap-1.5`}>
-              {row.sector && <SectorLogo name={row.sector} className="h-4 w-4 shrink-0" />}
-              {[row.sector, row.liquid && "F&O"].filter(Boolean).join(" · ")}
-            </p>
-          )}
+          <div className="flex items-center gap-2 min-[1360px]:gap-2.5">
+            <StockLogo key={row.symbol} symbol={row.symbol} size="md" className="min-[1360px]:h-7 min-[1360px]:w-7" fallback={NO_LOGO} />
+            <div className="min-w-0">
+              <p className={name}>{row.stock_name}</p>
+              {(row.sector || row.liquid) && (
+                <p className={`${sub} flex items-center gap-1.5`}>
+                  {row.sector && <SectorLogo name={row.sector} className="h-4 w-4 shrink-0" />}
+                  {[row.sector, row.liquid && "F&O"].filter(Boolean).join(" · ")}
+                </p>
+              )}
+            </div>
+          </div>
         </td>
         <td className="px-4 py-4"><Chip className={eventStyle(row.event)}>{row.event}</Chip></td>
         <td className="whitespace-nowrap px-4 py-4 text-right"><PriceCell quote={quote} /></td>
@@ -724,7 +739,7 @@ function NewsCard({ story, now, grid, expanded, onToggle }) {
 
   const sentiment = <Chip className={SENTIMENT_STYLE[mood]}>{mood}</Chip>;
   const symbols = (story.symbols || []).slice(0, 3).map((sym) => (
-    <Chip key={sym} className="border-primary/25 bg-primary/10 text-primary">{sym}</Chip>
+    <Chip key={sym} className="gap-1 border-primary/25 bg-primary/10 pl-1 text-primary"><StockLogo symbol={sym} size="xs" />{sym}</Chip>
   ));
   const more = long && (
     <button type="button" onClick={onToggle} aria-expanded={expanded} className={link}>

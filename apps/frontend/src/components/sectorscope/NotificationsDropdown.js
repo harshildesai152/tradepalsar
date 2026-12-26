@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { apiGet } from "@/lib/api";
+import { StockLogo } from "@/components/ui/StockLogo";
 
 // Notifications are driven by the real active-signal feed. No fabricated
 // tips, hardcoded CMPs, or fake "LIVE" badges: if the API has no signals the
@@ -143,8 +144,10 @@ export function NotificationsDropdown({ onClose }) {
                     </div>
 
                     {/* Title Action Stock */}
-                    <div className="text-emerald-600 dark:text-emerald-400 font-extrabold text-xs mt-1 tracking-tight">
-                      {notif.tip.action} {notif.tip.stock}
+                    <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-extrabold text-xs mt-1 tracking-tight">
+                      {notif.tip.action}
+                      <StockLogo symbol={notif.tip.stock} size="xs" />
+                      {notif.tip.stock}
                     </div>
 
                     {/* Entry / target levels list (no fabricated LIVE badge) */}
