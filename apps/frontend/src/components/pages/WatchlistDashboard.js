@@ -9,6 +9,7 @@ import { useWatchlistStore } from "@/store/useWatchlistStore";
 import { pollInterval, isMarketOpenIST } from "@/lib/market";
 import { useISTClock } from "@/hooks/useISTClock";
 import { StockLogo } from "@/components/ui/StockLogo";
+import { SectorLogo } from "@/components/ui/SectorLogo";
 import { usePolling } from "@/components/tradesharing/shared";
 
 // ---------- Subcomponents (unchanged) ----------
@@ -18,64 +19,33 @@ import { usePolling } from "@/components/tradesharing/shared";
 // Buckets and colours follow the groupings the Sector Scope page already uses,
 // so a stock reads the same colour on both screens. "IT" is matched as a whole
 // word: a substring test also hits CAPITAL, FINANCIAL and REALITY.
-function sectorMeta(sector) {
+function sectorTone(sector) {
   const n = (sector || "").toUpperCase().trim();
   const has = (...keys) => keys.some(k => n.includes(k));
-  if (!n) return { kind: "none", tone: "bg-secondary text-muted-foreground border-border/70" };
+  if (!n) return "bg-secondary text-muted-foreground border-border/70";
   if (has("BANK"))
-    return { kind: "bank", tone: "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:border-indigo-500/25" };
+    return "bg-indigo-500/10 text-indigo-600 border-indigo-500/20 dark:bg-indigo-500/15 dark:text-indigo-400 dark:border-indigo-500/25";
   if (has("FINANC", "NBFC", "INSUR", "CAP MARKET"))
-    return { kind: "finance", tone: "bg-purple-500/10 text-purple-600 border-purple-500/20 dark:bg-purple-500/15 dark:text-purple-400 dark:border-purple-500/25" };
+    return "bg-purple-500/10 text-purple-600 border-purple-500/20 dark:bg-purple-500/15 dark:text-purple-400 dark:border-purple-500/25";
   if (n === "IT" || n.startsWith("IT ") || has("TECH", "SOFTW", "INFOTECH"))
-    return { kind: "tech", tone: "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:bg-blue-500/15 dark:text-blue-400 dark:border-blue-500/25" };
+    return "bg-blue-500/10 text-blue-600 border-blue-500/20 dark:bg-blue-500/15 dark:text-blue-400 dark:border-blue-500/25";
   if (has("AUTO", "TYRE"))
-    return { kind: "auto", tone: "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/25" };
+    return "bg-rose-500/10 text-rose-600 border-rose-500/20 dark:bg-rose-500/15 dark:text-rose-400 dark:border-rose-500/25";
   if (has("METAL", "MINING", "STEEL"))
-    return { kind: "metal", tone: "bg-teal-500/10 text-teal-600 border-teal-500/20 dark:bg-teal-500/15 dark:text-teal-400 dark:border-teal-500/25" };
+    return "bg-teal-500/10 text-teal-600 border-teal-500/20 dark:bg-teal-500/15 dark:text-teal-400 dark:border-teal-500/25";
   if (has("PHARMA", "HEALTH", "HOSPITAL"))
-    return { kind: "pharma", tone: "bg-sky-500/10 text-sky-600 border-sky-500/20 dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/25" };
+    return "bg-sky-500/10 text-sky-600 border-sky-500/20 dark:bg-sky-500/15 dark:text-sky-400 dark:border-sky-500/25";
   if (has("FMCG", "CONSUM", "FOOD", "RETAIL", "DURABLES"))
-    return { kind: "consumer", tone: "bg-yellow-500/10 text-yellow-700 border-yellow-500/20 dark:bg-yellow-500/15 dark:text-yellow-400 dark:border-yellow-500/25" };
+    return "bg-yellow-500/10 text-yellow-700 border-yellow-500/20 dark:bg-yellow-500/15 dark:text-yellow-400 dark:border-yellow-500/25";
   if (has("POWER", "ENERGY", "OIL", "GAS"))
-    return { kind: "energy", tone: "bg-orange-500/10 text-orange-600 border-orange-500/20 dark:bg-orange-500/15 dark:text-orange-400 dark:border-orange-500/25" };
+    return "bg-orange-500/10 text-orange-600 border-orange-500/20 dark:bg-orange-500/15 dark:text-orange-400 dark:border-orange-500/25";
   if (has("TELECOM", "MEDIA", "ENTERTAIN"))
-    return { kind: "telecom", tone: "bg-fuchsia-500/10 text-fuchsia-600 border-fuchsia-500/20 dark:bg-fuchsia-500/15 dark:text-fuchsia-400 dark:border-fuchsia-500/25" };
+    return "bg-fuchsia-500/10 text-fuchsia-600 border-fuchsia-500/20 dark:bg-fuchsia-500/15 dark:text-fuchsia-400 dark:border-fuchsia-500/25";
   if (has("CHEM", "FERT"))
-    return { kind: "chem", tone: "bg-lime-500/10 text-lime-700 border-lime-500/20 dark:bg-lime-500/15 dark:text-lime-400 dark:border-lime-500/25" };
+    return "bg-lime-500/10 text-lime-700 border-lime-500/20 dark:bg-lime-500/15 dark:text-lime-400 dark:border-lime-500/25";
   if (has("CAPGOODS", "CAPITAL GOODS", "INFRA", "REALTY", "CEMENT", "CONSTRUCT", "ENGINEER", "DEFENCE"))
-    return { kind: "industry", tone: "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/25" };
-  return { kind: "other", tone: "bg-slate-500/10 text-slate-600 border-slate-500/20 dark:bg-slate-500/15 dark:text-slate-400 dark:border-slate-500/25" };
-}
-
-function SectorIcon({ kind, className = "w-3 h-3" }) {
-  const p = { fill: "none", viewBox: "0 0 24 24", stroke: "currentColor", strokeWidth: 2.2,
-              strokeLinecap: "round", strokeLinejoin: "round", className };
-  switch (kind) {
-    case "bank":
-      return <svg {...p}><path d="M3 10l9-6 9 6" /><path d="M5 10v9m5-9v9m4-9v9m5-9v9" /><path d="M3 20h18" /></svg>;
-    case "finance":
-      return <svg {...p}><path d="M4 19V9m5 10V5m5 14v-7m5 7V8" /><path d="M3 21h18" /></svg>;
-    case "tech":
-      return <svg {...p}><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8m-4-4v4" /></svg>;
-    case "auto":
-      return <svg {...p}><path d="M5 17h14M4 17v-4l2-5h12l2 5v4" /><circle cx="7.5" cy="17.5" r="1.5" /><circle cx="16.5" cy="17.5" r="1.5" /></svg>;
-    case "metal":
-      return <svg {...p}><path d="M3 8l9-4 9 4-9 4-9-4z" /><path d="M3 12l9 4 9-4M3 16l9 4 9-4" /></svg>;
-    case "pharma":
-      return <svg {...p}><rect x="3" y="7" width="18" height="12" rx="3" /><path d="M12 10v6m-3-3h6" /></svg>;
-    case "consumer":
-      return <svg {...p}><path d="M3 4h2l2.4 11.2A2 2 0 009.3 17h7.6a2 2 0 002-1.6L20 8H6" /><circle cx="10" cy="20" r="1" /><circle cx="18" cy="20" r="1" /></svg>;
-    case "energy":
-      return <svg {...p}><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>;
-    case "telecom":
-      return <svg {...p}><path d="M12 18v3" /><path d="M8.5 14.5a5 5 0 017 0" /><path d="M5.5 11.5a9 9 0 0113 0" /><circle cx="12" cy="18" r="0.6" /></svg>;
-    case "chem":
-      return <svg {...p}><path d="M9 3v6L4.5 17A2 2 0 006.3 20h11.4a2 2 0 001.8-3L15 9V3" /><path d="M8 3h8M7.5 14h9" /></svg>;
-    case "industry":
-      return <svg {...p}><path d="M3 20h18" /><path d="M4 20V9l5 3V9l5 3V9l5 3v8" /><path d="M9 20v-3m6 3v-3" /></svg>;
-    default:
-      return <svg {...p}><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M9 7h2m3 0h1M9 11h2m3 0h1M9 15h6" /></svg>;
-  }
+    return "bg-amber-500/10 text-amber-600 border-amber-500/20 dark:bg-amber-500/15 dark:text-amber-400 dark:border-amber-500/25";
+  return "bg-slate-500/10 text-slate-600 border-slate-500/20 dark:bg-slate-500/15 dark:text-slate-400 dark:border-slate-500/25";
 }
 
 // A compact, fixed-height pill. The previous badge was a stacked `flex` block,
@@ -83,17 +53,17 @@ function SectorIcon({ kind, className = "w-3 h-3" }) {
 // sector cells rendered as one huge lozenge per row instead of a tidy column.
 function SectorBadge({ sector, className }) {
   const label = (sector || "").toUpperCase().trim();
-  const { kind, tone } = sectorMeta(label);
   return (
     <span
       title={label || "Sector not set"}
       className={cn(
-        "inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[9px] font-black uppercase tracking-wider leading-none",
-        tone,
+        // 18px logo + 1px above and below: the badge keeps the 22px height it had with the old icon
+        "inline-flex w-fit max-w-full items-center gap-[5px] rounded-lg border py-px pl-0.5 pr-2 text-[9px] font-black uppercase tracking-wider leading-none",
+        sectorTone(label),
         className
       )}
     >
-      <SectorIcon kind={kind} className="w-3 h-3 shrink-0" />
+      <SectorLogo name={label} className="w-[18px] h-[18px] shrink-0" />
       <span className="truncate">{label || "—"}</span>
     </span>
   );

@@ -10,6 +10,7 @@
    ===================================================================== */
 import { createContext, memo, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { StockLogo } from "@/components/ui/StockLogo";
+import { SectorLogo } from "@/components/ui/SectorLogo";
 import { isMarketHoliday } from "@/lib/market";
 
 const TFS = ["5M", "10M", "15M", "30M", "1H"];
@@ -586,9 +587,12 @@ const SectorView = memo(function SectorView({ mode, stocks, sectorChg, sectors, 
         {bySector.map((s) => {
           const on = sel.includes(s), ch = sectorChg[s];
           return (
-            <button key={s} onClick={() => toggleSector(s)} aria-pressed={on} title={s} style={{ border: 0, cursor: "pointer", fontFamily: font, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3, minWidth: 0, padding: "8px 6px", borderRadius: 14, background: on ? C.acc : C.soft, boxShadow: on ? "0 3px 10px #4f46e544" : "none", transition: "background .15s" }}>
-              <span style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11, fontWeight: 700, letterSpacing: 0.4, color: on ? "#e3e1ff" : C.mute }}>{s}</span>
-              <span style={{ fontSize: 14, fontWeight: 800, fontVariantNumeric: "tabular-nums", color: on ? "#fff" : ch == null ? C.mute : Math.round(ch * 100) >= 0 ? C.g : C.r }}>{pct(ch)}</span>
+            <button key={s} onClick={() => toggleSector(s)} aria-pressed={on} title={s} style={{ border: 0, cursor: "pointer", fontFamily: font, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, minWidth: 0, padding: "8px 6px", borderRadius: 14, background: on ? C.acc : C.soft, boxShadow: on ? "0 3px 10px #4f46e544" : "none", transition: "background .15s" }}>
+              <SectorLogo name={s} className="w-[26px] h-[26px] shrink-0" />
+              <span style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 3, minWidth: 0 }}>
+                <span style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 11, fontWeight: 700, letterSpacing: 0.4, color: on ? "#e3e1ff" : C.mute }}>{s}</span>
+                <span style={{ fontSize: 14, fontWeight: 800, fontVariantNumeric: "tabular-nums", color: on ? "#fff" : ch == null ? C.mute : Math.round(ch * 100) >= 0 ? C.g : C.r }}>{pct(ch)}</span>
+              </span>
             </button>
           );
         })}

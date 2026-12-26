@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { cn } from "@/lib/utils";
+import { SectorLogo } from "@/components/ui/SectorLogo";
 import { Sidebar } from "@/components/ui/Sidebar";
 import { Header } from "@/components/sectorscope/Header";
 import { TipChat } from "@/components/ui/TipChat";
@@ -46,142 +47,6 @@ const CHIP_TONE = {
 // Fixed on purpose: a scale derived from the rows in view would redraw every
 // bar whenever a filter changed, so the same zone would look different.
 const RANGE_BAR_FULL_PCT = 4;
-
-// Icon per sector. Sectors absent here still render with SectorIcon's default
-// glyph, so a new sector from the backend never breaks the row.
-const SECTOR_ICONS = {
-  IT: "laptop",
-  FMCG: "cart",
-  PHARMA: "pill",
-  METAL: "warehouse",
-  CAPGOODS: "warehouse",
-  BANKING: "bank",
-  FINANCE: "bank",
-  "CAP MARKET": "signal",
-  AUTO: "car",
-  ENERGY: "lightning",
-  POWER: "lightning",
-  REALTY: "building",
-  INFRA: "building",
-  DURABLES: "bag",
-  RETAIL: "bag",
-  DEFENCE: "shield",
-  TELECOM: "signal",
-  CHEMICAL: "flask",
-};
-
-// Helper component to render sector icons
-function SectorIcon({ type, className = "w-4 h-4" }) {
-  switch (type) {
-    case "laptop":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-          <line x1="8" y1="21" x2="16" y2="21" />
-          <line x1="12" y1="17" x2="12" y2="21" />
-        </svg>
-      );
-    case "cart":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <circle cx="9" cy="21" r="1" />
-          <circle cx="20" cy="21" r="1" />
-          <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
-        </svg>
-      );
-    case "pill":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" style={{ transform: "rotate(45deg)" }}>
-          <rect x="5" y="10" width="14" height="4" rx="2" />
-          <line x1="12" y1="10" x2="12" y2="14" />
-        </svg>
-      );
-    case "warehouse":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <path d="M3 21h18M3 10l9-7 9 7v11H3V10z" />
-          <path d="M9 21v-8h6v8" />
-        </svg>
-      );
-    case "bank":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <path d="M3 22h18M6 18v-7M10 18v-7M14 18v-7M18 18v-7M3 11l9-7 9 7" />
-        </svg>
-      );
-    case "car":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <rect x="1" y="10" width="22" height="8" rx="2" />
-          <path d="M4 10l2-6h12l2 6" />
-          <circle cx="6" cy="18" r="2" />
-          <circle cx="18" cy="18" r="2" />
-        </svg>
-      );
-    case "lightning":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-        </svg>
-      );
-    case "building":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <rect x="4" y="2" width="16" height="20" rx="2" ry="2" />
-          <line x1="9" y1="22" x2="9" y2="16" />
-          <line x1="9" y1="16" x2="15" y2="16" />
-          <line x1="15" y1="16" x2="15" y2="22" />
-          <line x1="9" y1="6" x2="9.01" y2="6" />
-          <line x1="15" y1="6" x2="15.01" y2="6" />
-          <line x1="9" y1="11" x2="9.01" y2="11" />
-          <line x1="15" y1="11" x2="15.01" y2="11" />
-        </svg>
-      );
-    case "bag":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" />
-          <line x1="3" y1="6" x2="21" y2="6" />
-          <path d="M16 10a4 4 0 0 1-8 0" />
-        </svg>
-      );
-    case "signal":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M2 20h.01M7 20v-4M12 20v-8M17 20V8M22 4v16" />
-        </svg>
-      );
-    case "layers":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <polygon points="12 2 2 7 12 12 22 7 12 2" />
-          <polyline points="2 17 12 22 22 17" />
-          <polyline points="2 12 12 17 22 12" />
-        </svg>
-      );
-    case "shield":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M12 3l7 3v5c0 4.6-2.9 8.4-7 10-4.1-1.6-7-5.4-7-10V6l7-3z" />
-        </svg>
-      );
-    case "flask":
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-          <path d="M9 2h6M10 2v6.5L4.5 19A2 2 0 0 0 6.3 22h11.4a2 2 0 0 0 1.8-3L14 8.5V2" />
-          <path d="M7 15h10" />
-        </svg>
-      );
-    default:
-      return (
-        <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-          <circle cx="12" cy="12" r="1" />
-          <circle cx="5" cy="12" r="1" />
-          <circle cx="19" cy="12" r="1" />
-        </svg>
-      );
-  }
-}
 
 // Vector stock logo renderer
 function StockLogo({ symbol, size = "md" }) {
@@ -640,7 +505,6 @@ export function ConsolidationZoneScannerDashboard() {
         id,
         name: id,
         count: sectorCounts[id] || 0,
-        icon: SECTOR_ICONS[id],
       })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
     [sectorIds, sectorCounts]
   );
@@ -827,13 +691,7 @@ export function ConsolidationZoneScannerDashboard() {
                         )}
                       >
                         <span className="flex items-center gap-2 min-w-0">
-                          <SectorIcon
-                            type={sector.icon}
-                            className={cn(
-                              "w-4 h-4 shrink-0",
-                              isSelected ? "text-primary" : "text-muted-foreground"
-                            )}
-                          />
+                          <SectorLogo name={sector.id} className="w-5 h-5 shrink-0" />
                           <span
                             className={cn(
                               "flex-1 truncate text-[11px] font-bold uppercase tracking-tight",

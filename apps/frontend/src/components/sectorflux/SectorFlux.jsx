@@ -2,11 +2,12 @@
 
 import React, { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { StockLogo } from "@/components/ui/StockLogo";
+import { SectorLogo } from "@/components/ui/SectorLogo";
 
 /* =====================================================================
    SECTOR FLUX · Sector Scope & Stocks (merged page)
    NSE India intraday sector performance + the stocks inside every sector.
-   Single file; besides React 18+ it only uses the app's shared StockLogo.
+   Single file; besides React 18+ it only uses the app's shared StockLogo and SectorLogo.
 
    Layout (top to bottom)
      header              title, market status, IST clock, Auto / Light / Dark theme
@@ -193,7 +194,7 @@ function normalize(data) {
 /* ------------------------------ sector performance cards ------------------------------ */
 
 /* Font Awesome Free 6 icons (CC BY 4.0, fontawesome.com) as inline SVG, so the cards need no icon stylesheet */
-const FA = {"trend":["0 0 576 512","M384 160c-17.7 0-32-14.3-32-32s14.3-32 32-32l160 0c17.7 0 32 14.3 32 32l0 160c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-82.7L342.6 374.6c-12.5 12.5-32.8 12.5-45.3 0L192 269.3 54.6 406.6c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3l160-160c12.5-12.5 32.8-12.5 45.3 0L320 306.7 466.7 160 384 160z"],"shield":["0 0 512 512","M256 0c4.6 0 9.2 1 13.4 2.9L457.7 82.8c22 9.3 38.4 31 38.3 57.2c-.5 99.2-41.3 280.7-213.6 363.2c-16.7 8-36.1 8-52.8 0C57.3 420.7 16.5 239.2 16 140c-.1-26.2 16.3-47.9 38.3-57.2L242.7 2.9C246.8 1 251.4 0 256 0zm0 66.8l0 378.1C394 378 431.1 230.1 432 141.4L256 66.8s0 0 0 0z"],"tv":["0 0 640 512","M64 64l0 288 512 0 0-288L64 64zM0 64C0 28.7 28.7 0 64 0L576 0c35.3 0 64 28.7 64 64l0 288c0 35.3-28.7 64-64 64L64 416c-35.3 0-64-28.7-64-64L0 64zM128 448l384 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-384 0c-17.7 0-32-14.3-32-32s14.3-32 32-32z"],"chart":["0 0 512 512","M32 32c17.7 0 32 14.3 32 32l0 336c0 8.8 7.2 16 16 16l400 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L80 480c-44.2 0-80-35.8-80-80L0 64C0 46.3 14.3 32 32 32zM160 224c17.7 0 32 14.3 32 32l0 64c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-64c0-17.7 14.3-32 32-32zm128-64l0 160c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-160c0-17.7 14.3-32 32-32s32 14.3 32 32zm64 32c17.7 0 32 14.3 32 32l0 96c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-96c0-17.7 14.3-32 32-32zM480 96l0 224c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-224c0-17.7 14.3-32 32-32s32 14.3 32 32z"],"sort":["0 0 576 512","M151.6 469.6C145.5 476.2 137 480 128 480s-17.5-3.8-23.6-10.4l-88-96c-11.9-13-11.1-33.3 2-45.2s33.3-11.1 45.2 2L96 365.7 96 64c0-17.7 14.3-32 32-32s32 14.3 32 32l0 301.7 32.4-35.4c11.9-13 32.2-13.9 45.2-2s13.9 32.2 2 45.2l-88 96zM320 480c-17.7 0-32-14.3-32-32s14.3-32 32-32l32 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-32 0zm0-128c-17.7 0-32-14.3-32-32s14.3-32 32-32l96 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-96 0zm0-128c-17.7 0-32-14.3-32-32s14.3-32 32-32l160 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-160 0zm0-128c-17.7 0-32-14.3-32-32s14.3-32 32-32l224 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L320 96z"],"clock":["0 0 512 512","M464 256A208 208 0 1 1 48 256a208 208 0 1 1 416 0zM0 256a256 256 0 1 0 512 0A256 256 0 1 0 0 256zM232 120l0 136c0 8 4 15.5 10.7 20l96 64c11 7.4 25.9 4.4 33.3-6.7s4.4-25.9-6.7-33.3L280 243.2 280 120c0-13.3-10.7-24-24-24s-24 10.7-24 24z"],"desktop":["0 0 576 512","M64 0C28.7 0 0 28.7 0 64L0 352c0 35.3 28.7 64 64 64l176 0-10.7 32L160 448c-17.7 0-32 14.3-32 32s14.3 32 32 32l256 0c17.7 0 32-14.3 32-32s-14.3-32-32-32l-69.3 0L336 416l176 0c35.3 0 64-28.7 64-64l0-288c0-35.3-28.7-64-64-64L64 0zM512 64l0 224L64 288 64 64l448 0z"],"flask":["0 0 448 512","M288 0L160 0 128 0C110.3 0 96 14.3 96 32s14.3 32 32 32l0 132.8c0 11.8-3.3 23.5-9.5 33.5L10.3 406.2C3.6 417.2 0 429.7 0 442.6C0 480.9 31.1 512 69.4 512l309.2 0c38.3 0 69.4-31.1 69.4-69.4c0-12.8-3.6-25.4-10.3-36.4L329.5 230.4c-6.2-10.1-9.5-21.7-9.5-33.5L320 64c17.7 0 32-14.3 32-32s-14.3-32-32-32L288 0zM192 196.8L192 64l64 0 0 132.8c0 23.7 6.6 46.9 19 67.1L309.5 320l-171 0L173 263.9c12.4-20.2 19-43.4 19-67.1z"],"cart":["0 0 576 512","M0 24C0 10.7 10.7 0 24 0L69.5 0c22 0 41.5 12.8 50.6 32l411 0c26.3 0 45.5 25 38.6 50.4l-41 152.3c-8.5 31.4-37 53.3-69.5 53.3l-288.5 0 5.4 28.5c2.2 11.3 12.1 19.5 23.6 19.5L488 336c13.3 0 24 10.7 24 24s-10.7 24-24 24l-288.3 0c-34.6 0-64.3-24.6-70.7-58.5L77.4 54.5c-.7-3.8-4-6.5-7.9-6.5L24 48C10.7 48 0 37.3 0 24zM128 464a48 48 0 1 1 96 0 48 48 0 1 1 -96 0zm336-48a48 48 0 1 1 0 96 48 48 0 1 1 0-96z"],"bolt":["0 0 448 512","M349.4 44.6c5.9-13.7 1.5-29.7-10.6-38.5s-28.6-8-39.9 1.8l-256 224c-10 8.8-13.6 22.9-8.9 35.3S50.7 288 64 288l111.5 0L98.6 467.4c-5.9 13.7-1.5 29.7 10.6 38.5s28.6 8 39.9-1.8l256-224c10-8.8 13.6-22.9 8.9-35.3s-16.6-20.7-30-20.7l-111.5 0L349.4 44.6z"],"building":["0 0 384 512","M48 0C21.5 0 0 21.5 0 48L0 464c0 26.5 21.5 48 48 48l96 0 0-80c0-26.5 21.5-48 48-48s48 21.5 48 48l0 80 96 0c26.5 0 48-21.5 48-48l0-416c0-26.5-21.5-48-48-48L48 0zM64 240c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32zm112-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16zm80 16c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32zM80 96l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16zm80 16c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32zM272 96l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16z"],"landmark":["0 0 512 512","M240.1 4.2c9.8-5.6 21.9-5.6 31.8 0l171.8 98.1L448 104l0 .9 47.9 27.4c12.6 7.2 18.8 22 15.1 36s-16.4 23.8-30.9 23.8L32 192c-14.5 0-27.2-9.8-30.9-23.8s2.5-28.8 15.1-36L64 104.9l0-.9 4.4-1.6L240.1 4.2zM64 224l64 0 0 192 40 0 0-192 64 0 0 192 48 0 0-192 64 0 0 192 40 0 0-192 64 0 0 196.3c.6 .3 1.2 .7 1.8 1.1l48 32c11.7 7.8 17 22.4 12.9 35.9S494.1 512 480 512L32 512c-14.1 0-26.5-9.2-30.6-22.7s1.1-28.1 12.9-35.9l48-32c.6-.4 1.2-.7 1.8-1.1L64 224z"],"car":["0 0 512 512","M135.2 117.4L109.1 192l293.8 0-26.1-74.6C372.3 104.6 360.2 96 346.6 96L165.4 96c-13.6 0-25.7 8.6-30.2 21.4zM39.6 196.8L74.8 96.3C88.3 57.8 124.6 32 165.4 32l181.2 0c40.8 0 77.1 25.8 90.6 64.3l35.2 100.5c23.2 9.6 39.6 32.5 39.6 59.2l0 144 0 48c0 17.7-14.3 32-32 32l-32 0c-17.7 0-32-14.3-32-32l0-48L96 400l0 48c0 17.7-14.3 32-32 32l-32 0c-17.7 0-32-14.3-32-32l0-48L0 256c0-26.7 16.4-49.6 39.6-59.2zM128 288a32 32 0 1 0 -64 0 32 32 0 1 0 64 0zm288 32a32 32 0 1 0 0-64 32 32 0 1 0 0 64z"],"gear":["0 0 512 512","M495.9 166.6c3.2 8.7 .5 18.4-6.4 24.6l-43.3 39.4c1.1 8.3 1.7 16.8 1.7 25.4s-.6 17.1-1.7 25.4l43.3 39.4c6.9 6.2 9.6 15.9 6.4 24.6c-4.4 11.9-9.7 23.3-15.8 34.3l-4.7 8.1c-6.6 11-14 21.4-22.1 31.2c-5.9 7.2-15.7 9.6-24.5 6.8l-55.7-17.7c-13.4 10.3-28.2 18.9-44 25.4l-12.5 57.1c-2 9.1-9 16.3-18.2 17.8c-13.8 2.3-28 3.5-42.5 3.5s-28.7-1.2-42.5-3.5c-9.2-1.5-16.2-8.7-18.2-17.8l-12.5-57.1c-15.8-6.5-30.6-15.1-44-25.4L83.1 425.9c-8.8 2.8-18.6 .3-24.5-6.8c-8.1-9.8-15.5-20.2-22.1-31.2l-4.7-8.1c-6.1-11-11.4-22.4-15.8-34.3c-3.2-8.7-.5-18.4 6.4-24.6l43.3-39.4C64.6 273.1 64 264.6 64 256s.6-17.1 1.7-25.4L22.4 191.2c-6.9-6.2-9.6-15.9-6.4-24.6c4.4-11.9 9.7-23.3 15.8-34.3l4.7-8.1c6.6-11 14-21.4 22.1-31.2c5.9-7.2 15.7-9.6 24.5-6.8l55.7 17.7c13.4-10.3 28.2-18.9 44-25.4l12.5-57.1c2-9.1 9-16.3 18.2-17.8C227.3 1.2 241.5 0 256 0s28.7 1.2 42.5 3.5c9.2 1.5 16.2 8.7 18.2 17.8l12.5 57.1c15.8 6.5 30.6 15.1 44 25.4l55.7-17.7c8.8-2.8 18.6-.3 24.5 6.8c8.1 9.8 15.5 20.2 22.1 31.2l4.7 8.1c6.1 11 11.4 22.4 15.8 34.3zM256 336a80 80 0 1 0 0-160 80 80 0 1 0 0 160z"],"industry":["0 0 576 512","M64 32C46.3 32 32 46.3 32 64l0 240 0 48 0 80c0 26.5 21.5 48 48 48l416 0c26.5 0 48-21.5 48-48l0-128 0-151.8c0-18.2-19.4-29.7-35.4-21.1L352 215.4l0-63.2c0-18.2-19.4-29.7-35.4-21.1L160 215.4 160 64c0-17.7-14.3-32-32-32L64 32z"],"tower":["0 0 576 512","M80.3 44C69.8 69.9 64 98.2 64 128s5.8 58.1 16.3 84c6.6 16.4-1.3 35-17.7 41.7s-35-1.3-41.7-17.7C7.4 202.6 0 166.1 0 128S7.4 53.4 20.9 20C27.6 3.6 46.2-4.3 62.6 2.3S86.9 27.6 80.3 44zM555.1 20C568.6 53.4 576 89.9 576 128s-7.4 74.6-20.9 108c-6.6 16.4-25.3 24.3-41.7 17.7S489.1 228.4 495.7 212c10.5-25.9 16.3-54.2 16.3-84s-5.8-58.1-16.3-84C489.1 27.6 497 9 513.4 2.3s35 1.3 41.7 17.7zM352 128c0 23.7-12.9 44.4-32 55.4L320 480c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-296.6c-19.1-11.1-32-31.7-32-55.4c0-35.3 28.7-64 64-64s64 28.7 64 64zM170.6 76.8C163.8 92.4 160 109.7 160 128s3.8 35.6 10.6 51.2c7.1 16.2-.3 35.1-16.5 42.1s-35.1-.3-42.1-16.5c-10.3-23.6-16-49.6-16-76.8s5.7-53.2 16-76.8c7.1-16.2 25.9-23.6 42.1-16.5s23.6 25.9 16.5 42.1zM464 51.2c10.3 23.6 16 49.6 16 76.8s-5.7 53.2-16 76.8c-7.1 16.2-25.9 23.6-42.1 16.5s-23.6-25.9-16.5-42.1c6.8-15.6 10.6-32.9 10.6-51.2s-3.8-35.6-10.6-51.2c-7.1-16.2 .3-35.1 16.5-42.1s35.1 .3 42.1 16.5z"],"droplet":["0 0 384 512","M192 512C86 512 0 426 0 320C0 228.8 130.2 57.7 166.6 11.7C172.6 4.2 181.5 0 191.1 0l1.8 0c9.6 0 18.5 4.2 24.5 11.7C253.8 57.7 384 228.8 384 320c0 106-86 192-192 192zM96 336c0-8.8-7.2-16-16-16s-16 7.2-16 16c0 61.9 50.1 112 112 112c8.8 0 16-7.2 16-16s-7.2-16-16-16c-44.2 0-80-35.8-80-80z"],"pills":["0 0 576 512","M112 96c-26.5 0-48 21.5-48 48l0 112 96 0 0-112c0-26.5-21.5-48-48-48zM0 144C0 82.1 50.1 32 112 32s112 50.1 112 112l0 224c0 61.9-50.1 112-112 112S0 429.9 0 368L0 144zM554.9 399.4c-7.1 12.3-23.7 13.1-33.8 3.1L333.5 214.9c-10-10-9.3-26.7 3.1-33.8C360 167.7 387.1 160 416 160c88.4 0 160 71.6 160 160c0 28.9-7.7 56-21.1 79.4zm-59.5 59.5C472 472.3 444.9 480 416 480c-88.4 0-160-71.6-160-160c0-28.9 7.7-56 21.1-79.4c7.1-12.3 23.7-13.1 33.8-3.1L498.5 425.1c10 10 9.3 26.7-3.1 33.8z"],"bag":["0 0 448 512","M160 112c0-35.3 28.7-64 64-64s64 28.7 64 64l0 48-128 0 0-48zm-48 48l-64 0c-26.5 0-48 21.5-48 48L0 416c0 53 43 96 96 96l256 0c53 0 96-43 96-96l0-208c0-26.5-21.5-48-48-48l-64 0 0-48C336 50.1 285.9 0 224 0S112 50.1 112 112l0 48zm24 48a24 24 0 1 1 0 48 24 24 0 1 1 0-48zm152 24a24 24 0 1 1 48 0 24 24 0 1 1 -48 0z"],"share":["0 0 448 512","M352 224c53 0 96-43 96-96s-43-96-96-96s-96 43-96 96c0 4 .2 8 .7 11.9l-94.1 47C145.4 170.2 121.9 160 96 160c-53 0-96 43-96 96s43 96 96 96c25.9 0 49.4-10.2 66.6-26.9l94.1 47c-.5 3.9-.7 7.8-.7 11.9c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-25.9 0-49.4 10.2-66.6 26.9l-94.1-47c.5-3.9 .7-7.8 .7-11.9s-.2-8-.7-11.9l94.1-47C302.6 213.8 326.1 224 352 224z"],"road":["0 0 576 512","M256 32l-74.8 0c-27.1 0-51.3 17.1-60.3 42.6L3.1 407.2C1.1 413 0 419.2 0 425.4C0 455.5 24.5 480 54.6 480L256 480l0-64c0-17.7 14.3-32 32-32s32 14.3 32 32l0 64 201.4 0c30.2 0 54.6-24.5 54.6-54.6c0-6.2-1.1-12.4-3.1-18.2L455.1 74.6C446 49.1 421.9 32 394.8 32L320 32l0 64c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-64zm64 192l0 64c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-64c0-17.7 14.3-32 32-32s32 14.3 32 32z"],"city":["0 0 640 512","M480 48c0-26.5-21.5-48-48-48L336 0c-26.5 0-48 21.5-48 48l0 48-64 0 0-72c0-13.3-10.7-24-24-24s-24 10.7-24 24l0 72-64 0 0-72c0-13.3-10.7-24-24-24S64 10.7 64 24l0 72L48 96C21.5 96 0 117.5 0 144l0 96L0 464c0 26.5 21.5 48 48 48l256 0 32 0 96 0 160 0c26.5 0 48-21.5 48-48l0-224c0-26.5-21.5-48-48-48l-112 0 0-144zm96 320l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16zM240 416l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16zM128 400c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32zM560 256c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0zM256 176l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16zM112 160c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0zM256 304c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32zM112 320l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16zm304-48l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16zM400 64c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0zm16 112l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16z"],"cubes":["0 0 576 512","M290.8 48.6l78.4 29.7L288 109.5 206.8 78.3l78.4-29.7c1.8-.7 3.8-.7 5.7 0zM136 92.5l0 112.2c-1.3 .4-2.6 .8-3.9 1.3l-96 36.4C14.4 250.6 0 271.5 0 294.7L0 413.9c0 22.2 13.1 42.3 33.5 51.3l96 42.2c14.4 6.3 30.7 6.3 45.1 0L288 457.5l113.5 49.9c14.4 6.3 30.7 6.3 45.1 0l96-42.2c20.3-8.9 33.5-29.1 33.5-51.3l0-119.1c0-23.3-14.4-44.1-36.1-52.4l-96-36.4c-1.3-.5-2.6-.9-3.9-1.3l0-112.2c0-23.3-14.4-44.1-36.1-52.4l-96-36.4c-12.8-4.8-26.9-4.8-39.7 0l-96 36.4C150.4 48.4 136 69.3 136 92.5zM392 210.6l-82.4 31.2 0-89.2L392 121l0 89.6zM154.8 250.9l78.4 29.7L152 311.7 70.8 280.6l78.4-29.7c1.8-.7 3.8-.7 5.7 0zm18.8 204.4l0-100.5L256 323.2l0 95.9-82.4 36.2zM421.2 250.9c1.8-.7 3.8-.7 5.7 0l78.4 29.7L424 311.7l-81.2-31.1 78.4-29.7zM523.2 421.2l-77.6 34.1 0-100.5L528 323.2l0 90.7c0 3.2-1.9 6-4.8 7.3z"],"chip":["0 0 512 512","M176 24c0-13.3-10.7-24-24-24s-24 10.7-24 24l0 40c-35.3 0-64 28.7-64 64l-40 0c-13.3 0-24 10.7-24 24s10.7 24 24 24l40 0 0 56-40 0c-13.3 0-24 10.7-24 24s10.7 24 24 24l40 0 0 56-40 0c-13.3 0-24 10.7-24 24s10.7 24 24 24l40 0c0 35.3 28.7 64 64 64l0 40c0 13.3 10.7 24 24 24s24-10.7 24-24l0-40 56 0 0 40c0 13.3 10.7 24 24 24s24-10.7 24-24l0-40 56 0 0 40c0 13.3 10.7 24 24 24s24-10.7 24-24l0-40c35.3 0 64-28.7 64-64l40 0c13.3 0 24-10.7 24-24s-10.7-24-24-24l-40 0 0-56 40 0c13.3 0 24-10.7 24-24s-10.7-24-24-24l-40 0 0-56 40 0c13.3 0 24-10.7 24-24s-10.7-24-24-24l-40 0c0-35.3-28.7-64-64-64l0-40c0-13.3-10.7-24-24-24s-24 10.7-24 24l0 40-56 0 0-40c0-13.3-10.7-24-24-24s-24 10.7-24 24l0 40-56 0 0-40zM160 128l192 0c17.7 0 32 14.3 32 32l0 192c0 17.7-14.3 32-32 32l-192 0c-17.7 0-32-14.3-32-32l0-192c0-17.7 14.3-32 32-32zm192 32l-192 0 0 192 192 0 0-192z"],"up":["0 0 384 512","M214.6 41.4c-12.5-12.5-32.8-12.5-45.3 0l-160 160c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L160 141.2 160 448c0 17.7 14.3 32 32 32s32-14.3 32-32l0-306.7L329.4 246.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3l-160-160z"],"down":["0 0 384 512","M169.4 470.6c12.5 12.5 32.8 12.5 45.3 0l160-160c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L224 370.8 224 64c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 306.7L54.6 265.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l160 160z"],"info":["0 0 512 512","M256 512A256 256 0 1 0 256 0a256 256 0 1 0 0 512zm0-384c13.3 0 24 10.7 24 24l0 112c0 13.3-10.7 24-24 24s-24-10.7-24-24l0-112c0-13.3 10.7-24 24-24zM224 352a32 32 0 1 1 64 0 32 32 0 1 1 -64 0z"],"layers":["0 0 576 512","M264.5 5.2c14.9-6.9 32.1-6.9 47 0l218.6 101c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L45.9 149.8C37.4 145.8 32 137.3 32 128s5.4-17.9 13.9-21.8L264.5 5.2zM476.9 209.6l53.2 24.6c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L45.9 277.8C37.4 273.8 32 265.3 32 256s5.4-17.9 13.9-21.8l53.2-24.6 152 70.2c23.4 10.8 50.4 10.8 73.8 0l152-70.2zm-152 198.2l152-70.2 53.2 24.6c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L45.9 405.8C37.4 401.8 32 393.3 32 384s5.4-17.9 13.9-21.8l53.2-24.6 152 70.2c23.4 10.8 50.4 10.8 73.8 0z"]};
+const FA = {"chart":["0 0 512 512","M32 32c17.7 0 32 14.3 32 32l0 336c0 8.8 7.2 16 16 16l400 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L80 480c-44.2 0-80-35.8-80-80L0 64C0 46.3 14.3 32 32 32zM160 224c17.7 0 32 14.3 32 32l0 64c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-64c0-17.7 14.3-32 32-32zm128-64l0 160c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-160c0-17.7 14.3-32 32-32s32 14.3 32 32zm64 32c17.7 0 32 14.3 32 32l0 96c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-96c0-17.7 14.3-32 32-32zM480 96l0 224c0 17.7-14.3 32-32 32s-32-14.3-32-32l0-224c0-17.7 14.3-32 32-32s32 14.3 32 32z"],"sort":["0 0 576 512","M151.6 469.6C145.5 476.2 137 480 128 480s-17.5-3.8-23.6-10.4l-88-96c-11.9-13-11.1-33.3 2-45.2s33.3-11.1 45.2 2L96 365.7 96 64c0-17.7 14.3-32 32-32s32 14.3 32 32l0 301.7 32.4-35.4c11.9-13 32.2-13.9 45.2-2s13.9 32.2 2 45.2l-88 96zM320 480c-17.7 0-32-14.3-32-32s14.3-32 32-32l32 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-32 0zm0-128c-17.7 0-32-14.3-32-32s14.3-32 32-32l96 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-96 0zm0-128c-17.7 0-32-14.3-32-32s14.3-32 32-32l160 0c17.7 0 32 14.3 32 32s-14.3 32-32 32l-160 0zm0-128c-17.7 0-32-14.3-32-32s14.3-32 32-32l224 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L320 96z"],"clock":["0 0 512 512","M464 256A208 208 0 1 1 48 256a208 208 0 1 1 416 0zM0 256a256 256 0 1 0 512 0A256 256 0 1 0 0 256zM232 120l0 136c0 8 4 15.5 10.7 20l96 64c11 7.4 25.9 4.4 33.3-6.7s4.4-25.9-6.7-33.3L280 243.2 280 120c0-13.3-10.7-24-24-24s-24 10.7-24 24z"],"pills":["0 0 576 512","M112 96c-26.5 0-48 21.5-48 48l0 112 96 0 0-112c0-26.5-21.5-48-48-48zM0 144C0 82.1 50.1 32 112 32s112 50.1 112 112l0 224c0 61.9-50.1 112-112 112S0 429.9 0 368L0 144zM554.9 399.4c-7.1 12.3-23.7 13.1-33.8 3.1L333.5 214.9c-10-10-9.3-26.7 3.1-33.8C360 167.7 387.1 160 416 160c88.4 0 160 71.6 160 160c0 28.9-7.7 56-21.1 79.4zm-59.5 59.5C472 472.3 444.9 480 416 480c-88.4 0-160-71.6-160-160c0-28.9 7.7-56 21.1-79.4c7.1-12.3 23.7-13.1 33.8-3.1L498.5 425.1c10 10 9.3 26.7-3.1 33.8z"],"city":["0 0 640 512","M480 48c0-26.5-21.5-48-48-48L336 0c-26.5 0-48 21.5-48 48l0 48-64 0 0-72c0-13.3-10.7-24-24-24s-24 10.7-24 24l0 72-64 0 0-72c0-13.3-10.7-24-24-24S64 10.7 64 24l0 72L48 96C21.5 96 0 117.5 0 144l0 96L0 464c0 26.5 21.5 48 48 48l256 0 32 0 96 0 160 0c26.5 0 48-21.5 48-48l0-224c0-26.5-21.5-48-48-48l-112 0 0-144zm96 320l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16zM240 416l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16zM128 400c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32zM560 256c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0zM256 176l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16zM112 160c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0zM256 304c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32zM112 320l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16zm304-48l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16zM400 64c8.8 0 16 7.2 16 16l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0zm16 112l0 32c0 8.8-7.2 16-16 16l-32 0c-8.8 0-16-7.2-16-16l0-32c0-8.8 7.2-16 16-16l32 0c8.8 0 16 7.2 16 16z"],"cubes":["0 0 576 512","M290.8 48.6l78.4 29.7L288 109.5 206.8 78.3l78.4-29.7c1.8-.7 3.8-.7 5.7 0zM136 92.5l0 112.2c-1.3 .4-2.6 .8-3.9 1.3l-96 36.4C14.4 250.6 0 271.5 0 294.7L0 413.9c0 22.2 13.1 42.3 33.5 51.3l96 42.2c14.4 6.3 30.7 6.3 45.1 0L288 457.5l113.5 49.9c14.4 6.3 30.7 6.3 45.1 0l96-42.2c20.3-8.9 33.5-29.1 33.5-51.3l0-119.1c0-23.3-14.4-44.1-36.1-52.4l-96-36.4c-1.3-.5-2.6-.9-3.9-1.3l0-112.2c0-23.3-14.4-44.1-36.1-52.4l-96-36.4c-12.8-4.8-26.9-4.8-39.7 0l-96 36.4C150.4 48.4 136 69.3 136 92.5zM392 210.6l-82.4 31.2 0-89.2L392 121l0 89.6zM154.8 250.9l78.4 29.7L152 311.7 70.8 280.6l78.4-29.7c1.8-.7 3.8-.7 5.7 0zm18.8 204.4l0-100.5L256 323.2l0 95.9-82.4 36.2zM421.2 250.9c1.8-.7 3.8-.7 5.7 0l78.4 29.7L424 311.7l-81.2-31.1 78.4-29.7zM523.2 421.2l-77.6 34.1 0-100.5L528 323.2l0 90.7c0 3.2-1.9 6-4.8 7.3z"],"up":["0 0 384 512","M214.6 41.4c-12.5-12.5-32.8-12.5-45.3 0l-160 160c-12.5 12.5-12.5 32.8 0 45.3s32.8 12.5 45.3 0L160 141.2 160 448c0 17.7 14.3 32 32 32s32-14.3 32-32l0-306.7L329.4 246.6c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3l-160-160z"],"down":["0 0 384 512","M169.4 470.6c12.5 12.5 32.8 12.5 45.3 0l160-160c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L224 370.8 224 64c0-17.7-14.3-32-32-32s-32 14.3-32 32l0 306.7L54.6 265.4c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l160 160z"],"info":["0 0 512 512","M256 512A256 256 0 1 0 256 0a256 256 0 1 0 0 512zm0-384c13.3 0 24 10.7 24 24l0 112c0 13.3-10.7 24-24 24s-24-10.7-24-24l0-112c0-13.3 10.7-24 24-24zM224 352a32 32 0 1 1 64 0 32 32 0 1 1 -64 0z"],"layers":["0 0 576 512","M264.5 5.2c14.9-6.9 32.1-6.9 47 0l218.6 101c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L45.9 149.8C37.4 145.8 32 137.3 32 128s5.4-17.9 13.9-21.8L264.5 5.2zM476.9 209.6l53.2 24.6c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L45.9 277.8C37.4 273.8 32 265.3 32 256s5.4-17.9 13.9-21.8l53.2-24.6 152 70.2c23.4 10.8 50.4 10.8 73.8 0l152-70.2zm-152 198.2l152-70.2 53.2 24.6c8.5 3.9 13.9 12.4 13.9 21.8s-5.4 17.9-13.9 21.8l-218.6 101c-14.9 6.9-32.1 6.9-47 0L45.9 405.8C37.4 401.8 32 393.3 32 384s5.4-17.9 13.9-21.8l53.2-24.6 152 70.2c23.4 10.8 50.4 10.8 73.8 0z"]};
 const FaI = ({ k }) => {
   const [vb, d] = FA[k] || FA.chart;
   const [, , w, h] = vb.split(" ").map(Number);
@@ -203,12 +204,6 @@ const FaI = ({ k }) => {
     </svg>
   );
 };
-const SP_ICONS = {
-  IT: "desktop", PHARMA: "flask", RETAIL: "cart", DURABLES: "tv", POWER: "bolt", REALTY: "building", AUTO: "car",
-  BANKING: "landmark", FINANCE: "chip", "CAP MARKET": "trend", DEFENCE: "shield",
-  METAL: "gear", CAPGOODS: "industry", TELECOM: "tower", ENERGY: "droplet", FMCG: "bag", CHEMICAL: "share", INFRA: "road",
-};
-const spIcon = (name) => SP_ICONS[String(name).toUpperCase()] || "chart";
 /* the same 6-tier banding rule as the shared HTML: 3 green tiers, then amber / orange / red for falls */
 function spTier(p) {
   if (p >= 0) return p <= 0.25 ? "p1" : p <= 0.70 ? "p2" : "p3";
@@ -541,7 +536,7 @@ function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, sh
     <>
       <div className="dh">
         <div className="who">
-          <i className="avatar" style={{ background: `${sel.color}1f`, color: sel.color }}>{sel.name.slice(0, 2)}</i>
+          <SectorLogo name={sel.name} className="avatar" />
           <div><h2>{sel.name}</h2></div>
           
         </div>
@@ -581,7 +576,7 @@ function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, sh
           {rows.map((r, n) => (
             <button key={r.name} className={`sr ${r.name === sel.name ? "on" : ""}`} onClick={() => onPick(r.name)}>
               <span className="sn">{r.rk}</span>
-              <i className="tile sm" style={{ background: `${r.color}1f`, color: r.color }}>{r.name.slice(0, 2)}</i>
+              <SectorLogo name={r.name} className="tile sm" />
               <span className="smid"><b className="sname">{r.name}</b>
                 <em className="db"><u className={tone(r.chg)} style={{ width: `${(Math.abs(r.chg) / mx) * 50}%`, [r.chg >= 0 ? "left" : "right"]: "50%" }} /></em></span>
               <span className="sval"><b className={`mono ${tone(r.chg)}`}>{fmt(r.chg)}</b><small className={`mono ${toneP(r.perf)}`}>{fmtP(r.perf)}</small></span>
@@ -669,7 +664,7 @@ function Heat({ rows, from, cursor, onOpen }) {
           <span className="hh r">Total</span>
           {rows.map((r) => (
             <Fragment key={r.name}>
-              <button className="hn" onClick={() => onOpen(r.name)}><i className="tile sm" style={{ background: `${r.color}1f`, color: r.color }}>{r.name.slice(0, 2)}</i>{r.name}</button>
+              <button className="hn" onClick={() => onOpen(r.name)}><SectorLogo name={r.name} className="tile sm" />{r.name}</button>
               {cols.map((c) => {
                 const v = val(r, c);
                 return <button key={c[0]} className="hc mono" style={look(v)} onClick={() => onOpen(r.name)} title={`${r.name} ${TIMES[c[0]]}–${TIMES[c[1]]}: ${fmt(v)}`}>{fmt(v).replace("%", "")}</button>;
@@ -874,7 +869,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
                 </svg>
               </i>{cap}
             </span>
-            <span className="bmain"><i className="tile sm2" style={{ background: `${r.color}22`, color: r.color }}>{r.name.slice(0, 2)}</i><b className="bname">{r.name}</b><span className={`mono big2 ${tone(r.chg)}`}>{fmt(r.chg)}</span></span>
+            <span className="bmain"><SectorLogo name={r.name} className="tile sm2" /><b className="bname">{r.name}</b><span className={`mono big2 ${tone(r.chg)}`}>{fmt(r.chg)}</span></span>
             <span className="bsub"><small className="mono" title={`Exact performance: ${r.perf.toFixed(1)}%`}>{fmtP(r.perf)} performance</small></span>
           </button>
         ))}
@@ -882,7 +877,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
           <span className="cap capi"><i className="acc" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round"><path d="M4 9h13l-4-4M20 15H7l4 4" /></svg></i>Rotation<small>last {win * 5} min</small></span>
           {[["In", inn, "up"], ["Out", out, "dn"]].map(([l, r, t]) => (
             <button key={l} className="rrow" onClick={() => setOpen(r.name)} title={`Rotating ${l.toLowerCase()}: ${r.name}, ${rotTxt(r)}`}>
-              <em className={t}>{l}</em><i className="tile sm2" style={{ background: `${r.color}22`, color: r.color }}>{r.name.slice(0, 2)}</i><b className="bname">{r.name}</b><small className={`mono ${t}`}>{rotTxt(r)}</small>
+              <em className={t}>{l}</em><SectorLogo name={r.name} className="tile sm2" /><b className="bname">{r.name}</b><small className={`mono ${t}`}>{rotTxt(r)}</small>
             </button>
           ))}
         </div>
@@ -966,7 +961,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
             {rows.map((r, n) => (
               <button key={r.name} ref={flip(r.name)} className="tr row" aria-label={`${r.name}, rank ${r.rk}, change ${fmt(r.chg)}, performance ${fmtP(r.perf)}. Open details`} onClick={() => setOpen(r.name)}>
                 <span className="no"><b>{r.rk}</b>{r.move !== 0 && <i className={`mv ${r.move > 0 ? "up" : "dn"}`}>{r.move > 0 ? "▲" : "▼"}{Math.abs(r.move)}</i>}</span>
-                <span className="nm"><i className="tile" style={{ background: `${r.color}1f`, color: r.color }}>{r.name.slice(0, 2)}</i>{r.name}</span>
+                <span className="nm"><SectorLogo name={r.name} className="tile" />{r.name}</span>
                 {cols.map((i) => {
                   const v = i >= from ? r.series[i] : null;
                   return <span key={i} className={`mono t ${tone(v)} ${i === cursor ? "cur" : ""}`}>{fmt(v)}</span>;
@@ -986,7 +981,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
             <button key={r.name} ref={flip(r.name)} className="card gcard" aria-label={`${r.name}, change ${fmt(r.chg)}, performance ${fmtP(r.perf)}. Open details`} onClick={() => setOpen(r.name)}>
               <span className={`gc-rk ${r.rk <= 3 ? "top" : ""}`} title="Rank by change %"><b className="mono">#{r.rk}</b>{r.move !== 0 && <i className={`mv ${r.move > 0 ? "up" : "dn"}`}>{r.move > 0 ? "▲" : "▼"}{Math.abs(r.move)}</i>}</span>
               <div className="gh">
-                <span className="nm"><i className="tile" style={{ background: `${r.color}1f`, color: r.color }}>{r.name.slice(0, 2)}</i>{r.name}</span>
+                <span className="nm"><SectorLogo name={r.name} className="tile" />{r.name}</span>
                 <b className={`badge mono ${tone(r.chg)}`}>{fmt(r.chg)}</b>
               </div>
               <Spark values={r.rel} w={260} h={64} tf={tf} from={from} />
@@ -1342,7 +1337,8 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .ctrls .seg.th3 button[aria-pressed=true]{color:var(--ink)}
 .tfs button[aria-pressed=true]{color:var(--on)}
 .drawer{border:1px solid var(--line)}
-.ss .tile,.ss .avatar{box-shadow:inset 0 0 0 1px color-mix(in srgb,currentColor 22%,transparent)}
+/* sector logos: the picture brings its own badge, so only the corner has to match it */
+.ss .tile,.ss .avatar{border-radius:23.5%}
 @media(max-width:560px){.ctrls .seg.th3{grid-column:1/-1;width:100%}.ctrls .seg.th3 button{flex:1}}
 
 /* summary band: breadth + tone | leading | lagging | rotation */
@@ -2357,7 +2353,7 @@ function RelStrength() {
           <div key={r.name} role="row" tabIndex={0} className={`t-tr is-click ${focus === r.name ? "is-focus" : ""}`}
             onClick={() => setFocus(r.name)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFocus(r.name); } }}>
             <span role="cell" className="t-dim t-n">{i + 1}</span>
-            <b role="cell"><span className="t-sec"><FaI k={spIcon(r.name)} /></span><span className="t-nm">{r.label}</span></b>
+            <b role="cell"><SectorLogo name={r.name} className="t-logo" /><span className="t-nm">{r.label}</span></b>
             <span role="cell" className={`t-r t-n is-${dir(r.v)}`}>{pct(r.v)}</span>
             <span role="cell" className="t-div" aria-label={`${r.rel >= 0 ? "Ahead of" : "Behind"} the index by ${Math.abs(r.rel).toFixed(2)} points`}>
               <i className="t-axis" />
@@ -2657,7 +2653,7 @@ function SectorPicker({ value, onChange, rows }) {
   };
 
   const name = (k) => (k === "all" ? "All sectors" : labelOf(by[k]));
-  const icon = (k) => <span className="t-sec"><FaI k={k === "all" ? "chart" : spIcon(k)} /></span>;
+  const icon = (k) => (k === "all" ? <span className="t-sec"><FaI k="chart" /></span> : <SectorLogo name={k} className="t-logo" />);
   const cur = value === "all" || by[value] ? value : "all";
   return (
     <div className="t-pick" ref={box}>
@@ -3425,7 +3421,7 @@ const CSS = `
   font:inherit;font-size:13px;font-weight:600;text-align:left;cursor:pointer;transition:border-color .15s,box-shadow .15s,background-color .15s}
 .t-pick-b:hover{border-color:var(--accent)}
 .t-pick-b.is-open{border-color:var(--accent);background:var(--panel);box-shadow:0 0 0 3px var(--acc-s)}
-.t-pick-b .t-nm{flex:1}.t-pick-b .t-sec{border-radius:50%;width:26px;height:26px}
+.t-pick-b .t-nm{flex:1}.t-pick-b .t-sec{border-radius:50%;width:26px;height:26px}.t-pick-b .t-logo{width:26px;height:26px}
 .t-pick-c{flex:none;color:var(--muted);transition:transform .18s}.t-pick-b.is-open .t-pick-c{transform:rotate(180deg);color:var(--accent)}
 .t-pick-p{position:absolute;top:calc(100% + 8px);right:0;z-index:15;width:440px;max-width:calc(100vw - 48px);padding:8px;border:1px solid var(--line);border-radius:16px;background:var(--panel);
   box-shadow:0 18px 44px -12px rgba(2,6,23,.32),0 4px 12px -4px rgba(2,6,23,.14);display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto repeat(var(--n,9),auto);grid-auto-flow:column;gap:2px 8px;
@@ -4006,13 +4002,14 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-app{overflow-x:clip}
 .t-rs .t-tr{column-gap:22px}
 .t-rs .t-tr b[role=cell]{display:flex;align-items:center;gap:12px;min-width:0}
-/* the sector's icon, the same one as on its card in Sector Performance */
+/* the sector's logo, the same one as on its card in Sector Performance; .t-sec is the "All sectors" icon */
+.t-logo{flex:none;width:28px;height:28px}
 .t-sec{flex:none;width:28px;height:28px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;background:var(--acc-s);color:var(--accent)}
 .t-sec .sp-fa{display:block;font-size:13px;height:1em}
 @container app (max-width:640px){
   .t-rs .t-tr{grid-template-columns:30px minmax(110px,1.2fr) 58px minmax(0,1fr) 46px;column-gap:8px;padding:5px 12px}
   .t-rs .t-tr b[role=cell]{gap:6px;font-size:11px;letter-spacing:0}
-  .t-rs .t-sec{width:22px;height:22px;border-radius:7px}.t-rs .t-sec .sp-fa{font-size:11px}
+  .t-rs .t-logo{width:22px;height:22px}
   .t-pick-p{width:250px;max-height:340px;overflow-y:auto;overscroll-behavior:contain;grid-template-columns:1fr;grid-template-rows:none;grid-auto-flow:row}
 }
 @container app (max-width:1360px){.t-bar,.t-tlbar{padding-left:28px;padding-right:28px}}
@@ -4317,8 +4314,8 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, f
                   return (
                     <button key={r.name} type="button" className={`sp-card sp-${spTier(r.now)}`} onClick={() => openStocks(r.name)} title={tip} aria-label={tip}>
                       <span className="sp-box">
+                        <SectorLogo name={r.name} className="sp-logo" />
                         <span className="sp-row">
-                          <span className="sp-lab"><FaI k={spIcon(r.name)} /></span>
                           <span className="sp-rk"><b>#{r.rank}</b>{r.move !== 0 && <small>{r.move > 0 ? "▲" : "▼"}{Math.abs(r.move)}</small>}</span>
                         </span>
                         <span className="sp-pct">{pctTxt}</span>
@@ -4619,13 +4616,19 @@ const CSS = `
   box-shadow:0 1px 2px rgba(0,0,0,.12);transition:transform .15s cubic-bezier(.2,.8,.2,1),box-shadow .15s,filter .15s}
 .sp .sp-card:hover{transform:translateY(-2px);filter:brightness(1.05);box-shadow:0 10px 20px -12px var(--c)}
 .sp .sp-card:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
-.sp-box{display:flex;flex-direction:column;gap:3px;padding:6px var(--in) 6px;border-radius:7px;background:rgba(0,0,0,.15)}
-.sp-row{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;line-height:1.25}
-.sp-lab{display:inline-flex;align-items:center;white-space:nowrap;height:14px}
-.sp-lab .sp-fa{display:block;font-size:11.5px;opacity:.9}
+.sp-box{--lg:clamp(20px,calc(100cqi - 60px),34px);position:relative;container-type:inline-size;display:flex;flex-direction:column;gap:3px;padding:6px var(--in) 6px;border-radius:7px;background:rgba(0,0,0,.15)}
+.sp-row{display:flex;align-items:center;justify-content:flex-end;font-size:11px;line-height:1.25}
+/* the logo sits in the empty left side of the box, outside the text flow, so the card keeps its size */
+.sp-logo{position:absolute;left:var(--in);top:50%;translate:0 -50%;width:var(--lg);height:var(--lg);border-radius:23.5%;box-shadow:0 1px 3px rgba(0,0,0,.35);transition:scale .15s cubic-bezier(.2,.8,.2,1)}
+.sp .sp-card:hover .sp-logo{scale:1.07}
 .sp-ad{display:inline-flex;align-items:center;justify-content:flex-end;gap:3px;height:15px;font-size:12px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
 .sp-ad .sp-fa{display:block;font-size:10px}
-.sp-pct{display:block;text-align:center;font-size:16px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.sp-pct{display:flex;white-space:nowrap;font-size:16px;line-height:1.2;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:.01em}
+/* the change stays centred in the box; only where the logo would touch it does it move right, by just that much.
+   In the smallest boxes the logo goes up beside the rank instead */
+.sp-pct::before,.sp-pct::after{content:"";flex:1 1 0}
+.sp-pct::before{min-width:calc(var(--lg) + 6px)}
+@container (max-width:77px){.sp-logo{top:4px;translate:none}.sp-pct::before{min-width:0}}
 /* lower part: the name on the left, centred against the stacked up / down counts on the right */
 .sp-low{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto;align-items:center;column-gap:6px;row-gap:1px;margin:6px var(--in) 0}
 .sp-low .sp-name{grid-row:1 / span 2;line-height:1.2}
