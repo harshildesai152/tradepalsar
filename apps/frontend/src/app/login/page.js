@@ -228,7 +228,7 @@ export default function LoginPage() {
                 <button 
                   type="submit" 
                   disabled={isLoading}
-                  className="w-full bg-neutral-900 hover:bg-neutral-850 text-white rounded-lg py-2.5 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                  className="w-full bg-neutral-900 hover:bg-neutral-850 text-white! rounded-lg py-2.5 text-xs font-bold! transition flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
                 >
                   {isLoading ? (
                     <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
@@ -351,7 +351,7 @@ export default function LoginPage() {
                 <button 
                   type="submit" 
                   disabled={isLoading}
-                  className="w-full bg-neutral-900 hover:bg-neutral-850 text-white rounded-lg py-2.5 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                  className="w-full bg-neutral-900 hover:bg-neutral-850 text-white! rounded-lg py-2.5 text-xs font-bold! transition flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
                 >
                   {isLoading ? (
                     <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">
@@ -471,7 +471,7 @@ export default function LoginPage() {
                 <button 
                   type="submit" 
                   disabled={isLoading}
-                  className="w-full bg-neutral-900 hover:bg-neutral-850 text-white rounded-lg py-2.5 text-xs font-bold transition flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                  className="w-full bg-neutral-900 hover:bg-neutral-850 text-white! rounded-lg py-2.5 text-xs font-bold! transition flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
                 >
                   {isLoading ? (
                     <svg className="animate-spin h-4 w-4 text-white" fill="none" viewBox="0 0 24 24">

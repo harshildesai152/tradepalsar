@@ -29,6 +29,8 @@ const LOGOS = {
   AUTO: auto, BANKING: banking, "CAP MARKET": capMarket, CAPGOODS: capgoods, CHEMICAL: chemical, DEFENCE: defence,
   DURABLES: durables, ENERGY: energy, FINANCE: finance, FMCG: fmcg, INFRA: infra, IT: it,
   METAL: metal, PHARMA: pharma, POWER: power, REALTY: realty, RETAIL: retail, TELECOM: telecom,
+  // the News page groups sectors under wider names (sector_label in market_calendar.py)
+  TECH: it, CONSUMER: fmcg, INDUSTRIAL: capgoods,
 };
 
 /* the picture's address, for drawing a logo inside a chart (svg <image>) */

@@ -19,6 +19,7 @@ import {
   IMPACT_STYLE, SENTIMENT, SENTIMENT_STYLE, addDays, dayLabel, eventStyle, formatPrice, inTime,
   isUsableDay, istDay, istTime, relativeTime, shortDay,
 } from "@/components/news/format";
+import { SectorLogo } from "@/components/ui/SectorLogo";
 import { rowsOf, sourcesOf, useCalendar, useNews, useNow, usePrices } from "@/components/news/useNewsData";
 
 const PAGE_SIZE = 12;
@@ -278,7 +279,10 @@ function RowCells({ kind, row, quote }) {
         <td className="px-4 py-4">
           <p className={name}>{row.stock_name}</p>
           {(row.sector || row.liquid) && (
-            <p className={sub}>{[row.sector, row.liquid && "F&O"].filter(Boolean).join(" · ")}</p>
+            <p className={`${sub} flex items-center gap-1.5`}>
+              {row.sector && <SectorLogo name={row.sector} className="h-4 w-4 shrink-0" />}
+              {[row.sector, row.liquid && "F&O"].filter(Boolean).join(" · ")}
+            </p>
           )}
         </td>
         <td className="px-4 py-4"><Chip className={eventStyle(row.event)}>{row.event}</Chip></td>
@@ -753,8 +757,9 @@ function NewsCard({ story, now, grid, expanded, onToggle }) {
           {symbols.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5">{symbols}</div>}
         </div>
         <div className="mt-5 flex w-full items-center justify-between gap-3 border-t border-border pt-3">
-          <span className="truncate text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground">
-            {story.sector || "Markets"}
+          <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-widest text-muted-foreground">
+            {story.sector && <SectorLogo name={story.sector} className="-my-0.5 h-[18px] w-[18px] shrink-0" />}
+            <span className="truncate">{story.sector || "Markets"}</span>
           </span>
           <div className="flex items-center gap-3">{more}{source}</div>
         </div>
@@ -766,7 +771,11 @@ function NewsCard({ story, now, grid, expanded, onToggle }) {
     <article className="rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40">
       <div className="flex flex-wrap items-center gap-2">
         {sentiment}
-        {story.sector && <Chip className="border-border bg-secondary/60 text-muted-foreground">{story.sector}</Chip>}
+        {story.sector && (
+          <Chip className="gap-1 border-border bg-secondary/60 pl-1 text-muted-foreground">
+            <SectorLogo name={story.sector} className="h-4 w-4 shrink-0" />{story.sector}
+          </Chip>
+        )}
         {symbols}
       </div>
       <h3 className="mt-2 text-sm font-black leading-snug text-foreground">{story.headline}</h3>

@@ -1056,19 +1056,16 @@ export function ConsolidationZoneScannerDashboard() {
                                   <span className="text-sm font-extrabold uppercase tracking-tight text-foreground">
                                     {stock.symbol}
                                   </span>
-                                  {/* A stock can be listed once per zone (CZ1, CZ2, CZ3) */}
-                                  <span className="rounded-md border border-border bg-secondary/60 px-1.5 py-0.5 text-[10px] font-black text-muted-foreground">
-                                    {stock.level}
-                                  </span>
                                 </div>
                               </td>
 
                               {/* Sector badge */}
                               <td className="px-5 py-4.5">
                                 <span className={cn(
-                                  "px-2.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider",
+                                  "inline-flex items-center gap-1.5 whitespace-nowrap py-0.5 pl-1 pr-2.5 rounded text-[9px] font-black uppercase tracking-wider",
                                   getSectorPillStyles(stock.sector)
                                 )}>
+                                  <SectorLogo name={stock.sector} className="h-[18px] w-[18px] shrink-0" />
                                   {stock.sector}
                                 </span>
                               </td>

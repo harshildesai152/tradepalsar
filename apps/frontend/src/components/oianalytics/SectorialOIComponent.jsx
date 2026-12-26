@@ -1,5 +1,6 @@
 "use client";
 import { useFollowSession } from "@/hooks/useFollowSession";
+import { SectorLogo } from "@/components/ui/SectorLogo";
 import { apiClient } from "@/lib/api";
 import { latestTradingDate } from "@/lib/market";
 // React is imported by name so the file also works with the classic JSX runtime.
@@ -65,7 +66,8 @@ const BAR_MAX_PX = 176; // pixel height of the largest bar on either side
 const MIN_PLOT_PX = 30; // smallest plot area a side keeps, so the 0% line never sits on the labels
 const LAB_PX = 52;      // room for the sector name + percentage pill at each bar tip
 const GUTTER_PX = 54;   // left gutter for the % axis
-const NAME_ROW_PX = 24; // row under the plot that holds every sector name (same position for all)
+const NAME_ROW_PX = 49; // row under the plot that holds every sector logo and name (same position for all)
+const LOGO_PX = 22;     // the sector's logo, above its name
 
 const toMin = (t) => {
   const [h, m] = t.split(":").map(Number);
@@ -573,6 +575,18 @@ const CSS = `
 .tp-nm{font-size:10.5px;font-weight:700;letter-spacing:.05em;color:${COLORS.ink};white-space:nowrap}
 .tp-pill{padding:2px 9px;border-radius:999px;background:var(--s);color:var(--c);font-size:12.5px;font-weight:800;letter-spacing:-.01em;transition:background .15s,color .15s}
 .tp-half.down .tp-lab .tp-nm{order:2}
+/* sector logos: above the name in the chart, where a column is only as wide as the name */
+.tp-nm,.tp-gname{display:flex;flex-direction:column;align-items:center;gap:3px;line-height:13px}
+.tp-nm img,.tp-gname img{width:${LOGO_PX}px;height:${LOGO_PX}px}
+.tp-read-logo{width:22px;height:22px;margin:-2px -2px}
+.tp-kpi-logo{width:24px;height:24px;flex:none}
+/* a tile with a sector's name in it: everything on one line where it fits, else the label goes on top */
+.tp-kpi.tp-kpi-s{container-type:inline-size;flex-wrap:wrap;align-content:center;gap:2px 10px;padding-top:9px;padding-bottom:9px}
+.tp-kpi-s .tp-kpi-l{white-space:nowrap;line-height:14px}
+.tp-kpi-s .tp-kpi-v{line-height:24px}.tp-kpi-s .tp-kpi-v small{line-height:18px}
+@container (max-width:250px){.tp-kpi-s .tp-kpi-v{gap:3px 6px;font-size:16px}.tp-kpi-s .tp-kpi-logo{width:22px;height:22px}}
+@container (max-width:215px){.tp-kpi-s .tp-kpi-v{flex-wrap:wrap}}
+.tp-d-logo{display:inline-block;width:34px;height:34px;vertical-align:-7px;margin:-3px 10px -3px 0}
 .tp-half{position:relative}
 .tp-lab{position:relative;z-index:1}
 /* No soft "track" behind the bars. It used to be a full ${BAR_MAX_PX}px block, so every
@@ -754,7 +768,7 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, tag, 
   const h = (Math.abs(pct) / max) * BAR_MAX_PX;
   const color = isPut ? S1.putText : S1.callText;
   const name = isPut ? "PUT" : "CALL";
-  const nm = showName ? <span className="tp-nm">{row.sector}</span> : null;
+  const nm = showName ? <span className="tp-nm"><SectorLogo name={row.sector} />{row.sector}</span> : null;
   const tg = tag ? <span className="tp-tg" style={{ "--c": color }}>{name} {pct > 0 ? "+" : "\u2212"}</span> : null;
   const pill = (
     <span className="tp-pill num" style={{ "--c": color, "--s": isPut ? S1.putSoft : S1.callSoft }}>{fmtPct(pct)}</span>
@@ -801,8 +815,9 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   // empty lower half. MIN_PLOT_PX keeps the 0% line off the labels.
   const upPlot = Math.max(px(mags.up), MIN_PLOT_PX);
   const downPlot = Math.max(px(mags.down), MIN_PLOT_PX);
-  const upHalf = upPlot + LAB_PX;
-  const downHalf = downPlot + LAB_PX;
+  const lab = LAB_PX + (grouped ? 0 : LOGO_PX); // in groups the names stand under the plot, not at the bars
+  const upHalf = upPlot + lab;
+  const downHalf = downPlot + lab;
   const barH = (it) => (Math.abs(pctOfItem(it)) / max) * BAR_MAX_PX;
   const step = niceStep(max / 4);
   const ticks = [];
@@ -840,7 +855,7 @@ function MirrorChart({ columns, view, onSelect, selected }) {
     <div className="tp-chart-body">
       <div className="tp-scroll">
       <div className="tp-plot" ref={plotRef}
-        style={{ height: upHalf + downHalf + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${LAB_PX}px` }}
+        style={{ height: upHalf + downHalf + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${lab}px` }}
         onMouseLeave={leave}>
         <div className="tp-zone up" style={{ height: upHalf, "--z": zone(kinds.up) }} />
         <div className="tp-zone down" style={{ top: upHalf, height: downHalf, "--z": zone(kinds.down) }} />
@@ -881,7 +896,7 @@ function MirrorChart({ columns, view, onSelect, selected }) {
                 </div>
                 {grouped && c.sector && (
                   // the sector name always sits in the same row, under the plot, for every sector
-                  <div className={`tp-gname${dim}`} style={{ top: upHalf + downHalf + 6 }}>{c.sector}</div>
+                  <div className={`tp-gname${dim}`} style={{ top: upHalf + downHalf + 6 }}><SectorLogo name={c.sector} />{c.sector}</div>
                 )}
               </div>
             );
@@ -897,6 +912,7 @@ function MirrorChart({ columns, view, onSelect, selected }) {
           <>
             <span className="tp-read-h">
               <i style={{ background: isPut ? S1.put : S1.call }} />
+              <SectorLogo name={tip.sector} className="tp-read-logo" />
               <b>{tip.sector}</b>
               <span>{isPut ? "PUT" : "CALL"} OI</span>
               <strong className="num" style={{ color: isPut ? S1.putText : S1.callText }}>{fmtPct(pct)}</strong>
@@ -1642,7 +1658,7 @@ function SectorDetail({ sector, entry, range, date, expiries, detailApiUrl, intr
     <>
       <div className="tp-d-head">
         <div>
-          <h2 className="tp-d-title">{sector}<span>Sector OI analytics</span></h2>
+          <h2 className="tp-d-title"><SectorLogo name={sector} className="tp-d-logo" />{sector}<span>Sector OI analytics</span></h2>
         </div>
       </div>
 
@@ -1883,12 +1899,13 @@ export default function SectorialOI({ apiUrl = API_URL, detailApiUrl = DETAIL_AP
         {tiles.map((t) => {
           const soft = t.c === S1.putText ? S1.putSoft : t.c === S1.callText ? S1.callSoft : "#F3F5F8";
           return (
-            <div className="tp-kpi" key={t.l} style={{ "--k": t.c, "--s": soft }}>
+            <div className={`tp-kpi${t.n === undefined ? " tp-kpi-s" : ""}`} key={t.l} style={{ "--k": t.c, "--s": soft }}>
               <div className="tp-kpi-l">{t.l}</div>
               {t.n !== undefined ? (
                 <div className="tp-kpi-v num" style={{ color: t.c }}>{t.n}</div>
               ) : (
                 <div className="tp-kpi-v num">
+                  {t.r && <SectorLogo name={t.r.sector} className="tp-kpi-logo" />}
                   {t.r ? t.r.sector : "None"}
                   {t.r && <small>{`${t.tag ? t.tag + " " : ""}${fmtPct(t.v)}`}</small>}
                 </div>

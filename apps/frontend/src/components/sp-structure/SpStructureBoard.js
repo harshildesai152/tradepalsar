@@ -437,7 +437,7 @@ const Row = memo(function Row({ s, i, tf, tcols, cols, regular, showSector }) {
           {s.nifty && <span style={{ fontSize: 9.5, fontWeight: 800, color: C.acc, letterSpacing: 0.6 }}>NIFTY</span>}
         </span>
       </span>
-      {showSector && <span style={{ justifySelf: "start", fontSize: 11, fontWeight: 800, letterSpacing: 0.7, color: C.mute, background: C.soft, padding: "4px 11px", borderRadius: 999, whiteSpace: "nowrap" }}>{s.sector}</span>}
+      {showSector && <span style={{ justifySelf: "start", fontSize: 11, fontWeight: 800, letterSpacing: 0.7, color: C.mute, background: C.soft, display: "inline-flex", alignItems: "center", gap: 5, padding: "2px 10px 2px 4px", borderRadius: 999, whiteSpace: "nowrap" }}><SectorLogo name={s.sector} className="h-[18px] w-[18px] shrink-0" />{s.sector}</span>}
       {tcols.map((t) => {
         const cell = s.sp[t];
         const lv = s.live && cell.sp == null && (s.live.key === t || s.live.tf === t) ? s.live.v : null;
@@ -455,9 +455,9 @@ const Table = memo(function Table({ rows, tf, setTf, tcols, regular, follow, liv
   const both = useContext(ShowCtx) === "Both"; // two numbers per cell need wider columns
   const CW = both ? 96 : 74;
   useEffect(() => { if (regular && follow && box.current) box.current.scrollLeft = Math.max(0, SLOTS.indexOf(liveSlot) * CW - 280); }, [regular, follow, liveSlot]);
-  const cols = `46px ${regular ? "170px" : "minmax(170px,1.3fr)"} ${showSector ? "minmax(110px,1fr) " : ""}repeat(${tcols.length},${regular ? CW + "px" : both ? "minmax(96px,1fr)" : "minmax(78px,1fr)"}) 84px 56px`;
+  const cols = `46px ${regular ? "170px" : "minmax(170px,1.3fr)"} ${showSector ? "minmax(126px,1fr) " : ""}repeat(${tcols.length},${regular ? CW + "px" : both ? "minmax(96px,1fr)" : "minmax(78px,1fr)"}) 84px 56px`;
   const stick = (left) => (regular ? { position: "sticky", left, background: C.soft2, zIndex: 2 } : {});
-  const minW = regular ? 46 + 170 + (showSector ? 110 : 0) + tcols.length * CW + 84 + 56 + 24 : 900;
+  const minW = regular ? 46 + 170 + (showSector ? 126 : 0) + tcols.length * CW + 84 + 56 + 24 : 900;
   return (
     <div ref={box} style={{ overflowX: "auto" }}>
       <div style={{ minWidth: minW }}>
