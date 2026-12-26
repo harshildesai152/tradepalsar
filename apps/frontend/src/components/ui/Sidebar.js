@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useLayoutEffect } from "react";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { apiGet } from "@/lib/api";
@@ -25,6 +25,15 @@ const ITEM_HREF = {
 // Pages that show Trade Chat and News inside themselves (no page change).
 const IN_PAGE_TAB_ROUTES = ["/oianalytics", "/signals", "/sectorscope", "/cz"];
 
+// A tab opened from this site (new tab or window) shows its page alone, without the menu, until ">>"
+// is pressed there. Such a tab starts with no history and names this site as where it came from.
+let pageAlone = null;
+function showsPageAlone() {
+  if (typeof window === "undefined") return false;
+  pageAlone ??= window.history.length === 1 && document.referrer.startsWith(`${window.location.origin}/`);
+  return pageAlone;
+}
+
 /**
  * Round ">>" button that brings a collapsed menu back. The shared Header shows
  * it next to the page title; pages with their own top bar (Sector Scope &
@@ -35,7 +44,10 @@ export function SidebarExpandButton({ isCollapsed, setIsCollapsed, className }) 
   return (
     <button
       type="button"
-      onClick={() => setIsCollapsed(false)}
+      onClick={() => {
+        pageAlone = false;
+        setIsCollapsed(false);
+      }}
       title="Show menu"
       aria-label="Show menu"
       // Inline so a page's own button reset (e.g. Sector Flux) can't square it off.
@@ -150,6 +162,12 @@ export function Sidebar({
   const [isSpDropdownOpen, setIsSpDropdownOpen] = useState(
     currentPage === "sectorscope" || currentPage === "spstructure" || currentPage === "sectorscopestructure"
   );
+
+  // Closed from the very first frame, or the menu would show up and slide shut.
+  const isClosed = isCollapsed || showsPageAlone();
+  useLayoutEffect(() => {
+    if (showsPageAlone()) setIsCollapsed(true);
+  }, [setIsCollapsed]);
 
   // Load/restore persisted dropdown states from localStorage on client-side mount and routing changes
   useEffect(() => {
@@ -557,7 +575,7 @@ export function Sidebar({
     <aside
       className={cn(
         "hidden md:flex flex-col border-r border-border bg-white dark:bg-card z-30 shrink-0 transition-all duration-300 ease-in-out overflow-hidden shadow-sm",
-        isCollapsed ? "w-0 opacity-0 border-r-0" : "w-60 opacity-100"
+        isClosed ? "w-0 opacity-0 border-r-0" : "w-60 opacity-100"
       )}
     >
       {/* Brand Header */}
