@@ -2,7 +2,7 @@
 
 import React, { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { StockLogo } from "@/components/ui/StockLogo";
-import { SectorLogo } from "@/components/ui/SectorLogo";
+import { SectorLogo, sectorLogoSrc } from "@/components/ui/SectorLogo";
 
 /* =====================================================================
    SECTOR FLUX · Sector Scope & Stocks (merged page)
@@ -1786,8 +1786,9 @@ function VChart({ width, rows, anim, hiA, loA, mode, prevRank, selected, onSelec
   const band = plotW / Math.max(n, 1);
   const rotate = band < 80;
   const longest = Math.max(...rows.map((r) => labelOf(r).length), 4);
-  const mb = rotate ? Math.ceil(longest * 7.4 * 0.62) + 30 : 46; // room for rotated labels
-  const height = 360 + (rotate ? mb - 46 : 0);
+  const logo = Math.min(24, Math.floor(band * 0.5));             // the sector's logo under its bar, above its name
+  const mb = (rotate ? Math.ceil(longest * 7.4 * 0.62) + 30 : 46) + logo + 8; // room for the logo and the (rotated) label
+  const height = 314 + mb;                                       // the plot itself always keeps its 280px
   const plotH = height - mt - mb;
 
   const y = (v) => mt + ((hiA - v) / (hiA - loA)) * plotH;
@@ -1911,13 +1912,16 @@ function VChart({ width, rows, anim, hiA, loA, mode, prevRank, selected, onSelec
 
         <g aria-hidden="true">
           {list.map((r) => {
-            const lx = x(slot[r.sector]), ly = mt + plotH + 20, on = activeRank === r.rank;
+            const lx = x(slot[r.sector]), ly = mt + plotH + logo + 28, on = activeRank === r.rank;
             return (
-              <text key={r.sector} x={lx} y={ly} textAnchor={rotate ? "end" : "middle"}
-                transform={rotate ? `rotate(-38 ${lx} ${ly})` : undefined}
-                className="ss-xl" fontWeight={on ? 700 : 600} fill={on ? "var(--ink)" : "var(--muted)"}>
-                {labelOf(r)}
-              </text>
+              <g key={r.sector}>
+                <image href={sectorLogoSrc(r.sector)} x={lx - logo / 2} y={mt + plotH + 9} width={logo} height={logo} />
+                <text x={lx} y={ly} textAnchor={rotate ? "end" : "middle"}
+                  transform={rotate ? `rotate(-38 ${lx} ${ly})` : undefined}
+                  className="ss-xl" fontWeight={on ? 700 : 600} fill={on ? "var(--ink)" : "var(--muted)"}>
+                  {labelOf(r)}
+                </text>
+              </g>
             );
           })}
         </g>
@@ -2007,7 +2011,8 @@ function HChart({ width, rows, anim, hiA, loA, selected, onSelect }) {
         const on = selected === r.sector;
         return (
           <g key={r.sector}>
-            <text x={2} y={ys} dominantBaseline="middle" className="ss-xl" fontWeight={on ? 700 : 600} fill={on ? "var(--ink)" : "var(--muted)"}>
+            <image href={sectorLogoSrc(r.sector)} x={0} y={ys - 10} width={20} height={20} />
+            <text x={26} y={ys} dominantBaseline="middle" className="ss-xl" fontWeight={on ? 700 : 600} fill={on ? "var(--ink)" : "var(--muted)"}>
               {labelOf(r)}
             </text>
             <rect x={bx} y={yc - 9} width={bw} height="18" rx="6" fill={up ? "url(#ss-hup)" : "url(#ss-hdn)"} />
@@ -2154,6 +2159,7 @@ const SectorCard = memo(function SectorCard({
       <header className="ss-phead">
         <div className="ss-ptitle">
           <span className="ss-sdot" style={{ background: tone, boxShadow: `0 0 0 5px var(${change >= 0 ? "--up-soft" : "--dn-soft"})` }} />
+          <SectorLogo name={sector} className="ss-slogo" />
           <h3>{label} sector</h3>
           <div className="ss-pright">
             <Spark data={spark} w={72} h={26} className="ss-hspark" />
@@ -2463,7 +2469,7 @@ function Breadth() {
     <nav className="t-chips" aria-label="Choose a sector">
       {rows.map((r) => (
         <button key={r.sector} className={`t-chip is-${dir(r.change)} ${sec === r.sector ? "is-sel" : ""}`} aria-pressed={sec === r.sector} onClick={() => setFocus(r.sector)}>
-          {labelOf(r)}<span className="t-n">{pct(r.change, 1)}</span>
+          <SectorLogo name={r.sector} />{labelOf(r)}<span className="t-n">{pct(r.change, 1)}</span>
         </button>
       ))}
     </nav>
@@ -3249,7 +3255,7 @@ function SectorScope({
                 {visible.map((r) => (
                   <button key={r.sector} className={`ss-chip ${r.change >= 0 ? "is-up" : "is-dn"} ${selected === r.sector ? "is-sel" : ""}`}
                     onClick={() => pick(r.sector)} aria-current={selected === r.sector ? "true" : undefined}>
-                    {labelOf(r)} <span className="ss-mono">{pct(r.change)}</span>
+                    <SectorLogo name={r.sector} />{labelOf(r)} <span className="ss-mono">{pct(r.change)}</span>
                   </button>
                 ))}
               </nav>
@@ -3947,6 +3953,10 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .ss-seg button{height:calc(var(--ctl) - 8px);padding:0 13px;display:inline-flex;align-items:center;line-height:1}
 .ss-chip{height:28px;align-items:center;padding-top:0;padding-bottom:0;line-height:1}
 .ss-chips{align-items:center}
+/* sector logos: as tall as the status dot's ring and the % beside it, so no row grows */
+.ss-slogo{width:28px;height:28px;flex:none;margin-right:-3px}
+@container sc (max-width:372px){.ss-ptitle{gap:8px}.ss-slogo{width:24px;height:24px;margin-right:0}}
+.ss-chip img,.t-chip img{width:18px;height:18px;flex:none;align-self:center;margin-left:-5px}
 
 /* sector names use a trading-terminal face: monospaced, uppercase, tabular */
 .ss-xl{font-family:'JetBrains Mono',ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:.04em;text-transform:uppercase}

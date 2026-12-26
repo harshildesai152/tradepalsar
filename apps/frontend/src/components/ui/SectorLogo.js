@@ -31,8 +31,10 @@ const LOGOS = {
   METAL: metal, PHARMA: pharma, POWER: power, REALTY: realty, RETAIL: retail, TELECOM: telecom,
 };
 
+/* the picture's address, for drawing a logo inside a chart (svg <image>) */
+export const sectorLogoSrc = (name) => (LOGOS[String(name).toUpperCase()] || other).src;       // other: a new sector without its own logo yet
+
 export const SectorLogo = memo(function SectorLogo({ name, className }) {
-  const logo = LOGOS[String(name).toUpperCase()] || other;       // a new sector without its own logo yet
   // eslint-disable-next-line @next/next/no-img-element -- small local file, no next/image loader needed
-  return <img src={logo.src} alt="" className={className} draggable={false} />;
+  return <img src={sectorLogoSrc(name)} alt="" className={className} draggable={false} />;
 });

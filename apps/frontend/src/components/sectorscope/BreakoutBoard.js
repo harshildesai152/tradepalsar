@@ -24,6 +24,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { SectorLogo } from "@/components/ui/SectorLogo";
 
 // How long a just-arrived row stays highlighted.
 const FRESH_MS = 12000;
@@ -170,7 +171,8 @@ function StockLogo({ symbol, size = "w-8 h-8", className }) {
 function SectorPill({ sector, className }) {
   if (!sector) return null;
   return (
-    <span className={cn("inline-block shrink-0 rounded-md border px-1.5 py-px text-[9px] font-black uppercase tracking-wider", pillClass(sector), className)}>
+    <span className={cn("inline-flex shrink-0 items-center gap-1 rounded-md border pl-px pr-1.5 text-[9px] font-black uppercase leading-none tracking-wider", pillClass(sector), className)}>
+      <SectorLogo name={sector} className="h-4 w-4 shrink-0" />
       {sector}
     </span>
   );
@@ -516,7 +518,12 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
           {summary?.topSector ? (
             <StatBody
               badge={<LogoStack symbols={summary.topSectorSymbols} />}
-              value={summary.topSector[0]}
+              value={
+                <>
+                  <SectorLogo name={summary.topSector[0]} className="mr-1.5 inline-block h-[22px] w-[22px] align-[-5px]" />
+                  {summary.topSector[0]}
+                </>
+              }
               meta={
                 <>
                   <span className="shrink-0 text-[11px] font-semibold text-muted-foreground">
@@ -548,14 +555,15 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
             1360 the right column moves above the chips, which then get the
             full row width and stay 9-per-row with room to spare. */}
         <div className="flex flex-col gap-3 border-b border-border p-4 min-[1360px]:flex-row min-[1360px]:items-start min-[1360px]:gap-4">
-          {/* LEFT: sector chips, multi-select */}
+          {/* LEFT: sector chips, multi-select. Each column is as wide as its names need, so
+              none is cut; two rows of 36px chips are as tall as the controls beside them. */}
           <div className="order-2 min-w-0 flex-1 min-[1360px]:order-1">
-            <div className="flex flex-wrap gap-1.5 lg:grid lg:grid-cols-9">
+            <div className="flex flex-wrap gap-1.5 lg:grid lg:grid-cols-[repeat(9,auto)]">
               <button
                 onClick={() => setSelectedSectors([])}
                 title="Show every sector"
                 className={cn(
-                  "flex h-7 min-w-0 items-center justify-center gap-0.5 rounded-full border px-2 leading-none transition-colors cursor-pointer 2xl:px-2.5",
+                  "flex h-7 min-w-0 items-center justify-center gap-0.5 rounded-full border px-2 leading-none transition-colors cursor-pointer lg:h-9 lg:rounded-[12px] 2xl:px-2.5",
                   picked.size === 0 ? "border-slate-900 bg-slate-900 dark:border-white dark:bg-white" : "border-border hover:bg-secondary/60"
                 )}
               >
@@ -570,12 +578,16 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
                     onClick={() => toggleSector(sec)}
                     title={`${sec} · ${n} — click to add or remove; pick as many sectors as you like`}
                     className={cn(
-                      "flex h-7 min-w-0 items-center justify-center gap-0.5 rounded-full border px-2 leading-none transition-colors cursor-pointer 2xl:px-2.5",
+                      "flex h-7 min-w-0 items-center gap-[3px] rounded-full border pl-1 pr-1.5 leading-none transition-colors cursor-pointer lg:h-9 lg:gap-1 lg:rounded-[12px]",
                       on ? "border-slate-900 bg-slate-900 dark:border-white dark:bg-white" : "border-border hover:bg-secondary/60"
                     )}
                   >
-                    <span className={cn("truncate text-[9px] font-black uppercase 2xl:text-[10px] 2xl:tracking-wider", on ? "text-white dark:text-slate-900" : "text-muted-foreground")}>{sec}</span>
-                    <span className={cn("shrink-0 text-[9px] font-black 2xl:text-[10px]", on ? "text-white/70 dark:text-slate-900/70" : "text-muted-foreground/70")}>· {n}</span>
+                    <SectorLogo name={sec} className="h-4 w-4 shrink-0 lg:h-[18px] lg:w-[18px] 2xl:h-5 2xl:w-5" />
+                    {/* on a wide screen the count goes under the name, so the logo takes no room from it */}
+                    <span className="flex min-w-0 items-center gap-0.5 lg:flex-col lg:items-start lg:gap-[3px]">
+                      <span className={cn("max-w-full truncate text-[9px] font-black uppercase 2xl:text-[10px] 2xl:tracking-wider", on ? "text-white dark:text-slate-900" : "text-muted-foreground")}>{sec}</span>
+                      <span className={cn("shrink-0 text-[9px] font-black 2xl:text-[10px]", on ? "text-white/70 dark:text-slate-900/70" : "text-muted-foreground/70")}><span className="lg:hidden">· </span>{n}</span>
+                    </span>
                   </button>
                 );
               })}
@@ -583,7 +595,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
               {(hiddenChips > 0 || showAllChips) && (
                 <button
                   onClick={() => setShowAllChips((v) => !v)}
-                  className="flex h-7 min-w-0 items-center justify-center rounded-full border border-dashed border-border px-2 leading-none transition-colors cursor-pointer hover:bg-secondary/60 2xl:px-2.5"
+                  className="flex h-7 min-w-0 items-center justify-center rounded-full border border-dashed border-border px-2 leading-none transition-colors cursor-pointer hover:bg-secondary/60 lg:h-9 lg:rounded-[12px] 2xl:px-2.5"
                 >
                   <span className="truncate text-[9px] font-black uppercase text-muted-foreground 2xl:text-[10px] 2xl:tracking-wider">
                     {showAllChips ? "Less" : `+${hiddenChips}`}
@@ -594,7 +606,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
             {picked.size > 0 && (
               <button
                 onClick={() => setSelectedSectors([])}
-                className="mt-2 text-[10px] font-black uppercase tracking-wider text-indigo-600 transition-colors cursor-pointer hover:text-indigo-500 dark:text-indigo-400"
+                className="mt-2 text-[10px] font-black uppercase tracking-wider text-indigo-600 transition-colors cursor-pointer hover:text-indigo-500 dark:text-indigo-400 min-[1360px]:mt-1 min-[1360px]:-mb-[9px] min-[1360px]:block"
               >
                 {picked.size} sector{picked.size > 1 ? "s" : ""} selected · clear
               </button>
@@ -737,7 +749,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
                         </div>
                       </td>
                       <td className="px-3 py-3">
-                        <span className={cn("inline-block rounded-md border px-2 py-0.5 text-[10px] font-black uppercase tracking-wider", pillClass(e.sector))}>
+                        <span className={cn("inline-flex items-center gap-[5px] whitespace-nowrap rounded-md border py-px pl-0.5 pr-2 align-middle text-[10px] font-black uppercase leading-none tracking-wider", pillClass(e.sector))}>
+                          <SectorLogo name={e.sector} className="h-[18px] w-[18px] shrink-0" />
                           {e.sector}
                         </span>
                       </td>
@@ -827,7 +840,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
                       {fresh && (
                         <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-px text-[9px] font-black uppercase text-white dark:bg-indigo-500">New</span>
                       )}
-                      <span className={cn("shrink-0 rounded border px-1.5 py-px text-[9px] font-black uppercase", pillClass(e.sector))}>{e.sector}</span>
+                      <SectorPill sector={e.sector} />
                     </div>
                     <div className="mt-0.5 flex flex-wrap gap-x-1.5 font-mono text-[11px] font-semibold text-muted-foreground">
                       <span className="whitespace-nowrap">{e.time}</span>
