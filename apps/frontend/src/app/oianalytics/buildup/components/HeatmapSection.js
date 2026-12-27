@@ -3,6 +3,7 @@
 import React, { memo, useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { num, fmt, timeOf, pctTxt, clamp } from '../utils/buildupEngine';
 import { attachScrollFix } from '../utils/scrollFix';
+import { Bolt, TableKey } from './TableKey';
 
 const SIDES = [
   ['call', 'Call'],
@@ -168,12 +169,6 @@ function scoreGrid({ D, cols, rows, sides, cumM, minutes, sens }) {
   };
 }
 
-const Bolt = ({ s = 10 }) => (
-  <svg viewBox="0 0 12 12" width={s} height={s} aria-hidden="true" className="bolt">
-    <path d="M7 .8 2 7h3.2L4.6 11.2 10 4.8H6.6L7 .8z" fill="currentColor" />
-  </svg>
-);
-
 /* One value: {cls, icon: '▲' | '▼' | 'bolt', text, pct, meter (0-100), alpha} */
 const Tile = ({ x }) => (
   <span className={x.cls} style={x.alpha ? { '--a': x.alpha } : undefined}>
@@ -304,9 +299,30 @@ const CSS = `
 .hmx .spk .nw{position:absolute;top:-8px;right:10px;font:700 9px var(--sans);letter-spacing:.03em;background:var(--tc);color:var(--on-solid);padding:1px 6px;border-radius:99px;box-shadow:0 0 0 2px var(--surface)}
 .hmx .radar-more{flex:none;font-size:12px;color:var(--muted);padding:0 6px}
 .hmx .radar-empty{color:var(--muted);font-size:12px;padding:2px}
-.hmx .legend .lg{display:inline-flex;align-items:center;gap:6px}
-.hmx .legend .hc{width:auto;min-height:20px;padding:1px 8px;transform:none;animation:none;display:inline-flex}
-.hmx .legend .hc::before{display:none}
+/* the key to the table, behind the "i" next to the title; under the sticky bar (20) */
+.hmx .ph{position:relative;align-items:center}
+.hmx .ttl{display:flex;align-items:center;gap:3px}
+.hmx .key-b{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--faint);transition:color .12s,background .12s}
+.hmx .key-b:hover{color:var(--ink);background:var(--surface2)}
+.hmx .key-b[aria-expanded="true"]{color:var(--accent);background:rgba(var(--acc-rgb),.1)}
+.hmx .key-p{position:absolute;z-index:15;top:36px;left:0;width:min(404px,100%);padding:16px 18px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 20px 44px -18px rgba(15,23,42,.4),0 3px 10px -4px rgba(15,23,42,.14);animation:key-in .14s ease-out}
+@keyframes key-in{from{opacity:0;transform:translateY(-4px)}}
+.hmx .key-p h4{margin:18px 0 8px;font-size:12.5px;font-weight:650;color:var(--ink)}
+.hmx .key-p h4:first-child{margin-top:0}
+.hmx .key-p p{margin:10px 0 0;color:var(--muted);font-size:12px;line-height:1.45}
+.hmx .key-p .hc{min-height:28px;padding:3px 6px;transform:none;animation:none;border-radius:8px}
+.hmx .key-p .hc::before{display:none}
+.hmx .key-p .hc .pv{font:600 12px/1.35 var(--sans);letter-spacing:0}
+.hmx .key-lv{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;text-align:center}
+.hmx .key-lv small{display:block;margin-top:5px;color:var(--muted);font-size:12px;line-height:1.2;white-space:nowrap}
+.hmx .key-lv small+small{margin-top:2px}
+.hmx .key-co{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.hmx .key-p dl{display:grid;grid-template-columns:76px 1fr;gap:9px 14px;align-items:center;margin:0;font-size:12.5px;line-height:17px}
+.hmx .key-p dt,.hmx .key-p dd{margin:0}
+.hmx .key-p dd span{display:block}
+.hmx .key-atm{display:block;height:26px;margin:1px;border:1.5px dashed rgba(var(--ink-rgb),.55);border-radius:8px}
+.hmx .key-p .key-ramp{min-height:14px;padding:0;background:linear-gradient(90deg,rgba(var(--rgb),.12),rgba(var(--rgb),.9))}
+.hmx .key-ramp-l{display:flex;justify-content:space-between;margin-top:5px;color:var(--muted);font-size:12px}
 /* column totals (sticky footer, styled like the segment tabs) */
 .hmx .hmt tfoot td,.hmx .hmt tfoot th{position:sticky;bottom:0;z-index:6;height:60px;padding:6px 5px;background:var(--surface2);border-top:2px solid var(--line);border-bottom:0}
 .hmx .hmt tfoot th.k{z-index:9;padding:0;cursor:default}
@@ -335,7 +351,7 @@ const CSS = `
   .hmx .kc .wt .s{display:inline}
   .hmx .kc .sr{display:none}
 }
-@media (prefers-reduced-motion: reduce){.hmx .hc,.hmx .spk{animation:none!important;transition:none!important}.hmx .hc::before{animation:none!important}}
+@media (prefers-reduced-motion: reduce){.hmx .hc,.hmx .spk,.hmx .key-p{animation:none!important;transition:none!important}.hmx .hc::before{animation:none!important}}
 `;
 
 const tone = (v, sd) =>
@@ -599,10 +615,9 @@ export const HeatmapSection = memo(function HeatmapSection({
     };
   };
 
-  const red = 'linear-gradient(90deg,rgba(var(--call-rgb),.12),rgba(var(--call-rgb),.9))';
-  const grn = 'linear-gradient(90deg,rgba(var(--put-rgb),.12),rgba(var(--put-rgb),.9))';
   const thr = grid.thr(cumM ? lastJ : undefined).map((x) => Math.round(x));
   const bucketLbl = (BUCKETS.find((b) => b[0] === n) || [0, `${n * 3}M`])[1];
+  const sensLbl = SENS_OPTS.find((x) => x[0] === sens)[1].toLowerCase();
   const cpLabel = { call: 'Call', put: 'Put', total: 'Put + Call' }[side] || 'Put − Call';
   const cwK = D.callWall.strike[t];
   const pwK = D.putWall.strike[t];
@@ -628,12 +643,17 @@ export const HeatmapSection = memo(function HeatmapSection({
     <section className="panel c12 hmx">
       <style>{CSS}</style>
       <div className="ph">
-        <div>
+        <div className="ttl">
           <h3>Build-up by time and strike</h3>
-          <p>
-            The 09:15 column is the total open interest at the open. Every column after it is the change in that
-            period. Higher strikes are at the top. Unusual jumps light up, routine changes stay quiet.
-          </p>
+          <TableKey
+            side={side}
+            cumM={cumM}
+            classic={view === 'classic'}
+            limits={thr}
+            usual={grid.R}
+            bucket={bucketLbl}
+            sens={sensLbl}
+          />
         </div>
         <div className="ctl">
           {pickOf('side', SIDES, 'Side', 'sSide')}
@@ -709,7 +729,7 @@ export const HeatmapSection = memo(function HeatmapSection({
         ) : (
           <div className="radar-empty">
             {D.openKnown
-              ? `No unusual spikes in view at ${SENS_OPTS.find((x) => x[0] === sens)[1].toLowerCase()} sensitivity.${
+              ? `No unusual spikes in view at ${sensLbl} sensitivity.${
                   sens !== 'high' ? ' Try High to catch smaller jumps.' : ''
                 }`
               : 'Spikes are measured against the 09:15 OI, which is not available for this session yet.'}
@@ -850,79 +870,6 @@ export const HeatmapSection = memo(function HeatmapSection({
             </tr>
           </tfoot>
         </table>
-      </div>
-
-      <div className="legend" id="hmLegend">
-        {view === 'spikes' ? (
-          <>
-            <span className="lg">
-              <span className="hc cr t0">
-                <span className="pv">1.2L</span>
-              </span>
-              Normal
-            </span>
-            <span className="lg">
-              <span className="hc cr t1">
-                <span className="pv">2.4L</span>
-              </span>
-              Active: jump ≥{thr[0]}%
-            </span>
-            <span className="lg">
-              <span className="hc cr t2">
-                <span className="pv">5.1L</span>
-              </span>
-              Strong: ≥{thr[1]}% and {+grid.R[1].toFixed(1)}× usual
-            </span>
-            <span className="lg">
-              <span className="hc cr t3">
-                <span className="pv">
-                  <Bolt s={8} />
-                  9.8L
-                </span>
-              </span>
-              Spike: ≥{thr[2]}% and {+grid.R[2].toFixed(1)}× usual
-            </span>
-            <span>
-              Jump = change as % of the strike&apos;s 09:15 OI ·{' '}
-              {cumM ? 'thresholds grow with time since the open' : `thresholds for ${bucketLbl} buckets`} · pulsing = latest
-              buckets
-            </span>
-          </>
-        ) : null}
-        {side === 'total' ? (
-          <>
-            <span>
-              <i style={{ background: 'linear-gradient(90deg,rgba(var(--acc-rgb),.12),rgba(var(--acc-rgb),.9))' }}></i>OI added (put + call)
-            </span>
-            <span>
-              <i style={{ background: 'linear-gradient(90deg,rgba(var(--unw-rgb),.12),rgba(var(--unw-rgb),.9))' }}></i>OI cut (put + call)
-            </span>
-          </>
-        ) : side === 'net' ? (
-          <>
-            <span>
-              <i style={{ background: grn }}></i>Put build-up leads
-            </span>
-            <span>
-              <i style={{ background: red }}></i>Call build-up leads
-            </span>
-          </>
-        ) : (
-          <>
-            <span>
-              <i style={{ background: red }}></i>Red: call build-up ▲ or put unwinding ▼
-            </span>
-            <span>
-              <i style={{ background: grn }}></i>Green: put build-up ▲ or call unwinding ▼
-            </span>
-          </>
-        )}
-        {view === 'classic' && <span>Darker means more OI: {cumM ? '1L, 10L, 1Cr' : '10K, 1L, 10L'}</span>}
-        <span>% under a value is the change since 09:15</span>
-        <span>
-          <i style={{ outline: '1.5px dashed var(--ink)', outlineOffset: -2, background: 'transparent' }}></i>
-          Strike nearest spot at that time
-        </span>
       </div>
     </section>
   );
