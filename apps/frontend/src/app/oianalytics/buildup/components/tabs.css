@@ -1,0 +1,32 @@
+/* Tabs (Tabs.js): a quiet track, and under the chosen option a pill in the colour of what it shows.
+   Colours come from the tokens in public/style.css, so light and dark follow the site.
+   --tb-p, --tb-g, --tb-f: side padding, gap and font size, for a section that has to fit them in. */
+.tb{position:relative;display:inline-grid;grid-auto-flow:column;height:36px;padding:3px;border-radius:10px;background:color-mix(in srgb,var(--ink) 5%,var(--surface));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ink) 5%,transparent)}
+.tb>*{grid-row:1}
+.tb button{position:relative;display:flex;align-items:center;justify-content:center;gap:var(--tb-g,6px);min-width:calc(2*var(--tb-p,11px) + 20px);padding:0 var(--tb-p,11px);border:0;border-radius:7px;background:none;color:var(--muted);font-size:var(--tb-f,13px);font-weight:550;white-space:nowrap;transition:color .15s,background .15s}
+.tb button[aria-pressed="false"]:hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 6%,transparent)}
+.tb button[aria-pressed="true"]{color:var(--accent);font-weight:650}
+.tb button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+/* room for the bold text, so nothing moves when it is chosen */
+.tb-t{display:inline-grid}
+.tb-t::after{content:attr(data-t);height:0;overflow:hidden;visibility:hidden;font-weight:650}
+.tb-l{align-self:center;padding:0 4px 0 9px;color:var(--muted);font-size:12.5px;white-space:nowrap}
+.tb-l::after{content:"";display:inline-block;width:1px;height:14px;margin-left:9px;background:var(--line);vertical-align:-2px}
+
+.tb-pill{--k:var(--acc-rgb);--tint:linear-gradient(rgba(var(--k),.09),rgba(var(--k),.09));--edge:linear-gradient(rgba(var(--k),.45),rgba(var(--k),.45));border:1px solid transparent;border-radius:7px;background:var(--tint) padding-box,linear-gradient(var(--surface),var(--surface)) padding-box,var(--edge) border-box;box-shadow:0 2px 6px -2px rgba(var(--k),.35);transform-origin:left}
+
+/* Call, Put, Split, Net, Total: the colours they have in the table */
+.tb-pill[data-v="call"]{--k:var(--call-rgb)}
+.tb-pill[data-v="put"]{--k:var(--put-rgb)}
+.tb-pill[data-v="split"],.tb-pill[data-v="net"]{--k:var(--ink-rgb);--edge:linear-gradient(90deg,rgba(var(--call-rgb),.5),rgba(var(--put-rgb),.5))}
+.tb-pill[data-v="split"]{--tint:linear-gradient(90deg,rgba(var(--call-rgb),.12) 50%,rgba(var(--put-rgb),.12) 50%)}
+.tb-pill[data-v="net"]{--tint:linear-gradient(90deg,rgba(var(--call-rgb),.09),rgba(var(--put-rgb),.09))}
+.tb button[data-v="call"][aria-pressed="true"]{color:color-mix(in srgb,var(--call) 86%,var(--ink))}
+.tb button[data-v="put"][aria-pressed="true"]{color:color-mix(in srgb,var(--put) 78%,var(--ink))}
+.tb button[data-v="split"][aria-pressed="true"],.tb button[data-v="net"][aria-pressed="true"]{color:var(--ink)}
+.tb-d{flex:none;width:8px;height:8px;border-radius:50%;background:var(--call)}
+.tb-d.p{background:var(--put)}
+.tb-d.t{background:var(--accent)}
+.tb-d.s{width:7px;height:7px;margin-right:8px;box-shadow:8px 0 0 var(--put)}
+.tb-d.n{background:linear-gradient(90deg,var(--call) 50%,var(--put) 50%)}
+.tb svg{flex:none}

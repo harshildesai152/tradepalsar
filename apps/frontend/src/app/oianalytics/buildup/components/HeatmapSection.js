@@ -4,13 +4,19 @@ import React, { memo, useState, useEffect, useLayoutEffect, useRef, useMemo } fr
 import { num, fmt, timeOf, pctTxt, clamp } from '../utils/buildupEngine';
 import { attachScrollFix } from '../utils/scrollFix';
 import { Bolt, TableKey } from './TableKey';
+import { Tabs } from './Tabs';
 
+const dot = (d) => <i className={`tb-d ${d}`} aria-hidden="true" />;
 const SIDES = [
-  ['call', 'Call'],
-  ['put', 'Put'],
-  ['split', 'Split'],
-  ['net', 'Net', 'Net = Put − Call (green: put build-up leads, red: call build-up leads)'],
-  ['total', 'Total', 'Total = Put + Call (overall OI added or cut, no direction)'],
+  ['call', 'Call', undefined, dot('c')],
+  ['put', 'Put', undefined, dot('p')],
+  ['split', 'Split', 'Call and put side by side', dot('s')],
+  ['net', 'Net', 'Net = Put − Call (green: put build-up leads, red: call build-up leads)', dot('n')],
+  ['total', 'Total', 'Total = Put + Call (overall OI added or cut, no direction)', dot('t')],
+];
+const METRICS = [
+  ['bucket', 'Per bucket', 'OI change within each column'],
+  ['cum', 'Since open', 'OI change from 09:15 up to each column'],
 ];
 // Which figures a cell shows: c = call, p = put, n = put − call, t = put + call.
 const SIDE_KEYS = { call: ['c'], put: ['p'], split: ['c', 'p'], net: ['n'], total: ['t'] };
@@ -48,6 +54,20 @@ const SENS_OPTS = [
   ['low', 'Low'],
   ['med', 'Medium'],
   ['high', 'High'],
+];
+const VIEWS = [
+  ['spikes', 'Spikes', 'Unusual jumps stand out', <Bolt key="i" s={12} />],
+  [
+    'classic',
+    'Heatmap',
+    'Darker means more OI',
+    <svg key="i" viewBox="0 0 12 12" width="12" height="12" fill="currentColor" aria-hidden="true">
+      <rect width="5.4" height="5.4" rx="1.3" opacity=".35" />
+      <rect x="6.6" width="5.4" height="5.4" rx="1.3" />
+      <rect y="6.6" width="5.4" height="5.4" rx="1.3" opacity=".75" />
+      <rect x="6.6" y="6.6" width="5.4" height="5.4" rx="1.3" opacity=".5" />
+    </svg>,
+  ],
 ];
 const TIER_NAME = ['Normal', 'Active', 'Strong', 'Spike'];
 
@@ -299,13 +319,18 @@ const CSS = `
 .hmx .spk .nw{position:absolute;top:-8px;right:10px;font:700 9px var(--sans);letter-spacing:.03em;background:var(--tc);color:var(--on-solid);padding:1px 6px;border-radius:99px;box-shadow:0 0 0 2px var(--surface)}
 .hmx .radar-more{flex:none;font-size:12px;color:var(--muted);padding:0 6px}
 .hmx .radar-empty{color:var(--muted);font-size:12px;padding:2px}
+/* the tabs stay in one line with the title as long as they can; on a phone every row is full */
+.hmx .ph,.hmx .radar-h{container-type:inline-size}
+@container (max-width:1290px){.hmx .ctl{--tb-p:8px}}
+@container (min-width:806px) and (max-width:1175px){.hmx .ph .ctl{--tb-p:6px;--tb-g:5px;--tb-f:12.5px;gap:6px}.hmx .ph .tb-l{display:none}}
+@container (max-width:560px){.hmx .ctl{--tb-p:4px;width:100%}.hmx .tb{display:grid;width:100%;height:40px;grid-auto-columns:1fr}.hmx .tb.has-l{grid-template-columns:auto}}
 /* the key to the table, behind the "i" next to the title; under the sticky bar (20) */
-.hmx .ph{position:relative;align-items:center}
+.hmx .ph{position:relative;z-index:15;align-items:center}
 .hmx .ttl{display:flex;align-items:center;gap:3px}
 .hmx .key-b{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--faint);transition:color .12s,background .12s}
 .hmx .key-b:hover{color:var(--ink);background:var(--surface2)}
 .hmx .key-b[aria-expanded="true"]{color:var(--accent);background:rgba(var(--acc-rgb),.1)}
-.hmx .key-p{position:absolute;z-index:15;top:36px;left:0;width:min(404px,100%);padding:16px 18px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 20px 44px -18px rgba(15,23,42,.4),0 3px 10px -4px rgba(15,23,42,.14);animation:key-in .14s ease-out}
+.hmx .key-p{position:absolute;z-index:1;top:36px;left:0;width:min(404px,100%);padding:16px 18px 18px;border:1px solid var(--line);border-radius:12px;background:var(--surface);box-shadow:0 20px 44px -18px rgba(15,23,42,.4),0 3px 10px -4px rgba(15,23,42,.14);animation:key-in .14s ease-out}
 @keyframes key-in{from{opacity:0;transform:translateY(-4px)}}
 .hmx .key-p h4{margin:18px 0 8px;font-size:12.5px;font-weight:650;color:var(--ink)}
 .hmx .key-p h4:first-child{margin-top:0}
@@ -623,21 +648,7 @@ export const HeatmapSection = memo(function HeatmapSection({
   const pwK = D.putWall.strike[t];
   const thCls = (c, j, extra = '') =>
     [c.base ? 'base' : '', j === lastJ && !c.base ? 'last' : '', extra].filter(Boolean).join(' ') || undefined;
-  const pickOf = (field, options, label, id) => (
-    <div className="seg" id={id} role="group" aria-label={label}>
-      {options.map(([v, l, tip]) => (
-        <button
-          key={v}
-          data-v={v}
-          title={tip}
-          aria-pressed={{ side, metric, bn: n, range }[field] === v}
-          onClick={() => setS((prev) => ({ ...prev, [field]: v }))}
-        >
-          {l}
-        </button>
-      ))}
-    </div>
-  );
+  const pick = (field) => (v) => setS((prev) => ({ ...prev, [field]: v }));
 
   return (
     <section className="panel c12 hmx">
@@ -656,10 +667,10 @@ export const HeatmapSection = memo(function HeatmapSection({
           />
         </div>
         <div className="ctl">
-          {pickOf('side', SIDES, 'Side', 'sSide')}
-          {pickOf('metric', [['bucket', 'Per bucket'], ['cum', 'Since open']], 'Measure', 'sMetric')}
-          {pickOf('bn', BUCKETS, 'Bucket size', 'sBucket')}
-          {pickOf('range', RANGES, 'Strikes each side of ATM', 'sRange')}
+          <Tabs id="sSide" name="Side" options={SIDES} value={side} onPick={pick('side')} />
+          <Tabs id="sMetric" name="Measure" options={METRICS} value={metric} onPick={pick('metric')} />
+          <Tabs id="sBucket" name="Bucket size" options={BUCKETS} value={n} onPick={pick('bn')} />
+          <Tabs id="sRange" name="Strikes each side of ATM" label="Strikes" options={RANGES} value={range} onPick={pick('range')} />
         </div>
       </div>
 
@@ -681,23 +692,8 @@ export const HeatmapSection = memo(function HeatmapSection({
             </div>
           </div>
           <div className="ctl">
-            <div className="seg" role="group" aria-label="Highlight">
-              {[
-                ['spikes', 'Spikes'],
-                ['classic', 'Heatmap'],
-              ].map(([v, l]) => (
-                <button key={v} aria-pressed={view === v} onClick={() => setView(v)}>
-                  {l}
-                </button>
-              ))}
-            </div>
-            <div className="seg" role="group" aria-label="Sensitivity">
-              {SENS_OPTS.map(([v, l]) => (
-                <button key={v} aria-pressed={sens === v} onClick={() => setSens(v)}>
-                  {l}
-                </button>
-              ))}
-            </div>
+            <Tabs id="sView" name="Highlight" options={VIEWS} value={view} onPick={setView} />
+            <Tabs id="sSens" name="Sensitivity" label="Sensitivity" options={SENS_OPTS} value={sens} onPick={setSens} />
           </div>
         </div>
         {hasRadar ? (
