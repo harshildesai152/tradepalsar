@@ -5,9 +5,11 @@ import { Sidebar } from "@/components/ui/Sidebar";
 import { Header } from "@/components/sectorscope/Header";
 import { useISTClock } from "@/hooks/useISTClock";
 
-import { clamp } from "./utils/buildupEngine";
+import { clamp, dayText, expiryText } from "./utils/buildupEngine";
 import { useBuildup, useExpiries } from "./utils/useBuildup";
-import { ScrubDock } from "./components/ScrubDock";
+import { INDEXES } from "./components/IndexCards";
+import { WallsHead } from "./components/BetweenWalls";
+import { ChainTools, ScrubDock } from "./components/ScrubDock";
 import { HeroAndKpis } from "./components/HeroAndKpis";
 import { WallCards } from "./components/WallCards";
 import { HeatmapSection } from "./components/HeatmapSection";
@@ -15,7 +17,6 @@ import { StrikeComparison, wallLegs } from "./components/StrikeComparison";
 import { TrendsGrid } from "./components/TrendsGrid";
 import { RegimeSection } from "./components/RegimeSection";
 
-const INDICES = ["NIFTY 50", "BANK NIFTY", "FIN NIFTY", "SENSEX"];
 const NONE = [];
 
 /** The shared header ticks every second; on its own, so the page below does not redraw with it. */
@@ -23,18 +24,10 @@ function ClockHeader(props) {
   return <Header currentTime={useISTClock()} {...props} />;
 }
 
-const dayText = (iso) =>
-  new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-IN", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    timeZone: "UTC",
-  });
-
 export default function OIBuildupIntraday() {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [S, setS] = useState({
-    idx: INDICES[0],
+    idx: INDEXES[0].id,
     exp: "", // "" = the nearest expiry
     day: "", // trading day on screen
     t: null, // slot being viewed; null = follow the live edge
@@ -59,12 +52,15 @@ export default function OIBuildupIntraday() {
     const list = offered || NONE;
     return !shownExp || list.includes(shownExp) ? list : [shownExp, ...list];
   }, [offered, shownExp]);
-  const indices = useMemo(() => INDICES.filter((k) => !expiriesMap || expiriesMap[k]), [expiriesMap]);
+  const indices = useMemo(() => INDEXES.filter(({ id }) => !expiriesMap || expiriesMap[id]), [expiriesMap]);
 
   if (D && S.day !== D.tradeDate) {
     // First data, or a new session on a page left open: follow it live.
     setS((prev) => ({ ...prev, day: D.tradeDate, t: null }));
   }
+  // The cards keep their last prices while another index loads; a remembered answer never replaces newer ones.
+  const [quotes, setQuotes] = useState(null);
+  if (D?.quotes && D.quotes !== quotes && (fresh || !quotes)) setQuotes(D.quotes);
   const last = D ? D.NB - 1 : 0;
   const t = S.t == null ? last : Math.min(S.t, last);
   const legs = useMemo(() => (D ? S.legs.filter((l) => D.at.has(l.k)) : NONE), [S.legs, D]);
@@ -106,6 +102,7 @@ export default function OIBuildupIntraday() {
     [nearest]
   );
   const setTime = useCallback((b) => setS((prev) => ({ ...prev, t: b >= last ? null : Math.max(0, b) })), [last]);
+  const goLatest = useCallback(() => setS((prev) => ({ ...prev, t: null })), []);
   const handleToggleLeg = useCallback((k) => {
     setS((prev) => {
       const sd = prev.side === "put" ? "p" : "c";
@@ -133,7 +130,29 @@ export default function OIBuildupIntraday() {
     return () => document.removeEventListener("keydown", onKey);
   }, [last]);
 
-  const status = error ? "error" : !fresh ? "loading" : D ? D.state : "no_data";
+  // Live data needs no label. A failed request has its own message below the cards.
+  let warning = "";
+  if (fresh && D?.state === "outdated") warning = `Old data, from ${dayText(D.tradeDate)}`; // nothing was collected since
+  else if (fresh && D?.state === "delayed") warning = `Delayed, data till ${D.asOf.slice(11, 16)}`;
+  else if (D && !D.openKnown) warning = "09:15 OI not available"; // the changes since the open read "—"
+  const note = warning || (D && !fresh && !error ? "Updating…" : "");
+  const viewing = D && t < last ? D.timestamps[t] : "";
+  const live = D?.state === "live";
+  const tools = useMemo(
+    () => (
+      <ChainTools
+        exp={shownExp}
+        expiries={expiries}
+        onSelectExpiry={handleSelectExpiry}
+        note={note}
+        warn={Boolean(warning)}
+        viewing={viewing}
+        live={live}
+        onLatest={goLatest}
+      />
+    ),
+    [shownExp, expiries, handleSelectExpiry, note, warning, viewing, live, goLatest]
+  );
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-background text-foreground">
@@ -148,26 +167,27 @@ export default function OIBuildupIntraday() {
 
       {/* Main Content Area */}
       <main className="flex min-w-0 flex-1 flex-col overflow-y-auto pb-16 md:pb-0" onScroll={hideTip}>
-        {/* Shared Header Navbar */}
-        <ClockHeader
-          isCollapsed={isCollapsed}
-          setIsCollapsed={setIsCollapsed}
-          title="OI Build-Up · Intraday"
-          subtitle="How index option writers build and unwind through the day"
-          showTimeframe={false}
-          indicatorText="OI"
-          showNotifications={true}
-        />
+        {/* Shared Header Navbar. In a box of its own it scrolls away: the bar below stays on screen instead. */}
+        <div>
+          <ClockHeader
+            isCollapsed={isCollapsed}
+            setIsCollapsed={setIsCollapsed}
+            title="OI Build-Up · Intraday"
+            subtitle="How index option writers build and unwind through the day"
+            showTimeframe={false}
+            indicatorText="OI"
+            showNotifications={true}
+          />
+        </div>
 
-        {/* Index, expiry and data status */}
+        {/* Index cards, and the bar that replaces them further down */}
         <ScrubDock
           idx={S.idx}
-          exp={shownExp}
-          status={status}
+          quotes={quotes}
           indices={indices}
-          expiries={expiries}
           onSelectIndex={handleSelectIndex}
-          onSelectExpiry={handleSelectExpiry}
+          viewing={viewing}
+          tools={tools}
         />
 
         {error && (
@@ -183,48 +203,27 @@ export default function OIBuildupIntraday() {
           </div>
         )}
 
-        {loading && !D && (
-          <div className="mx-4 my-2 flex items-center gap-3 text-sm text-muted-foreground">
-            <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            <span>Loading intra-day OI data for {S.idx}{shownExp ? ` (${shownExp})` : ""}...</span>
-          </div>
-        )}
-
-        {fresh && !D && (
-          <div className="mx-4 my-6 rounded-md border border-border px-4 py-6 text-center text-sm text-muted-foreground">
-            No OI data stored for {S.idx}{shownExp ? ` (${shownExp})` : ""} yet. It starts with the first bucket at 09:15.
+        {/* Without data: the first card with its title and the expiry, so another one can be chosen */}
+        {!D && (
+          <div className="wrap bd-wrap">
+            <section className="panel c12 bw">
+              <WallsHead tools={tools} />
+              <div className="bw-wait" role="status">
+                {loading && <div className="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />}
+                {loading
+                  ? `Loading intra-day OI data for ${S.idx}${shownExp ? ` (${expiryText(shownExp)})` : ""}...`
+                  : fresh
+                  ? `No OI data stored for ${S.idx}${shownExp ? ` (${expiryText(shownExp)})` : ""} yet. It starts with the first bucket at 09:15.`
+                  : "The data appears here as soon as the server answers."}
+              </div>
+            </section>
           </div>
         )}
 
         {/* Main Dashboard Wrap */}
         {D && (
-        <div className="wrap">
-          <p className="foot" style={{ margin: 0, gridColumn: "1 / -1" }}>
-            {D.state === "previous" || D.state === "pre_open" ? "Last session: " : ""}
-            <b>{dayText(D.tradeDate)}</b>
-            {D.asOf ? `, data as of ${D.asOf.slice(11, 19)} IST` : ""}
-            {D.liveSlot >= 0 ? ` · ${D.timestamps[D.liveSlot]} bucket still forming` : ""}
-            {" · "}each time label is a 3-min bucket START
-            {D.openKnown
-              ? D.openingFrom
-                ? ` · 09:15 OI is the closing OI of ${dayText(D.openingFrom)}`
-                : " · 09:15 OI is the first reading of the day (no previous close stored)"
-              : " · 09:15 baseline unavailable, changes since open shown as —"}
-            {t < last && (
-              <>
-                {" · "}
-                <b>Viewing {D.timestamps[t]}</b>{" "}
-                <button
-                  type="button"
-                  onClick={() => setTime(last)}
-                  style={{ textDecoration: "underline", cursor: "pointer", background: "none", border: "none", padding: 0, color: "inherit", font: "inherit" }}
-                >
-                  Back to live
-                </button>
-              </>
-            )}
-          </p>
-          <HeroAndKpis D={D} t={t} />
+        <div className="wrap bd-wrap">
+          <HeroAndKpis D={D} t={t} tools={tools} showTip={showTip} hideTip={hideTip} />
           <WallCards D={D} t={t} />
           <HeatmapSection
             D={D}

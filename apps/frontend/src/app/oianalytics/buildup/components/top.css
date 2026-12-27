@@ -1,0 +1,183 @@
+/* OI Build-Up, top of the page: the index cards (ix-), "Where price sits between the walls" (bw-)
+   with the expiry in its title line, and the bar shown once the cards are scrolled away (bd-).
+   Colours come from the tokens in public/style.css, so light and dark follow the site.
+   Sizes follow the width of the bar and the card, which changes with the side menu too. */
+
+/* ---------- index cards: the look of the Market Dashboard's, in this page's type ---------- */
+.ix{container-type:inline-size;width:100%;max-width:1600px;margin:0 auto;padding:18px 20px 8px}
+.ix-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px}
+.ix-card{display:block;min-width:0;padding:15px 18px 12px;border:1px solid var(--line);border-radius:16px;background:var(--surface);text-align:left;box-shadow:0 1px 2px rgba(15,23,42,.04),0 6px 18px -12px rgba(15,23,42,.18);transition:border-color .2s,box-shadow .2s}
+.ix-card:hover{border-color:color-mix(in srgb,#3b82f6 45%,var(--line))}
+.ix-card:focus-visible{outline:2px solid #3b82f6;outline-offset:3px;border-radius:16px}
+.ix-card[aria-pressed="true"]{border-color:#60a5fa;background:linear-gradient(160deg,color-mix(in srgb,#3b82f6 11%,var(--surface)),var(--surface) 75%);box-shadow:0 0 0 3px color-mix(in srgb,#3b82f6 13%,transparent),0 10px 24px -14px rgba(59,130,246,.45)}
+.ix-card>span{display:block}
+.ix-card .ix-top{display:flex;align-items:center;gap:10px}
+.ix-badge{display:grid;place-items:center;flex:none;width:32px;height:32px;border-radius:50%;color:#fff;box-shadow:0 4px 10px -4px rgba(0,0,0,.35)}
+.ix-name{font-size:13.5px;font-weight:650;letter-spacing:.02em;color:var(--muted);white-space:nowrap}
+.ix-card[aria-pressed="true"] .ix-name{color:color-mix(in srgb,#2563eb 78%,var(--ink))}
+.dark .ix-card[aria-pressed="true"] .ix-name{color:#8db5ff}
+.ix-go{margin-left:auto;color:var(--faint);transition:transform .2s,color .2s}
+.ix-card:hover .ix-go{transform:translateX(3px);color:var(--ink)}
+.ix-price{margin-top:11px;font:600 25px/1.15 var(--mono);letter-spacing:-.035em;white-space:nowrap}
+.ix-chg{margin-top:4px;color:var(--muted);font-size:13px;font-weight:600;white-space:nowrap}
+.ix-chg.up{color:var(--put)} .ix-chg.dn{color:var(--call)}
+.ix-card .ix-foot,.ix-card .ix-short{display:flex;justify-content:space-between;gap:4px;margin-top:11px;padding-top:9px;border-top:1px solid var(--line2);color:var(--muted);font-size:12px;white-space:nowrap}
+.ix-card .ix-short{display:none}
+.ix-foot b,.ix-short b{margin-left:3px;color:var(--ink);font:600 12px/1 var(--mono);letter-spacing:-.02em}
+
+.wrap.bd-wrap{width:100%;padding-top:8px} /* width: alone in it, the first card would shrink */
+
+/* ---------- the bar over the content: indices as tabs, expiry; it takes no room of its own ---------- */
+.bd-dock{position:sticky;top:env(safe-area-inset-top,0px);z-index:20;height:0}
+.bd{container-type:inline-size;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--surface) 94%,transparent);backdrop-filter:blur(10px);animation:bd-in .18s ease-out}
+@keyframes bd-in{from{opacity:0}}
+.bd-row{display:flex;align-items:center;gap:0 24px;max-width:1600px;height:58px;margin:0 auto;padding:0 20px} /* as wide as .wrap below it */
+.bd-tabs{display:flex;gap:2px;margin:0 0 -1px -12px;max-width:100%;overflow-x:auto;scrollbar-width:none}
+.bd-tabs::-webkit-scrollbar{display:none}
+.bd-tabs button{position:relative;height:58px;padding:0 12px;border:0;background:none;color:var(--muted);font-size:14px;font-weight:550;letter-spacing:-.005em;white-space:nowrap}
+.bd-tabs button:hover{color:var(--ink)}
+.bd-tabs button[aria-pressed="true"]{color:var(--ink);font-weight:650}
+.bd-tabs button[aria-pressed="true"]::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:3px;border-radius:3px 3px 0 0;background:var(--ink)}
+.bd-tabs button:focus-visible{outline-offset:-4px}
+.bd-r,.bw-tools{display:flex;align-items:center;gap:10px;margin-left:auto}
+.bd-exp{position:relative;display:flex;flex:none;align-items:center;height:36px;border:1px solid var(--line);border-radius:9px;background:var(--surface);cursor:pointer}
+.bd-exp:hover{border-color:var(--faint)}
+.bd-exp:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.bd-exp span{padding-left:12px;color:var(--muted);font-size:13px}
+/* !important: globals.css paints every .dark select with !important */
+label.bd-exp select{height:100%;padding:0 32px 0 8px;border:0;outline:0;background:transparent!important;appearance:none;font-weight:600;font-size:13.5px;cursor:pointer}
+.bd-exp option{background:var(--surface);color:var(--ink)}
+.bd-exp svg{position:absolute;right:11px;width:12px;height:12px;pointer-events:none;fill:none;stroke:var(--muted);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.bd-note{color:var(--muted);font-size:12.5px;white-space:nowrap}
+.bd-note.warn{color:var(--amber);font-weight:600}
+.bd-back{display:flex;flex:none;white-space:nowrap;align-items:center;gap:10px;height:36px;padding:0 4px 0 12px;border:1px solid color-mix(in srgb,var(--accent) 35%,var(--line));border-radius:9px;background:rgba(var(--acc-rgb),.07);font-size:13px}
+.bd-back b{padding:5px 10px;border-radius:6px;background:var(--accent);color:var(--on-solid);font-weight:600}
+
+/* ---------- between the walls ---------- */
+/* .panel.bw: public/style.css is loaded after this file, so .panel alone would win */
+.panel.bw{--bw-h:264px;container-type:inline-size;padding:18px 20px 12px}
+.bw .ph{flex-wrap:nowrap;align-items:center;gap:12px 24px;margin-bottom:16px}
+.bw-tools{flex:none}
+.bw-wait{display:flex;align-items:center;justify-content:center;gap:12px;min-height:330px;color:var(--muted);text-align:center}
+.bw .ph h3{min-width:0;font-size:16px;letter-spacing:-.01em}
+.bw-grid{--gut:92px;display:grid;grid-template-columns:minmax(216px,250px) minmax(0,1fr);gap:0 32px}
+
+/* the levels as a list, highest price first */
+.bw-levels{display:grid;grid-auto-rows:1fr;margin:0 0 24px}
+.bw-level{--k:var(--ink);display:grid;grid-template-columns:1fr auto;align-content:center;gap:1px 12px;padding:6px 0;border-top:1px solid var(--line2)}
+.bw-level:first-child{border-top:0}
+.bw-level.call{--k:var(--call)} .bw-level.put{--k:var(--put)} .bw-level.pain{--k:var(--amber)}
+.bw-level dt{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:550}
+.bw-level dt i{width:14px;height:4px;border-radius:2px;background:var(--k);flex:none}
+.bw-level.pain dt i{width:9px;height:9px;margin:0 2.5px;border-radius:2px;transform:rotate(45deg)}
+.bw-level.spot dt i{width:10px;height:10px;margin:0 2px;border-radius:50%}
+.bw-level dd{margin:0}
+.bw-level .v{font:600 17px/1.3 var(--mono);letter-spacing:-.02em;text-align:right}
+.bw-level .n{grid-column:1/-1;padding-left:23px;color:var(--muted);font-size:12.5px}
+.bw-level.spot .v{font-size:24px;line-height:1.15;letter-spacing:-.035em}
+.bw-level.spot dt{font-weight:650}
+
+/* the picture: day | price axis | OI, on one price scale */
+.bw-plot{display:grid;grid-template-columns:minmax(0,1fr) 82px minmax(0,34%);grid-template-rows:var(--bw-h) 24px;min-width:0}
+.bw-day,.bw-axis,.bw-oi{position:relative;grid-row:1;height:var(--bw-h)}
+.bw-day{grid-column:1;border-right:1px solid var(--line);cursor:crosshair}
+.bw-day svg{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
+.bw-line{position:absolute;left:0;right:0;height:1px;background:var(--line2)}
+.bw-p{fill:none;stroke:var(--ink);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.bw-p.call{stroke:var(--call)} .bw-p.put{stroke:var(--put)}
+.bw-p.gap{stroke-width:1.4;stroke-dasharray:1 5;opacity:.7}
+.bw-track{position:absolute;inset:0 var(--gut) 0 0}
+.bw-to{position:absolute;right:0;height:0;margin-top:-.5px;border-top:1px dashed var(--ink);opacity:.55}
+.bw-to.call{border-color:var(--call)} .bw-to.put{border-color:var(--put)}
+.bw-dot{position:absolute;width:11px;height:11px;margin:-5.5px;border-radius:50%;background:var(--ink);border:2px solid var(--surface)}
+.bw-dot.live::after{content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid var(--ink);animation:bw-live 2s ease-out infinite}
+@keyframes bw-live{from{transform:scale(1);opacity:.6}to{transform:scale(2.6);opacity:0}}
+.bw-gap{position:absolute;right:46px;width:1px;background:var(--k)}
+.bw-gap.call{--k:var(--call)} .bw-gap.put{--k:var(--put)}
+.bw-gap::before,.bw-gap::after{content:"";position:absolute;left:-3px;width:7px;height:7px;border:solid var(--k);transform:rotate(45deg)}
+.bw-gap::before{top:1px;border-width:1.5px 0 0 1.5px} .bw-gap::after{bottom:1px;border-width:0 1.5px 1.5px 0}
+.bw-gap b{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);padding:3px 7px;border-radius:6px;background:var(--surface);border:1px solid color-mix(in srgb,var(--k) 35%,var(--line));font:600 12px/1.2 var(--mono);white-space:nowrap}
+.bw-cross{position:absolute;top:0;bottom:0;width:1px;background:var(--faint);opacity:0;pointer-events:none}
+
+.bw-axis{grid-column:2;font:500 12px/1 var(--mono);color:var(--muted)}
+.bw-axis>*{position:absolute;left:12px;transform:translateY(-50%)}
+.bw-axis b{left:0;right:4px;padding:4px 0 4px 12px;border-radius:0 5px 5px 0;color:var(--on-solid);font-weight:600}
+.bw-axis b.call{background:color-mix(in srgb,var(--call) 94%,#000)} .bw-axis b.put{background:color-mix(in srgb,var(--put) 84%,#000)} .bw-axis b.spot{background:var(--ink);color:var(--surface)}
+.bw-axis .bw-pain{z-index:1;left:-4.5px;width:9px;height:9px;border-radius:2px;background:var(--amber);box-shadow:0 0 0 2px var(--surface);transform:translateY(-50%) rotate(45deg)}
+
+.bw-oi{grid-column:3;padding-right:62px}
+.bw-oi>div{position:relative;height:100%}
+.bw-bar{position:absolute;left:0;transform:translateY(-50%);border-radius:0 3px 3px 0;transition:width .3s}
+.bw-bar.call{background:color-mix(in srgb,var(--call) 30%,var(--surface))}
+.bw-bar.put{background:color-mix(in srgb,var(--put) 30%,var(--surface))}
+.bw-bar.call.wall{background:var(--call)} .bw-bar.put.wall{background:var(--put)}
+.bw-bar em{position:absolute;left:calc(100% + 8px);top:50%;transform:translateY(-50%);font:600 13px/1 var(--mono);color:var(--ink);white-space:nowrap}
+
+.bw-times{container-type:inline-size;position:relative;margin-right:var(--gut);grid-column:1;grid-row:2;color:var(--muted);font:500 11.5px/1 var(--mono)}
+.bw-times span{position:absolute;top:10px;transform:translateX(-50%)}
+.bw-times span:first-child{transform:none} .bw-times span:last-child{transform:translateX(-100%)}
+
+@container (max-width:420px){.bw-times span:nth-child(even){display:none}}
+@container (max-width:200px){.bw-times span:not(:first-child,:last-child){display:none}}
+
+/* four narrow cards: high and low without decimals */
+@container (min-width:781px) and (max-width:1090px){
+  .ix-card{padding-inline:14px}
+  .ix-card .ix-top{gap:8px}
+  .ix-card .ix-foot{display:none}
+  .ix-card .ix-short{display:flex}
+}
+/* cards two by two; the bar has room for the indices only, or for the way back */
+@container (max-width:780px){
+  .ix-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .bd .bd-exp,.bd .bd-note,.bd.viewing .bd-tabs{display:none}
+  .bd.viewing .bd-r{margin:0}
+  /* title and expiry side by side, everything else on lines of its own */
+  .bw .ph{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .bw .bw-tools{display:contents}
+  .bw .bd-back,.bw .bd-note{grid-column:1/-1;justify-self:start}
+  .bw .bd-exp{grid-area:1/2}
+  .bw .bd-note:not(.warn){display:none}
+}
+/* the list above the picture */
+@container (max-width:980px){
+  .bw-grid{grid-template-columns:minmax(0,1fr);gap:18px}
+  .bw-levels{grid-auto-rows:auto;grid-template-columns:repeat(4,minmax(0,1fr));margin:0}
+  .bw-level{grid-template-columns:1fr;align-content:start;padding:0 14px;border:0;border-left:1px solid var(--line2)}
+  .bw-level:first-child{padding-left:0;border-left:0}
+  .bw-level .v{text-align:left;line-height:28px}
+  .bw-level .n{padding:0}
+}
+/* phones */
+@container (max-width:520px){
+  .bd-tabs{width:calc(100% + 40px);max-width:none;margin:0 -20px;padding:0 8px}
+  .bw .ph{column-gap:12px}
+  .bw .ph h3{font-size:15px}
+  .bd-exp span{display:none}
+  label.bd-exp select{padding:0 28px 0 11px;font-size:13px}
+  .bd-exp svg{right:9px}
+  .ix-row{gap:10px}
+  .ix-card{padding:11px 12px 10px;border-radius:14px}
+  .ix-card .ix-top{gap:8px}
+  .ix-badge{width:26px;height:26px}
+  .ix-badge svg{width:14px;height:14px}
+  .ix-name{font-size:12.5px;letter-spacing:0}
+  .ix-go{display:none}
+  .ix-price{margin-top:8px;font-size:20px}
+  .ix-chg{font-size:12px}
+  .ix-card .ix-foot{display:none}
+  .ix-card .ix-short{display:flex;justify-content:flex-start;gap:9px;margin-top:5px;padding:0;border:0;font-size:11.5px}
+  .ix-short b{margin-left:1px;font-size:11.5px}
+  .bw-grid{--gut:14px;gap:16px}
+  .bw-gap{display:none}
+  .bw-levels{grid-template-columns:1fr}
+  .bw-level{grid-template-columns:auto 1fr auto;align-items:center;padding:7px 0;border:0;border-top:1px solid var(--line2)}
+  .bw-level:first-child{border-top:0}
+  .bw-level .v{grid-column:3;text-align:right} .bw-level .n{grid-column:2;grid-row:1}
+  .bw-plot{grid-template-columns:minmax(0,1fr) 78px minmax(0,31%)}
+  .bw-axis{font-size:11px}
+  .bw-oi{padding-right:50px}
+  .bw-bar em{left:calc(100% + 5px);font-size:11.5px}
+}
+@media(max-width:520px){.ix{padding-top:14px}}
+@media(prefers-reduced-motion:reduce){.bw-dot.live::after{animation:none;opacity:0}.bd{animation:none}.bw-bar,.ix-card,.ix-go{transition:none}}

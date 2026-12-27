@@ -211,6 +211,7 @@ def page(tmp_path, monkeypatch):
     monkeypatch.setattr(repository, "_PREV_CLOSE_CACHE", {})
     monkeypatch.setattr(svc, "_chains", {})
     monkeypatch.setattr(svc, "_closes", {})
+    monkeypatch.setattr(svc, "_last_spots", {})
     p = SimpleNamespace(svc=svc, repo=repository, now=at(10, 1), live=None, day_closes={"spot": 0.0, "fut": {}},
                         futures={"ltp": 118.0, "expiry": EXP, "prev_close": 99.0,
                                  "series": [{"t": "09:54", "ltp": 115.0}, {"t": "09:57", "ltp": 116.0}]})
@@ -386,6 +387,76 @@ def test_holiday_shows_the_last_session(page):
     page.store(at(9, 33), 101, [10, 51, 100], [100, 50, 10], feed=True)   # it trades after all
     page.now = at(9, 34)
     assert page.get().json()["trade_date"] == "2026-12-23"
+
+
+def test_without_the_contract_file(page, monkeypatch):
+    """Angel refuses its contract file at times: the nearest expiry then comes from our own readings."""
+    async def refused(index):
+        raise RuntimeError("403 Forbidden")
+
+    async def offered(index):
+        return [EXP, "26JAN2027"]
+
+    page.store(at(9, 57), 111, [15, 50, 100], [100, 50, 10])
+    monkeypatch.setattr(page.svc.oi_expiries, "datetime", page.svc.datetime)      # the test's clock
+    source, url = page.client.app.state.data_source, "/api/oi/index/NIFTY%2050/buildup"
+    source.get_available_expiries = offered
+    assert page.client.get(url).json()["expiry"] == EXP
+    source.get_available_expiries = refused
+    page.svc._chains.clear()
+    r = page.client.get(url)
+    assert (r.status_code, r.json()["expiry"], r.json()["trade_date"]) == (200, EXP, DAY.isoformat())
+    assert page.client.get("/api/oi/index/SENSEX/buildup").status_code == 503    # nothing stored for it
+
+
+def test_a_day_without_data_is_never_passed_off_as_today(page):
+    """The market is open, or has been, and nothing was collected: the page is told that the data is old."""
+    state = lambda: (page.get().json()["state"], page.get().json()["trade_date"])
+    for now, want in (
+        (at(9, 14), "pre_open"), (at(9, 16), "previous"),          # the first reading is on its way
+        (at(9, 20), "outdated"), (at(13, 0), "outdated"), (at(20, 0), "outdated"),
+        (at(8, 0, day=DAY + timedelta(days=1)), "outdated"),
+    ):
+        page.now = now
+        assert state() == (want, PREV.isoformat()), now
+    page.now = at(13, 0)
+    page.store(at(12, 57), 111, [15, 50, 100], [100, 50, 10], feed=True)
+    assert state() == ("live", DAY.isoformat())
+
+
+def test_index_cards(page):
+    """Live from the index board; after hours the last stored reading, also when the board is empty."""
+    def save(when, name, spot):
+        asyncio.run(page.repo.save_index_oi_5m(when, {name: {**analytics(spot, [1, 1, 1], [1, 1, 1]), "index": name}}))
+
+    board = page.client.app.state.orchestrator.indices
+    board.update({
+        "NIFTY 50": {"ltp": 112.5, "change": 12.5, "pct_change": 12.5, "high": 114.0, "low": 99.0, "open": 101.0},
+        "BANK NIFTY": {"ltp": 510.0, "change": -5.0, "pct_change": -0.97, "high": 520.0, "low": 505.0, "open": 515.0},
+        "SENSEX": {"ltp": 810.0, "change": 0.0, "pct_change": 0.0, "high": 0.0, "low": 0.0, "open": 0.0},
+    })
+    save(at(15, 40, day=PREV), "SENSEX", 800)
+    save(at(15, 40, day=PREV), "FIN NIFTY", 250)
+    page.store(at(9, 57), 111, [15, 50, 100], [100, 50, 10])
+    page.live = {**analytics(111.9, [16, 50, 100], [100, 50, 10]), "as_of": at(10, 1).isoformat()}
+    got = page.get().json()
+    cards = got["quotes"]
+    assert cards["NIFTY 50"] == {"price": 112.5, "change": 12.5, "change_pct": 12.5, "high": 114.0, "low": 99.0}
+    assert got["spot"][-1] == 112.5                                # the page and its card agree
+    assert cards["BANK NIFTY"]["change_pct"] == -0.97
+    assert cards["SENSEX"] == {"price": 810.0, "change": 10.0, "change_pct": 1.25, "high": None, "low": None}
+    assert cards["FIN NIFTY"] == dict.fromkeys(("price", "change", "change_pct", "high", "low"))  # nothing of today
+
+    save(at(15, 40), "BANK NIFTY", 508)
+    save(at(15, 40, day=PREV), "BANK NIFTY", 500)
+    page.store(at(15, 40), 113, [16, 50, 100], [100, 50, 10])
+    page.now, page.live = at(18, 0), None
+    page.svc._last_spots.clear()
+    cards = page.get().json()["quotes"]
+    assert cards["NIFTY 50"] == {"price": 113.0, "change": 13.0, "change_pct": 13.0, "high": 114.0, "low": 99.0}
+    board.clear()                                                  # a restart, and Angel does not answer
+    cards = page.get().json()["quotes"]
+    assert cards["BANK NIFTY"] == {"price": 508.0, "change": 8.0, "change_pct": 1.6, "high": None, "low": None}
 
 
 def test_previous_closes_are_kept_from_the_quotes(page):

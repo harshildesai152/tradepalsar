@@ -43,6 +43,19 @@ export const pctTxt = (p) => {
 
 export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
+/** "2026-12-24" -> "Thu, 24 Dec". */
+export const dayText = (iso) =>
+  new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
+
+/** "29DEC2026" -> "29 Dec 2026". */
+export const expiryText = (e) =>
+  e.replace(/^(\d{1,2})([A-Z])([A-Z]{2})(\d{4})$/, (_, d, a, b, y) => `${+d} ${a}${b.toLowerCase()} ${y}`);
+
 /* ---------- regimes: names and colours ---------- */
 export const REG = {
   lb: {
@@ -86,6 +99,7 @@ export function toDataset(p) {
     state: p.state,
     asOf: p.as_of,
     openingFrom: p.opening_from,
+    quotes: p.quotes, // the four indices: {index: {price, change, change_pct, high, low}}
     K: p.strikes,
     at, // strike -> its position in K
     n: p.strikes.length,

@@ -238,11 +238,9 @@ async def index_buildup(
     if key not in OPT_UNDERLYING:
         raise HTTPException(404, f"No OI build-up for '{index}'. Supported: {sorted(OPT_UNDERLYING)}")
     try:
+        expiry = expiry or await oi_buildup.nearest_expiry(request.app.state.data_source, key)
         if not expiry:
-            nearest = await oi_expiries.resolve_target_expiries(request.app.state.data_source, key)
-            if not nearest:
-                raise HTTPException(503, "The list of expiries is still loading, please try again in a moment.")
-            expiry = nearest[0]
+            raise HTTPException(503, "The list of expiries is still loading, please try again in a moment.")
         answer = await oi_buildup.load(request.app, _orchestrator(request), key, expiry.upper())
     except HTTPException:
         raise

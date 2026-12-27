@@ -927,6 +927,16 @@ async def latest_index_oi_session(index_name: str, expiry: str, upto: date, skip
         ).scalar_one_or_none()
 
 
+async def stored_index_expiries(index_name: str) -> list[str]:
+    """Every expiry of the index with stored readings, e.g. ["29DEC2026", "05JAN2027"], in no order."""
+    S = models.IndexOISummary5m
+    sm = get_sessionmaker()
+    async with sm() as session:
+        return list((await session.execute(
+            select(S.expiry).where(S.index_name == index_name, S.expiry != "").distinct()
+        )).scalars())
+
+
 async def iter_index_oi_readings(index_name: str, expiry: str, day: date, since: datetime | None = None):
     """One day of one chain, oldest first, as lists of (bucket, spot, [(strike, call OI, put OI)]).
 
@@ -956,7 +966,7 @@ async def iter_index_oi_readings(index_name: str, expiry: str, day: date, since:
             yield [(to_ist(b), float(spot or 0), by_bucket[b]) for b, spot in part]
 
 
-async def last_index_spot(index_name: str, before: date) -> float:
+async def last_index_spot(index_name: str, before: date, since: date = date.min) -> float:
     """Spot of the index's last stored reading before `before` (its close; 0 = none stored)."""
     S = models.IndexOISummary5m
     sm = get_sessionmaker()
@@ -964,7 +974,7 @@ async def last_index_spot(index_name: str, before: date) -> float:
         spot = (
             await session.execute(
                 select(S.spot)
-                .where(S.index_name == index_name, S.trade_date < before, S.spot > 0)
+                .where(S.index_name == index_name, S.trade_date >= since, S.trade_date < before, S.spot > 0)
                 .order_by(S.trade_date.desc(), S.bucket.desc())
                 .limit(1)
             )

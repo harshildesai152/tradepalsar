@@ -17,11 +17,12 @@ import json
 import logging
 import time as _mono
 from dataclasses import dataclass, field
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
-from app.core.timeframes import IST, MARKET_OPEN, is_trading_day, to_ist
+from app.core.timeframes import IST, MARKET_OPEN, is_trading_day, session_day, to_ist
 from app.db import repository
 from app.engine.oi_buildup import SLOTS, ChainDay, fingerprint, label, slot_of, to_parts
+from app.services import oi_expiries
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ _CLOSE_FIELD_END = time(15, 15)  # after the close a quote's "close" turns into 
 _DELAYED_S = 240              # a bucket plus the collector's delay
 _TTL_LIVE_S = 4.0
 _MAX_CHAINS = 8               # ~1.5 MB each
+_CARDS = ("NIFTY 50", "BANK NIFTY", "SENSEX", "FIN NIFTY")   # the index cards on top of the page
 _MAX_REVS = 40                # answers a page can catch up from: the last ~7 minutes of live refreshes
 
 
@@ -90,7 +92,22 @@ class _Chain:
 
 
 _chains: dict[tuple[str, str], _Chain] = {}
+_last_spots: dict[tuple[str, date], tuple] = {}   # (index, day) -> (good until, last spot, the close before)
 _closes: dict[date, dict] = {}   # day -> {index: {"spot", "fut": {EXPIRY: close}}}, kept in system_settings
+
+
+async def nearest_expiry(source, index: str) -> str | None:
+    """The nearest expiry: from Angel's contract file or, while Angel refuses it (for hours on 25
+    and 26 Dec 2026, and every restart asks again), from the readings we have stored ourselves."""
+    try:
+        found = await oi_expiries.resolve_target_expiries(source, index)
+        if found:
+            return found[0]
+    except Exception as e:  # noqa: BLE001
+        logger.warning("OI build-up: no contract file for %s (%r), using the stored expiries", index, e)
+    stored = sorted((datetime.strptime(e, "%d%b%Y").date(), e) for e in await repository.stored_index_expiries(index))
+    today = datetime.now(IST).date()
+    return next((e for day, e in stored if day >= today), stored[-1][1] if stored else None)
 
 
 async def load(app, orch, index: str, expiry: str) -> _Chain:
@@ -177,6 +194,8 @@ async def _refresh(source, orch, c: _Chain) -> None:
         c.frozen[c.day] = c.data.fingerprint()
         c.day = None
     live = _live_reading(source, orch, c, now)
+    # The index board at the same moment, so the page's spot and its card agree.
+    board = dict(orch.indices) if c.day == session_day(now) else {}
     base = await _opening_oi(orch, c) if c.day else None
     waiting = await _futures(source, c, now) if c.day else False
     state, as_of = _state(c, now, live)
@@ -192,6 +211,7 @@ async def _refresh(source, orch, c: _Chain) -> None:
         "prev_close": {k: c.prev.get(k) for k in ("spot", "futures")},
         "opening_from": base["day"].isoformat() if base and base.get("day") else None,
         "futures_contract": (c.quote or {}).get("expiry"),
+        "quotes": await _quotes(c, board, now, live) if c.day else {},
     }
 
     def build() -> tuple:
@@ -298,6 +318,10 @@ def _state(c: _Chain, now: datetime, live: tuple | None) -> tuple[str, datetime 
         return "no_data", None
     at = live[3] if live else min(now, _slot_time(c.day, max(0, c.data.last)))
     if c.day != now.date():
+        due = session_day(now)                       # the session the page should be showing by now
+        since = now - to_ist(datetime.combine(due, MARKET_OPEN))
+        if c.day < due and due not in c.frozen and since.total_seconds() > _DELAYED_S:
+            return "outdated", at                    # nothing was collected in it: never pass this off as today's
         return ("pre_open" if is_trading_day(now.date()) and now.time() < MARKET_OPEN else "previous"), at
     if now.time() >= _LIVE_END:
         return "closed", at
@@ -382,6 +406,48 @@ async def _spot_prev_close(source, c: _Chain) -> None:
             c.prev["spot"] = round(float(close), 2)
     except Exception:
         logger.exception("OI build-up: previous close of %s unavailable", c.index)
+
+
+async def _quotes(c: _Chain, board: dict, now: datetime, live: tuple | None) -> dict:
+    """The index cards: price, change since the previous close, high and low of the day shown.
+
+    While the market trades they are the live index board. Afterwards the price is the index's
+    last stored reading, the one its own page shows: after a restart on a weekend the board is
+    empty for as long as Angel does not answer (27 Dec 2026). None = not known."""
+    trading, out = not _is_over(c.day, now), {}
+    for name in _CARDS:
+        q = board.get(name) or {}
+        price = float((live[1] if live and name == c.index else q.get("ltp")) or 0) if trading else 0.0
+        # open 0 = Angel does not keep this index up to date: its change means nothing.
+        change, pct = (q.get("change"), q.get("pct_change")) if price and q.get("open") else (None, None)
+        if change is None:
+            spot, prev = await _last_spot(name, c.day)
+            price = price or spot
+            if price and prev:
+                change, pct = price - prev, (price / prev - 1) * 100
+        out[name] = {
+            "price": round(price, 2) or None,
+            "change": None if change is None else round(change, 2),
+            "change_pct": None if pct is None else round(pct, 2),
+            "high": q.get("high") or None,
+            "low": q.get("low") or None,
+        }
+    return out
+
+
+async def _last_spot(index: str, day: date) -> tuple[float, float]:
+    """(the index's last stored spot of `day`, its close before that day), looked up once a minute."""
+    until, spot, prev = _last_spots.get((index, day), (0.0, 0.0, 0.0))
+    if until <= _mono.monotonic():
+        try:
+            spot = await repository.last_index_spot(index, day + timedelta(days=1), since=day)
+            prev = ((await saved_closes(day)).get(index) or {}).get("spot") or await repository.last_index_spot(index, day)
+        except Exception:                            # the cards must never cost the page
+            logger.exception("OI build-up: last spot of %s unavailable", index)
+        for old in [k for k in _last_spots if k[1] != day]:
+            del _last_spots[old]
+        _last_spots[(index, day)] = (_mono.monotonic() + 60, spot, prev)
+    return spot, prev
 
 
 async def saved_closes(day: date) -> dict:
