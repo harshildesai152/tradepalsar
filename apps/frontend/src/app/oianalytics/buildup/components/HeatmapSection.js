@@ -246,7 +246,7 @@ const CSS = `
 .hmx .hc .pv{font:600 12.5px var(--mono);letter-spacing:-.01em;color:var(--ink);white-space:nowrap}
 .hmx .hc .pp{font:600 10.5px var(--mono);letter-spacing:-.01em;color:var(--muted);white-space:nowrap}
 .hmx .hc .ar{font-size:8px;margin-right:4px;opacity:.9;vertical-align:1px}
-.hmx .hc .bolt{margin-right:3px;vertical-align:-1px}
+.hmx .hc .bolt{display:inline-block;margin-right:3px;vertical-align:-1px}
 .hmx .hc.cr{--rgb:var(--call-rgb);--tc:var(--call)}
 .hmx .hc.cg{--rgb:var(--put-rgb);--tc:var(--put)}
 .hmx .hc.ca{--rgb:var(--acc-rgb);--tc:var(--accent)}
