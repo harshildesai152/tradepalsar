@@ -264,14 +264,11 @@ export function MarketDashboard() {
                   // the automatic refreshes are silent.
                   <div className={`oi-data ${current && !refreshing ? "" : "updating"}`} aria-busy={!current || refreshing}>
                     <div className="chart-card">
+                      {/* The legend lives in the chart's own header now, so the
+                          card no longer ends on a stray legend strip. */}
                       <StrikeChart rows={data.strikes} spot={spot} atm={data.atm_strike} symbol={selectedIndex}
                         windowStart={ex.baseLbl ? data.start_time : null} windowEnd={endClock(data)} />
                       <div className="chart-foot">
-                        <div className="legend">
-                          <span><i style={{ background: "var(--put)" }} />PUT OI</span>
-                          <span><i style={{ background: "var(--call)" }} />CALL OI</span>
-                          <span><i style={{ background: "var(--accentSoft)", border: "1px solid var(--accent)" }} />ATM</span>
-                        </div>
                         <span className="muted" style={{ fontSize: 11 }}>Values in Lakhs/Crores</span>
                       </div>
                     </div>
