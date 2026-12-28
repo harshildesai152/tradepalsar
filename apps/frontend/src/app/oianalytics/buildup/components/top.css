@@ -62,23 +62,42 @@ label.bd-exp select{height:100%;padding:0 32px 0 8px;border:0;outline:0;backgrou
 .bw .ph h3{min-width:0;font-size:16px;letter-spacing:-.01em}
 .bw-grid{--gut:92px;display:grid;grid-template-columns:minmax(216px,250px) minmax(0,1fr);gap:0 32px}
 
-/* the levels as a list, highest price first */
-.bw-levels{display:grid;grid-auto-rows:1fr;margin:0 0 24px}
-.bw-level{--k:var(--ink);display:grid;grid-template-columns:1fr auto;align-content:center;gap:1px 12px;padding:6px 0;border-top:1px solid var(--line2)}
-.bw-level:first-child{border-top:0}
-.bw-level.call{--k:var(--call)} .bw-level.put{--k:var(--put)} .bw-level.pain{--k:var(--amber)}
-.bw-level dt{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:550}
-.bw-level dt i{width:14px;height:4px;border-radius:2px;background:var(--k);flex:none}
-.bw-level.pain dt i{width:9px;height:9px;margin:0 2.5px;border-radius:2px;transform:rotate(45deg)}
-.bw-level.spot dt i{width:10px;height:10px;margin:0 2px;border-radius:50%}
-.bw-level dd{margin:0}
-.bw-level .v{font:600 17px/1.3 var(--mono);letter-spacing:-.02em;text-align:right}
-.bw-level .n{grid-column:1/-1;padding-left:23px;color:var(--muted);font-size:12.5px}
-.bw-level.spot .v{font-size:24px;line-height:1.15;letter-spacing:-.035em}
-.bw-level.spot dt{font-weight:650}
+/* figures of the whole chain; the walls head the list only where the picture has no room for them */
+.bw-facts{display:grid;grid-auto-rows:1fr;margin:0;position:relative}
+.bw-fact{--k:var(--ink);display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;gap:1px 12px;padding:4px 0;border-top:1px solid var(--line2)}
+.bw-fact.calls{border-top:0}
+.bw-fact.calls,.bw-fact.call{--k:var(--call)} .bw-fact.puts,.bw-fact.put{--k:var(--put)} .bw-fact.pain{--k:var(--amber)}
+.bw-fact dt{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:550;white-space:nowrap}
+.bw-fact dt i{flex:none;width:10px;height:10px;border-radius:50%;background:var(--k)}
+.bw-fact.pain dt i{width:9px;height:9px;margin:0 .5px;border-radius:2px;transform:rotate(45deg)}
+.bw-fact.pcr dt i{background:linear-gradient(90deg,var(--put) 50%,var(--call) 50%)}
+.bw-fact.fut dt i{background:none;border:2.5px solid var(--faint)}
+.bw-lv dt i{height:4px;border-radius:2px}
+.bw-fact dd{margin:0}
+.bw-fact .v{font:600 18px/1.3 var(--mono);letter-spacing:-.025em;text-align:right}
+.bw-fact.calls .v,.bw-fact.puts .v{color:var(--k)}
+.bw-fact .n{grid-column:1/-1;padding-left:19px;color:var(--muted);font-size:12.5px;min-height:19px}
+.bw-fact.calls .n,.bw-fact.puts .n{grid-column:1}
+.bw-fact .n b{font-weight:600}
+.bw-fact.calls .n b,.bw-fact.puts .n b{color:var(--ink)}
+/* both changes on one scale: 6.09Cr and 30.03L are hard to compare as text */
+.bw-fact .m{width:84px;height:5px;border-radius:3px;background:color-mix(in srgb,var(--k) 13%,var(--surface));overflow:hidden}
+.bw-fact .m i{display:block;height:100%;border-radius:3px;background:var(--k);transition:width .3s}
+.bw-fact .m i.cut{opacity:.45}
+.bw-facts .bw-lv{position:absolute;width:1px;height:1px;padding:0;border:0;overflow:hidden;clip-path:inset(50%)}
+
+/* what a wall does, at the end of its bar */
+.bw-wall{position:absolute;z-index:1;display:grid;gap:3px;transform:translateY(-50%);padding:1px 0 1px 4px;border-radius:6px;background:var(--surface);white-space:nowrap;transition:left .3s}
+.bw-w1{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.bw-w1>b{font:600 14px/18px var(--mono);letter-spacing:-.02em}
+.bw-w1 em{padding:0 8px;border-radius:99px;font:600 11.5px/18px var(--sans);color:color-mix(in srgb,var(--k) 84%,var(--ink));background:color-mix(in srgb,var(--k) 13%,transparent)}
+.bw-w2{color:var(--muted);font-size:12px;line-height:15px}
+.bw-w2 b{color:color-mix(in srgb,var(--k) 84%,var(--ink));font:600 12px/15px var(--mono)}
+.bw-w2 i{font-style:normal}
+.bw-w1 .call,.bw-w2 .call{--k:var(--call)} .bw-w1 .put,.bw-w2 .put{--k:var(--put)} .bw-w1 .flat,.bw-w2 .flat{--k:var(--muted)}
 
 /* the picture: day | price axis | OI, on one price scale */
-.bw-plot{display:grid;grid-template-columns:minmax(0,1fr) 82px minmax(0,34%);grid-template-rows:var(--bw-h) 24px;min-width:0}
+.bw-plot{display:grid;grid-template-columns:minmax(0,1fr) 132px minmax(0,38%);grid-template-rows:var(--bw-h) 24px;min-width:0}
 .bw-day,.bw-axis,.bw-oi{position:relative;grid-row:1;height:var(--bw-h)}
 .bw-day{grid-column:1;border-right:1px solid var(--line);cursor:crosshair}
 .bw-day svg{position:absolute;inset:0;width:100%;height:100%;overflow:hidden}
@@ -93,25 +112,26 @@ label.bd-exp select{height:100%;padding:0 32px 0 8px;border:0;outline:0;backgrou
 .bw-dot.live::after{content:"";position:absolute;inset:-2px;border-radius:50%;border:2px solid var(--ink);animation:bw-live 2s ease-out infinite}
 @keyframes bw-live{from{transform:scale(1);opacity:.6}to{transform:scale(2.6);opacity:0}}
 .bw-gap{position:absolute;right:46px;width:1px;background:var(--k)}
-.bw-gap.call{--k:var(--call)} .bw-gap.put{--k:var(--put)}
+.bw-gap.call,.bw-pts.call{--k:var(--call)} .bw-gap.put,.bw-pts.put{--k:var(--put)}
 .bw-gap::before,.bw-gap::after{content:"";position:absolute;left:-3px;width:7px;height:7px;border:solid var(--k);transform:rotate(45deg)}
 .bw-gap::before{top:1px;border-width:1.5px 0 0 1.5px} .bw-gap::after{bottom:1px;border-width:0 1.5px 1.5px 0}
-.bw-gap b{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);padding:3px 7px;border-radius:6px;background:var(--surface);border:1px solid color-mix(in srgb,var(--k) 35%,var(--line));font:600 12px/1.2 var(--mono);white-space:nowrap}
+.bw-pts{position:absolute;right:46.5px;transform:translate(50%,-50%);padding:3px 7px;border-radius:6px;background:var(--surface);border:1px solid color-mix(in srgb,var(--k) 35%,var(--line));font:600 12px/1.2 var(--mono);white-space:nowrap}
 .bw-cross{position:absolute;top:0;bottom:0;width:1px;background:var(--faint);opacity:0;pointer-events:none}
 
 .bw-axis{grid-column:2;font:500 12px/1 var(--mono);color:var(--muted)}
-.bw-axis>*{position:absolute;left:12px;transform:translateY(-50%)}
-.bw-axis b{left:0;right:4px;padding:4px 0 4px 12px;border-radius:0 5px 5px 0;color:var(--on-solid);font-weight:600}
+.bw-axis>*{position:absolute;right:13px;transform:translateY(-50%)}
+.bw-axis b{left:0;right:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;height:24px;padding:0 9px 0 11px;border-radius:0 6px 6px 0;color:var(--on-solid);font-size:13px;font-weight:600}
+.bw-axis b span{font:550 11.5px/1 var(--sans)}
 .bw-axis b.call{background:color-mix(in srgb,var(--call) 94%,#000)} .bw-axis b.put{background:color-mix(in srgb,var(--put) 84%,#000)} .bw-axis b.spot{background:var(--ink);color:var(--surface)}
-.bw-axis .bw-pain{z-index:1;left:-4.5px;width:9px;height:9px;border-radius:2px;background:var(--amber);box-shadow:0 0 0 2px var(--surface);transform:translateY(-50%) rotate(45deg)}
+.bw-axis b.none{color:var(--muted);background:var(--surface2)}
+.bw-axis .bw-pain{z-index:1;left:-4.5px;right:auto;width:9px;height:9px;border-radius:2px;background:var(--amber);box-shadow:0 0 0 2px var(--surface);transform:translateY(-50%) rotate(45deg)}
 
-.bw-oi{grid-column:3;padding-right:62px}
+.bw-oi{grid-column:3;padding-right:164px}
 .bw-oi>div{position:relative;height:100%}
 .bw-bar{position:absolute;left:0;transform:translateY(-50%);border-radius:0 3px 3px 0;transition:width .3s}
 .bw-bar.call{background:color-mix(in srgb,var(--call) 30%,var(--surface))}
 .bw-bar.put{background:color-mix(in srgb,var(--put) 30%,var(--surface))}
 .bw-bar.call.wall{background:var(--call)} .bw-bar.put.wall{background:var(--put)}
-.bw-bar em{position:absolute;left:calc(100% + 8px);top:50%;transform:translateY(-50%);font:600 13px/1 var(--mono);color:var(--ink);white-space:nowrap}
 
 .bw-times{container-type:inline-size;position:relative;margin-right:var(--gut);grid-column:1;grid-row:2;color:var(--muted);font:500 11.5px/1 var(--mono)}
 .bw-times span{position:absolute;top:10px;transform:translateX(-50%)}
@@ -139,14 +159,31 @@ label.bd-exp select{height:100%;padding:0 32px 0 8px;border:0;outline:0;backgrou
   .bw .bd-exp{grid-area:1/2}
   .bw .bd-note:not(.warn){display:none}
 }
-/* the list above the picture */
-@container (max-width:980px){
-  .bw-grid{grid-template-columns:minmax(0,1fr);gap:18px}
-  .bw-levels{grid-auto-rows:auto;grid-template-columns:repeat(4,minmax(0,1fr));margin:0}
-  .bw-level{grid-template-columns:1fr;align-content:start;padding:0 14px;border:0;border-left:1px solid var(--line2)}
-  .bw-level:first-child{padding-left:0;border-left:0}
-  .bw-level .v{text-align:left;line-height:28px}
-  .bw-level .n{padding:0}
+@container (max-width:1300px){.bw-plot{grid-template-columns:minmax(0,1fr) 132px minmax(0,40%)}}
+/* the list in a row under the picture */
+@container (max-width:1120px){
+  .bw-grid{grid-template-columns:minmax(0,1fr);gap:16px}
+  .bw-facts{order:1;grid-auto-rows:auto;grid-template-columns:repeat(5,auto);padding-bottom:6px}
+  .bw-fact{grid-template-columns:minmax(0,1fr);align-content:start;padding:2px 14px;border:0;border-left:1px solid var(--line2)}
+  .bw-fact.calls{padding-left:0;border:0}
+  .bw-fact.fut{padding-right:0}
+  .bw-fact .v{text-align:left}
+  .bw-fact .n{padding:0}
+  .bw-fact .m{width:auto;margin-top:5px}
+}
+/* too narrow to write at the walls: they head the list, and it stands in two columns, calls and puts side by side */
+@container (max-width:760px){
+  .bw-plot{grid-template-columns:minmax(0,1fr) 80px minmax(0,34%)}
+  .bw-oi{padding-right:4px}
+  .bw-wall,.bw-axis b span{display:none}
+  .bw-axis b{justify-content:flex-end}
+  .bw-facts{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 0}
+  .bw-facts .bw-lv{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
+  .bw-facts .bw-fact{padding:0 0 0 16px;border:0;border-left:1px solid var(--line2)}
+  .bw-facts .bw-fact:nth-child(odd){padding:0 16px 0 0;border:0}
+  .bw-facts .bw-fact.fut{grid-column:1/-1}
+  .bw-lv .w{display:grid;gap:3px;margin-top:3px}
+  .bw-fact .far{display:none}
 }
 /* phones */
 @container (max-width:520px){
@@ -169,15 +206,15 @@ label.bd-exp select{height:100%;padding:0 32px 0 8px;border:0;outline:0;backgrou
   .ix-card .ix-short{display:flex;justify-content:flex-start;gap:9px;margin-top:5px;padding:0;border:0;font-size:11.5px}
   .ix-short b{margin-left:1px;font-size:11.5px}
   .bw-grid{--gut:14px;gap:16px}
-  .bw-gap{display:none}
-  .bw-levels{grid-template-columns:1fr}
-  .bw-level{grid-template-columns:auto 1fr auto;align-items:center;padding:7px 0;border:0;border-top:1px solid var(--line2)}
-  .bw-level:first-child{border-top:0}
-  .bw-level .v{grid-column:3;text-align:right} .bw-level .n{grid-column:2;grid-row:1}
-  .bw-plot{grid-template-columns:minmax(0,1fr) 78px minmax(0,31%)}
+  .bw-gap,.bw-pts{display:none}
+  .bw-fact .far{display:block;color:var(--muted);font-size:12.5px}
+  .bw-facts .bw-fact{padding-left:13px}
+  .bw-facts .bw-fact:nth-child(odd){padding:0 13px 0 0}
+  .bw-lv .bw-w1{display:contents}
+  .bw-lv .bw-w1 em{order:1;padding:0;background:none}
+  .bw-plot{grid-template-columns:minmax(0,1fr) 76px minmax(0,31%)}
   .bw-axis{font-size:11px}
-  .bw-oi{padding-right:50px}
-  .bw-bar em{left:calc(100% + 5px);font-size:11.5px}
+  .bw-axis b{font-size:12px}
 }
 @media(max-width:520px){.ix{padding-top:14px}}
-@media(prefers-reduced-motion:reduce){.bw-dot.live::after{animation:none;opacity:0}.bd{animation:none}.bw-bar,.ix-card,.ix-go{transition:none}}
+@media(prefers-reduced-motion:reduce){.bw-dot.live::after{animation:none;opacity:0}.bd{animation:none}.bw-bar,.bw-wall,.bw-fact .m i,.ix-card,.ix-go{transition:none}}

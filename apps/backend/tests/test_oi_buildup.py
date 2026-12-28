@@ -68,6 +68,7 @@ def test_no_close_on_file():
     assert p["open_known"] and p["call_change"] == [0, 1]     # the 09:15 reading is the opening
     p = payload(chain(base=None, s1=(109, [12, 50, 100], [1, 1, 1])))
     assert not p["open_known"] and p["call_change"] == [None, None] and p["pcr_change"] == [None, None]
+    assert p["call_wall"]["state"] == p["put_wall"]["state"] == [None, None]
     assert p["call_wall"]["change"] == [None, None] and p["real"] == [0, 1]
 
 
@@ -77,6 +78,16 @@ def test_missing_slots_are_carried_and_marked():
     assert p["call_oi"][3] == p["call_oi"][1] and p["spot"] == [None, 109, 109, 109, 112]
     assert p["regime"][:4] == [None] * 4                      # first three slots, then a gap
     assert p["regime"][4] == {"k": "lb", "d": 4, "ds": 3.0}
+
+
+@pytest.mark.parametrize("oi, state", [(1006, "build"), (1005, "hold"), (1000, "hold"), (995, "hold"), (994, "unwind")])
+def test_wall_status_is_the_change_since_the_open(oi, state):
+    opening = {k: {"call_oi": c, "put_oi": q} for k, c, q in rows([1, 5, 1000], [1, 1000, 1])}
+    # on the way there it went to the other side, which the status does not care about
+    way = {f"s{s}": (115, [1, 5, 2000 - oi], [1, 2000 - oi, 1]) for s in range(1, 8)}
+    p = payload(chain(opening, **way, s8=(115, [1, 5, oi], [1, oi, 1])))
+    for wall in (p["call_wall"], p["put_wall"]):
+        assert wall["state"][-1] == state and wall["change"][-1] == oi - 1000 and wall["state"][0] == "hold"
 
 
 @pytest.mark.parametrize("d_oi, d_spot, k", [(5, 1, "lb"), (5, -1, "sb"), (-5, 1, "sc"), (-5, -1, "lu"),
@@ -92,9 +103,9 @@ def test_walls_follow_spot_and_say_what_they_do():
     p = payload(d)
     assert p["call_wall"]["strike"][-1] == 120 and p["put_wall"]["strike"][-1] == 110   # 900 at 120 is above spot
     assert p["call_wall"]["oi"][-1] == 1016 and p["call_wall"]["change"][-1] == 916
-    assert p["call_wall"]["state"][-1] == "build" and p["put_wall"]["state"][-1] == "unwind"
-    still = chain(**{f"s{s}": (115, [10, 50, 1000], [1, 700, 1]) for s in range(1, 9)})
-    assert payload(still)["call_wall"]["state"][-1] == "hold"
+    # the status is the change since the open: the put wall grew from 50 and only lost a little lately
+    assert p["call_wall"]["state"][-1] == p["put_wall"]["state"][-1] == "build"
+    assert p["put_wall"]["oi"][-1] < p["put_wall"]["oi"][3]
     assert p["atm"][-1] == 110                                    # 115 is as near to 120: the lower one
     # spot on a strike belongs to both sides, spot outside the chain never fails
     assert payload(chain(s1=(110, [9, 99, 1], [1, 99, 9])))["call_wall"]["strike"][1] == 110

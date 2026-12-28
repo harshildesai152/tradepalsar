@@ -1,26 +1,5 @@
 import { num, timeOf, clamp, LAST_SLOT } from './buildupEngine';
 
-export function spark(values, color, w = 120, h = 30, area = true) {
-  const vals = (values || []).filter((v) => Number.isFinite(v));
-  if (!vals.length) return '';
-  const lo = Math.min(...vals),
-    hi = Math.max(...vals),
-    r = hi - lo || 1,
-    last = vals.length - 1;
-  const pts = vals.map((v, i) => [
-    last ? (i / last) * w : w, // a single value: just the dot
-    hi === lo ? h / 2 : h - 2 - ((v - lo) / r) * (h - 4),
-  ]);
-  const d = pts
-    .map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1))
-    .join('');
-  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="overflow:visible" aria-hidden="true">${
-    area ? `<path d="${d}L${w} ${h}L${pts[0][0].toFixed(1)} ${h}Z" fill="${color}" opacity=".12"/>` : ''
-  }<path d="${d}" fill="none" stroke="${color}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" opacity=".9"/><circle cx="${
-    pts[last][0]
-  }" cy="${pts[last][1]}" r="2.6" fill="${color}"/></svg>`;
-}
-
 /**
  * Draws a chart of per-slot series into `host`.
  * o = {h, series: [{name, v, color, ax, dash, step, w, tf}], ml, r1, f0, f1, label};

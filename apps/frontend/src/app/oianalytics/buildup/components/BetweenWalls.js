@@ -1,23 +1,18 @@
 "use client";
 
-import React, { memo, useMemo, useRef } from 'react';
+import React, { Fragment, memo, useMemo, useRef } from 'react';
 import { num, fmt, sg, timeOf, LAST_SLOT } from '../utils/buildupEngine';
+import { ChainFacts, WallState, pts } from './ChainFacts';
 import './top.css';
 
 /* Price runs up the card, as on a trader's chart: resistance overhead, support underneath.
- * The day's path, the strike axis and the OI bars share that one scale. All figures come from
- * the API; this file only places them. */
+ * The day's path, the strike axis and the OI bars share that one scale, and what belongs to a
+ * level stands at it: strike, distance, OI and what the wall does. No figure is there twice.
+ * All figures come from the API; this file only places them. */
 const H = 264; // height of the plot in px (--bw-h in top.css)
-const TAG = 23; // room one price tag needs on the axis
+const TAG = 26; // room one price tag needs on the axis
 const STEPS = [50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000];
 const TIMES = [0, 20, 40, 60, 80, 100, LAST_SLOT];
-
-const pts = (d) => `${num(Math.abs(d))} ${Math.round(Math.abs(d)) === 1 ? 'pt' : 'pts'}`;
-const fromSpot = (level, spot) => {
-  if (spot == null) return '';
-  const d = Math.round(level - spot);
-  return d === 0 ? 'at spot' : `${pts(d)} ${d > 0 ? 'above' : 'below'} spot`;
-};
 
 /** SVG paths of a per-slot series up to slot t: {solid, dotted}; dotted spans slots nothing was stored for. */
 function paths(v, D, t, Y, step) {
@@ -134,25 +129,6 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
   }, [D, t, call, put, pain, at]);
   const { Y, tags } = g;
 
-  /* ---------- the same levels as a list, highest price first ---------- */
-  const change = D.spotChange[t];
-  const levels = [
-    { id: 'call', name: 'Call wall', v: call, note: fromSpot(call, spot) },
-    { id: 'pain', name: 'Max pain', v: pain, note: fromSpot(pain, spot) },
-    {
-      id: 'spot',
-      name: 'Spot',
-      v: at,
-      note:
-        spot == null ? (
-          'Not recorded for this time'
-        ) : (
-          <span className={change == null ? undefined : change >= 0 ? 'up' : 'dn'}>{sg(change)} pts today</span>
-        ),
-    },
-    { id: 'put', name: 'Put wall', v: put, note: fromSpot(put, spot) },
-  ].sort((a, b) => b.v - a.v);
-
   /* ---------- reading values off the chart ---------- */
   const readDay = (e) => {
     const r = cross.current.parentElement.getBoundingClientRect();
@@ -164,7 +140,12 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
       `<b>${timeOf(b, D.timestamps)}</b>` +
         (D.real[b]
           ? row('Call wall', num(D.callWall.strike[b])) +
-            row('Spot', D.spot[b] == null ? '—' : num(D.spot[b], 1)) +
+            row(
+              'Spot',
+              D.spot[b] == null
+                ? '—'
+                : num(D.spot[b], 1) + (D.spotChange[b] == null ? '' : `<span class="pct">${sg(D.spotChange[b])} today</span>`)
+            ) +
             row('Max pain', num(D.maxPain[b])) +
             row('Put wall', num(D.putWall.strike[b]))
           : '<div>No data was stored for this time</div>'),
@@ -201,18 +182,7 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
     <section className="panel c12 bw" id="hero" aria-label="Where price sits between the walls">
       <WallsHead tools={tools} />
       <div className="bw-grid">
-        <dl className="bw-levels">
-          {levels.map((l) => (
-            <div key={l.id} className={`bw-level ${l.id}`}>
-              <dt>
-                <i aria-hidden="true" />
-                {l.name}
-              </dt>
-              <dd className="v">{l.id === 'spot' ? (spot == null ? '—' : num(spot, 1)) : num(l.v)}</dd>
-              <dd className="n">{l.note}</dd>
-            </div>
-          ))}
-        </dl>
+        <ChainFacts D={D} t={t} />
 
         <div
           className="bw-plot"
@@ -271,14 +241,18 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
               [
                 ['call', Y(call), Y(at), call - spot],
                 ['put', Y(at), Y(put), spot - put],
-              ].map(
-                ([side, y1, y2, d]) =>
-                  y2 - y1 > 40 && (
-                    <span key={side} className={`bw-gap ${side}`} style={{ top: y1 + 3, height: y2 - y1 - 6 }}>
-                      <b>{pts(d)}</b>
-                    </span>
-                  )
-              )}
+              ].map(([side, y1, y2, d]) => {
+                const mid = (y1 + y2) / 2;
+                return (
+                  <Fragment key={side}>
+                    {y2 - y1 > 40 && <span className={`bw-gap ${side}`} style={{ top: y1 + 3, height: y2 - y1 - 6 }} />}
+                    {/* close to a wall there is no room for the arrow; the distance stays, on its side of the spot */}
+                    <b className={`bw-pts ${side}`} style={{ top: side === 'call' ? Math.min(mid, y2 - 14) : Math.max(mid, y1 + 14) }}>
+                      {pts(d)}
+                    </b>
+                  </Fragment>
+                );
+              })}
           </div>
 
           {/* the price axis both sides share */}
@@ -289,9 +263,21 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
               </span>
             ))}
             <i className="bw-pain" style={{ top: Y(pain) }} />
-            <b className="call" style={{ top: tags.call }}>{num(call)}</b>
-            <b className="put" style={{ top: tags.put }}>{num(put)}</b>
-            {spot != null && <b className="spot" style={{ top: tags.spot }}>{num(spot, 1)}</b>}
+            {[
+              ['call', 'Call wall', num(call)],
+              ['put', 'Put wall', num(put)],
+              ['spot', 'Spot', spot == null ? '—' : num(spot, 1)],
+            ].map(([id, name, v]) => (
+              <b
+                key={id}
+                className={id === 'spot' && spot == null ? 'spot none' : id}
+                style={{ top: tags[id] }}
+                title={id === 'spot' && spot == null ? 'Not recorded for this time' : undefined}
+              >
+                <span>{name}</span>
+                {v}
+              </b>
+            ))}
           </div>
 
           {/* OI at that price */}
@@ -302,9 +288,19 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
                   key={q.side + q.k}
                   className={`bw-bar ${q.side}${q.wall ? ' wall' : ''}`}
                   style={{ top: q.y, height: g.thick, width: `${(q.oi / g.top) * 100}%` }}
+                />
+              ))}
+              {[
+                ['call', D.callWall],
+                ['put', D.putWall],
+              ].map(([side, wall]) => (
+                <div
+                  key={side}
+                  className="bw-wall"
+                  style={{ top: Math.max(17, tags[side]), left: `calc(${(wall.oi[t] / g.top) * 100}% + 6px)` }}
                 >
-                  {q.wall && <em>{fmt(q.oi)}</em>}
-                </span>
+                  <WallState side={side} wall={wall} t={t} />
+                </div>
               ))}
             </div>
           </div>

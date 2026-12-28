@@ -17,7 +17,8 @@ Rules
     the grid and the charts always agree with each other.
   * Call wall = strike at or above spot with the most call OI; put wall = strike at
     or below spot with the most put OI. A wall is building / unwinding when its OI
-    moved by more than 0.4% in the last 15 minutes.
+    is more than 0.5% above / below that strike's opening OI: the same change the page
+    prints next to it, where less than that reads 0%. Opening OI unknown = no status.
   * Regime = change of total OI and of spot over the last 3 slots (9 minutes).
   * A slot's futures price is the price at the slot's START, the moment its spot and
     OI were read. The candle's close is 3 minutes later, which put up to 3 minutes of
@@ -42,8 +43,7 @@ SLOTS = OI_BUCKETS_PER_DAY
 LAST_SLOT = SLOTS - 1                 # the closing bucket, stored as 15:39 or 15:40
 _END_MIN = 15 * 60 + 45               # nothing after this belongs to the session
 
-WALL_SLOTS = 5                        # 15 minutes
-WALL_MOVE = 0.004
+WALL_MOVE = 0.005                     # of the opening OI
 REGIME_SLOTS = 3                      # 9 minutes
 REGIME_FLAT = 0.00003                 # a spot move below 0.003% of the opening spot is flat
 
@@ -358,16 +358,21 @@ def to_parts(
 
     def wall(side: str) -> dict:
         out: dict[str, list] = {"strike": [], "oi": [], "change": [], "change_pct": [], "state": []}
-        for s, slot in enumerate(slots):
+        for slot in slots:
             i = getattr(slot, f"{side}_wall")
             oi = getattr(slot, side)[i]
-            move = oi - getattr(slots[max(0, s - WALL_SLOTS)], side)[i]
-            change, pct = since_open(oi, getattr(slots[0], side)[i])
+            opening = getattr(slots[0], side)[i]
+            change, pct = since_open(oi, opening)
             out["strike"].append(strikes[i])
             out["oi"].append(oi)
             out["change"].append(change)
             out["change_pct"].append(pct)
-            out["state"].append("build" if move > oi * WALL_MOVE else "unwind" if move < -oi * WALL_MOVE else "hold")
+            out["state"].append(
+                None if change is None
+                else "build" if change > opening * WALL_MOVE
+                else "unwind" if change < -opening * WALL_MOVE
+                else "hold"
+            )
         return out
 
     def nearest(spot: float) -> float | int:

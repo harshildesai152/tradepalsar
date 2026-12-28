@@ -8,10 +8,8 @@ import { useISTClock } from "@/hooks/useISTClock";
 import { clamp, dayText, expiryText } from "./utils/buildupEngine";
 import { useBuildup, useExpiries } from "./utils/useBuildup";
 import { INDEXES } from "./components/IndexCards";
-import { WallsHead } from "./components/BetweenWalls";
+import { BetweenWalls, WallsHead } from "./components/BetweenWalls";
 import { ChainTools, ScrubDock } from "./components/ScrubDock";
-import { HeroAndKpis } from "./components/HeroAndKpis";
-import { WallCards } from "./components/WallCards";
 import { HeatmapSection } from "./components/HeatmapSection";
 import { StrikeComparison, wallLegs } from "./components/StrikeComparison";
 import { TrendsGrid } from "./components/TrendsGrid";
@@ -223,8 +221,7 @@ export default function OIBuildupIntraday() {
         {/* Main Dashboard Wrap */}
         {D && (
         <div className="wrap bd-wrap">
-          <HeroAndKpis D={D} t={t} tools={tools} showTip={showTip} hideTip={hideTip} />
-          <WallCards D={D} t={t} />
+          <BetweenWalls D={D} t={t} tools={tools} showTip={showTip} hideTip={hideTip} />
           <HeatmapSection
             D={D}
             t={t}
