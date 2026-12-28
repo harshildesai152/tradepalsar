@@ -164,6 +164,62 @@ function saveOpen(storageKey, isOpen) {
   }
 }
 
+// PREVIEW ONLY: three designs to choose from, switched with the buttons at the bottom of the screen.
+// Once one is chosen, the other two and the switch go.
+const DESIGN_KEY = "menu_design_preview";
+const designListeners = new Set();
+let design = null;
+
+function readDesign() {
+  if (design === null) {
+    try {
+      design = Number(localStorage.getItem(DESIGN_KEY)) || 1;
+    } catch {
+      design = 1;
+    }
+  }
+  return design;
+}
+
+function pickDesign(next) {
+  design = next;
+  try {
+    localStorage.setItem(DESIGN_KEY, String(next));
+  } catch {
+    // storage is blocked: kept until the page is reloaded
+  }
+  designListeners.forEach((listener) => listener());
+}
+
+function useDesign() {
+  return useSyncExternalStore(
+    (listener) => {
+      designListeners.add(listener);
+      return () => designListeners.delete(listener);
+    },
+    readDesign,
+    () => 1,
+  );
+}
+
+function DesignSwitch({ current }) {
+  return (
+    <div className={styles.switch} role="group" aria-label="Menu design">
+      <span>Menu design</span>
+      {[1, 2, 3].map((n) => (
+        <button key={n} type="button" aria-pressed={n === current} onClick={() => pickDesign(n)}>
+          {n}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// Designs 2 and 3 keep these as buttons at the bottom instead of rows in the list.
+const QUICK_IDS = ["Watchlist", "News", "Account", "Ops"];
+const QUICK_ITEMS = QUICK_IDS.map((id) => MENU.flat().find((item) => item.id === id));
+const SHORT_MENU = MENU.map((part) => part.filter((item) => !QUICK_IDS.includes(item.id))).filter((part) => part.length);
+
 // Every page mounts its own menu: the next one starts scrolled to where this one was.
 let lastScrollTop = 0;
 
@@ -209,9 +265,9 @@ function NewTabLink({ href, label }) {
   );
 }
 
-function PageRow({ href, label, icon: Icon, count, isSub, isActive, isLoading, onSelect }) {
+function PageRow({ href, label, icon: Icon, count, isSub, isOnPath, isActive, isLoading, onSelect }) {
   return (
-    <div className={styles.item}>
+    <div className={cn(styles.item, isOnPath && styles.path, isSub && (isActive || isLoading) && styles.pathEnd)}>
       <MenuLink
         href={href}
         onSelect={onSelect}
@@ -249,6 +305,7 @@ function MenuGroup({ group, currentPage, isActive, isInPageTabOpen, pendingHref,
   // While a page loads, the mark is on the row that was clicked.
   const isLoading = pendingHref === group.href && !isOpen;
   const holdsOpenPage = isActive && !pendingHref;
+  const markedSub = group.subs.findIndex((sub) => (pendingHref ? sub.href === pendingHref : isHere && sub.page === currentPage));
 
   return (
     <div>
@@ -286,10 +343,11 @@ function MenuGroup({ group, currentPage, isActive, isInPageTabOpen, pendingHref,
       <div id={listId} className={cn(styles.fold, isOpen && styles.open, toggled !== null && styles.moves)}>
         <div className={styles.foldIn}>
           <div className={styles.subs}>
-            {group.subs.map((sub) => (
+            {group.subs.map((sub, index) => (
               <PageRow
                 key={sub.href}
                 isSub
+                isOnPath={index < markedSub}
                 href={sub.href}
                 label={sub.label}
                 isActive={isHere && sub.page === currentPage && !pendingHref}
@@ -317,7 +375,7 @@ function isSessionOpen(now) {
   return day !== 0 && day !== 6 && !isMarketHoliday(now) && minutes >= MARKET_OPEN_MIN && minutes < SESSION_CLOSE_MIN;
 }
 
-function MarketClock() {
+function MarketClock({ showSession }) {
   const [now, setNow] = useState(null);
 
   // The NSE holidays come with the market status; not every page has the Header that asks for it.
@@ -337,6 +395,8 @@ function MarketClock() {
 
   if (!now) return <div className={styles.market} />;
   const isOpen = isSessionOpen(now);
+  const ist = nowIST();
+  const passed = (ist.getUTCHours() * 60 + ist.getUTCMinutes() - MARKET_OPEN_MIN) / (SESSION_CLOSE_MIN - MARKET_OPEN_MIN);
   return (
     <div className={cn(styles.market, isOpen && styles.isOpen)}>
       <span className={styles.dot} aria-hidden="true" />
@@ -344,6 +404,11 @@ function MarketClock() {
         <strong>{isOpen ? "Market open" : "Market closed"}</strong>
         <time>{formatISTTime(now, true)}</time>
       </div>
+      {showSession && isOpen && (
+        <div className={styles.session} title="Trading day, 9:15 AM to 3:30 PM">
+          <i style={{ width: `${passed * 100}%` }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -411,6 +476,9 @@ export function Sidebar({
     };
   }, [isInPageTabOpen, activeSidebarTab]);
 
+  const design = useDesign();
+  const hasQuickBar = design > 1;
+
   const openPage = (item) => {
     if (item.inPage ? opensTabsInPage : item.page === currentPage) setActiveSidebarTab(item.id);
     else go(item.href);
@@ -423,7 +491,7 @@ export function Sidebar({
           <div className="h-full w-1/3 bg-gradient-to-r from-blue-400 via-blue-600 to-indigo-500 rounded-r-full nav-progress-bar" />
         </div>
       )}
-      <aside className={cn(styles.menu, isClosed && styles.closed)} inert={isClosed}>
+      <aside data-design={design} className={cn(styles.menu, isClosed && styles.closed)} inert={isClosed}>
         <div className={styles.brand}>
           <MenuLink href="/" onSelect={() => go("/")} className={styles.brandLink} title="Home">
             <svg className={styles.logo} aria-hidden="true" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -462,7 +530,7 @@ export function Sidebar({
             lastScrollTop = e.currentTarget.scrollTop;
           }}
         >
-          {MENU.map((part, index) => (
+          {(hasQuickBar ? SHORT_MENU : MENU).map((part, index) => (
             <Fragment key={part[0].id}>
               {index > 0 && <div className={styles.split} />}
               {part.map((item) =>
@@ -495,12 +563,42 @@ export function Sidebar({
         </nav>
 
         <div className={styles.foot}>
-          <MarketClock />
-          <button type="button" onClick={() => setIsCollapsed(true)} className={styles.hide} title="Hide menu" aria-label="Hide menu">
-            <ChevronsLeft aria-hidden="true" />
-          </button>
+          <MarketClock showSession={design === 3} />
+          {hasQuickBar ? (
+            <div className={styles.quick}>
+              {QUICK_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isMarked = pendingHref ? pendingHref === item.href : item.id === activeSidebarTab;
+                const count = item.id === "Watchlist" ? watchedCount : 0;
+                return (
+                  <MenuLink
+                    key={item.id}
+                    href={item.href}
+                    onSelect={() => openPage(item)}
+                    title={count ? `${item.label}: ${count} stocks` : item.label}
+                    aria-label={item.label}
+                    aria-current={isMarked && !pendingHref ? "page" : undefined}
+                    className={cn(styles.quickItem, isMarked && styles.quickOn)}
+                  >
+                    <Icon aria-hidden="true" />
+                    <span>{item.id === "Ops" ? "Health" : item.label}</span>
+                    {count > 0 && <b>{count}</b>}
+                  </MenuLink>
+                );
+              })}
+              <button type="button" onClick={() => setIsCollapsed(true)} className={styles.quickItem} title="Hide menu" aria-label="Hide menu">
+                <ChevronsLeft aria-hidden="true" />
+                <span>Hide</span>
+              </button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setIsCollapsed(true)} className={styles.hide} title="Hide menu" aria-label="Hide menu">
+              <ChevronsLeft aria-hidden="true" />
+            </button>
+          )}
         </div>
       </aside>
+      <DesignSwitch current={design} />
     </>
   );
 }

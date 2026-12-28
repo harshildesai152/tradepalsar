@@ -154,3 +154,98 @@
 @media (prefers-reduced-motion: reduce) {
   .menu, .fold.moves, .caret svg, .row, .sub { transition: none; }
 }
+
+/* ==== PREVIEW ONLY: designs 2 and 3, and the switch between them ==== */
+
+/* ---- both: branches from the group to its pages, quick buttons at the bottom ---- */
+.menu:not([data-design="1"]) .subs { padding-left: 24px; }
+.menu:not([data-design="1"]) .subs::before,
+.menu:not([data-design="1"]) .sub.on::before { content: none; }
+/* the bend into each page */
+.menu:not([data-design="1"]) .subs .item::before {
+  content: ""; position: absolute; box-sizing: border-box; pointer-events: none;
+  left: -24px; top: 0; width: 20px; height: 50%;
+  border: solid var(--rail); border-width: 0 0 var(--w) var(--w); border-bottom-left-radius: 11px;
+}
+/* the trunk on to the next page */
+.menu:not([data-design="1"]) .subs .item:not(:last-child)::after {
+  content: ""; position: absolute; pointer-events: none;
+  left: -24px; top: 0; bottom: 0; width: var(--w); background: var(--rail);
+}
+.menu:not([data-design="1"]) .subs .item:first-child::before { top: -5px; height: calc(50% + 5px); }
+.menu:not([data-design="1"]) .subs .item:first-child:not(:last-child)::after { top: -5px; }
+
+.menu:not([data-design="1"]) .foot { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px; }
+.menu:not([data-design="1"]) .market { flex: none; min-height: 17px; padding: 0 6px; flex-wrap: wrap; }
+.menu:not([data-design="1"]) .market > div:first-of-type { flex: 1; display: flex; align-items: baseline; justify-content: space-between; }
+.quick { display: flex; gap: 5px; }
+.menu .quickItem {
+  position: relative; flex: 1 1 0; min-width: 0; box-sizing: border-box; padding: 0; border: 0; border-radius: 8px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: var(--ink-2); background: var(--tile); text-decoration: none; cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.menu .quickItem:hover { color: var(--ink); background: var(--tile-2); }
+.quickItem svg { width: 18px; height: 18px; }
+.quickItem b {
+  position: absolute; top: 2px; right: 2px; min-width: 16px; padding: 0 4px; box-sizing: border-box;
+  border-radius: 8px; background: #2563eb; color: #fff; text-align: center;
+  font-size: 10.5px; line-height: 16px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+
+/* ---- 2: as in the picture. Charcoal, grey group names, thin branches, blue text for the open page ---- */
+.menu[data-design="2"] {
+  --w: 1px;
+  --ink: #f3f4f6; --ink-2: #c9cbd1; --icon: #8f929a; --rail: #6c6f77; --line: #35363b;
+  --hover: #2d2e33; --sel: transparent; --blue: #7fabff; --blue-soft: #7fabff; --surface: #232427;
+  --tile: #303136; --tile-2: #3b3c42; --up: #4fd3a1; --down: #ff8ba3;
+}
+.menu[data-design="2"] .split { height: 0; margin: 0; }
+.menu[data-design="2"] .row { height: 42px; font-size: 14.5px; font-weight: 500; }
+.menu[data-design="2"] .item:has(> .caret) > .row { color: #a6a9b1; font-weight: 600; }
+.menu[data-design="2"] .item:has(> .caret) > .row.on { color: var(--blue); }
+.menu[data-design="2"] .caret { opacity: 0; }
+.menu[data-design="2"] .item:hover > .caret, .menu[data-design="2"] .caret:focus-visible { opacity: 1; }
+.menu[data-design="2"] .row > svg { stroke-width: 1.6; }
+.menu[data-design="2"] .sub { height: 38px; font-size: 14.5px; color: var(--ink); }
+.menu[data-design="2"] .sub.on { color: var(--blue); font-weight: 500; }
+.menu[data-design="2"] .quickItem { height: 38px; }
+.menu[data-design="2"] .quickItem span { display: none; }
+.menu[data-design="2"] .quickOn { color: var(--blue); }
+
+/* ---- 3: Trade Pulsar navy. The branch lights up from the group down to the open page ---- */
+.menu[data-design="3"] {
+  --w: 2px;
+  --ink: #edf2fc; --ink-2: #b2c0dc; --icon: #a3b4d6; --rail: #33456d; --line: #22314f;
+  --hover: #1a2947; --sel: #2563eb; --blue: #7fb0ff; --blue-soft: #7fb0ff; --surface: #0f1b34;
+  --lit: #4d8dff; --tile: #1a2947; --tile-2: #243659; --up: #4fd3a1; --down: #ff8ba3;
+}
+.menu[data-design="3"] .row { height: 42px; padding: 0 8px; }
+.menu[data-design="3"] .row > svg { box-sizing: border-box; width: 30px; height: 30px; padding: 6.5px; border-radius: 9px; background: var(--tile); }
+.menu[data-design="3"] .row.holds > svg { background: #1d3a72; color: #a9c8ff; }
+.menu[data-design="3"] .subs { margin-left: 22px; }
+.menu[data-design="3"] .sub { height: 35px; }
+.menu[data-design="3"] .item > .on, .menu[data-design="3"] .item:hover > .sub.on { color: #fff; }
+.menu[data-design="3"] .row.on > svg { color: #fff; background: rgba(255, 255, 255, 0.16); }
+.menu[data-design="3"] .on ~ .spin { color: #fff; }
+.menu[data-design="3"] .subs .path:not(:last-child)::after { background: var(--lit); z-index: 1; }
+.menu[data-design="3"] .subs .pathEnd::before { border-color: var(--lit); z-index: 1; }
+.menu[data-design="3"] .quickItem { flex: 1 1 auto; height: 48px; gap: 4px; }
+.menu[data-design="3"] .quickItem span { font-size: 11px; line-height: 13px; font-weight: 500; }
+.menu[data-design="3"] .quickItem svg { width: 17px; height: 17px; }
+.menu[data-design="3"] .quickOn { color: #fff; background: var(--sel); }
+.menu[data-design="3"] .quickOn b { background: #fff; color: #1d4fc4; }
+.menu[data-design="3"] .quick { gap: 4px; }
+.menu[data-design="3"] .on ~ .caret:not(:hover) { color: #fff; }
+.session { flex: 0 0 100%; height: 3px; margin-top: -3px; border-radius: 3px; background: var(--rail); overflow: hidden; }
+.session i { display: block; height: 100%; border-radius: 3px; background: var(--up-dot); }
+
+.switch {
+  position: fixed; z-index: 90; left: 50%; bottom: 18px; transform: translateX(-50%);
+  display: none; align-items: center; gap: 6px; padding: 6px 6px 6px 16px; border-radius: 12px;
+  background: #16213a; color: #fff; font: 600 13px/1 var(--font-sans); box-shadow: 0 8px 28px rgba(12, 22, 48, 0.35);
+}
+.switch span { margin-right: 4px; }
+.switch button { width: 34px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: rgba(255, 255, 255, 0.12); color: #fff; font: inherit; cursor: pointer; }
+.switch button[aria-pressed="true"] { background: #fff; color: #1d4fc4; }
+@media (min-width: 768px) { .switch { display: flex; } }
