@@ -245,7 +245,7 @@ export default function OIBuildupIntraday() {
             showTip={showTip}
             hideTip={hideTip}
           />
-          <TrendsGrid D={D} t={t} showTip={showTip} hideTip={hideTip} />
+          <TrendsGrid D={D} t={t} />
           <RegimeSection D={D} t={t} setTime={setTime} showTip={showTip} hideTip={hideTip} />
 
           <p className="foot">
