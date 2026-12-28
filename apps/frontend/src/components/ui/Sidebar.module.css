@@ -103,21 +103,21 @@
 .fold.open { grid-template-rows: 1fr; visibility: visible; }
 .fold.moves { transition: grid-template-rows 0.2s ease, visibility 0.2s; }
 .foldIn { min-height: 0; overflow: hidden; }
-.subs { margin: 0 0 6px 22px; padding: 2px 0 0 24px; }
-.sub { height: 35px; padding: 0 10px; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: var(--ink-2); }
+.subs { margin: 0 0 6px 22px; padding: 2px 0 0 20px; }
+.sub { height: 35px; padding: 0 9px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--ink-2); }
 .item:hover > .sub { color: var(--ink); }
 .sub.on { font-weight: 600; }
 
 /* the bend into each page */
 .subs .item::before {
   content: ""; position: absolute; box-sizing: border-box; pointer-events: none;
-  left: -24px; top: 0; width: 20px; height: 50%;
+  left: -20px; top: 0; width: 16px; height: 50%;
   border: solid var(--rail); border-width: 0 0 2px 2px; border-bottom-left-radius: 11px;
 }
 /* the trunk on to the next page */
 .subs .item:not(:last-child)::after {
   content: ""; position: absolute; pointer-events: none;
-  left: -24px; top: 0; bottom: 0; width: 2px; background: var(--rail);
+  left: -20px; top: 0; bottom: 0; width: 2px; background: var(--rail);
 }
 .subs .item:first-child::before { top: -5px; height: calc(50% + 5px); }
 .subs .item:first-child:not(:last-child)::after { top: -5px; }
@@ -136,14 +136,15 @@
 .end svg { width: 16px; height: 16px; }
 .newTab { opacity: 0; }
 .item:hover > .newTab, .newTab:focus-visible { opacity: 1; }
-.menu .on + .newTab:not(:hover) { color: #fff; }
-/* The longest sub-page name ends where the arrow sits: its own backing keeps both readable. */
-.menu .sub + .newTab { width: 24px; height: 24px; right: 4px; background: var(--surface); color: var(--icon); box-shadow: 0 0 0 1px var(--rail); }
+/* Small, so that it clears the longest sub-page name ("Sector Scope & Stocks"). */
+.menu .sub + .newTab { width: 20px; height: 20px; right: 4px; border-radius: 6px; background: var(--surface); color: var(--icon); box-shadow: 0 0 0 1px var(--rail); }
+.sub + .newTab svg { width: 13px; height: 13px; }
 .menu .sub + .newTab:hover { color: var(--blue); }
 .caret svg { transition: transform 0.2s ease; }
 .caret[aria-expanded="true"] svg { transform: rotate(180deg); }
 
 .spin { position: absolute; right: 12px; top: 50%; width: 14px; height: 14px; margin-top: -7px; color: #fff; animation: turn 0.8s linear infinite; }
+.sub ~ .spin { right: 7px; }
 @keyframes turn { to { transform: rotate(360deg); } }
 
 /* ---- bottom: market, theme, quick buttons ---- */

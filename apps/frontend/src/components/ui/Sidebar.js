@@ -227,7 +227,9 @@ function PageRow({ href, label, icon: Icon, isSub, isOnPath, isActive, isLoading
         {Icon && <Icon aria-hidden="true" />}
         <span className={styles.label}>{label}</span>
       </MenuLink>
-      {isLoading ? <LoaderCircle className={styles.spin} aria-hidden="true" /> : <NewTabLink href={href} label={label} />}
+      {isLoading && <LoaderCircle className={styles.spin} aria-hidden="true" />}
+      {/* Not on the open page: it is already here, and the arrow would sit on its filled row. */}
+      {!isLoading && !isActive && <NewTabLink href={href} label={label} />}
     </div>
   );
 }
