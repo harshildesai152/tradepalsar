@@ -360,7 +360,7 @@ class Settings(BaseSettings):
     # ping to the app's own external URL keeps it awake once running. The URL is
     # auto-derived from RENDER_EXTERNAL_URL (set by Render) unless overridden.
     warm_ping_enabled: bool = True
-    warm_ping_interval_seconds: int = 600  # every 10 min < 15 min idle cutoff
+    warm_ping_interval_seconds: int = 300  # one can be missed: the idle cutoff is 15 min
     warm_ping_url: str = ""  # "" -> RENDER_EXTERNAL_URL
 
     @property

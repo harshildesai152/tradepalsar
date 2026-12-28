@@ -16,9 +16,11 @@ the user maintains for their F&O universe. `load_instruments` joins the two.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import logging
 import math
+import re
 import struct
 import sys
 import threading
@@ -108,6 +110,41 @@ class _Scrip:
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<Scrip {self.exch_seg}:{self.symbol} {self.instrumenttype}>"
+
+
+class _ScripReader:
+    """Turns Angel's contract file into `_Scrip` rows while it is still downloading.
+
+    Parsed in one go, the file needs ~200 MB for a moment. That does not fit next to
+    a running server on 512 MB: reading it again killed the server at 08:15 and 09:02
+    (28 Dec 2026). Row by row, only the compact rows are ever held.
+    """
+
+    _BETWEEN_ROWS = re.compile(r"[\s,\[]*")
+    _read_row = staticmethod(json.JSONDecoder().raw_decode)
+
+    def __init__(self) -> None:
+        self.rows: list[_Scrip] = []
+        self._rest = ""     # the start of a row whose end is in the next piece
+        self._decode = codecs.getincrementaldecoder("utf-8")().decode
+
+    def feed(self, piece: bytes) -> None:
+        text, at = self._rest + self._decode(piece), 0
+        while True:
+            at = self._BETWEEN_ROWS.match(text, at).end()
+            try:
+                row, at = self._read_row(text, at)
+            except ValueError:
+                break
+            self.rows.append(_Scrip(row))
+        self._rest = text[at:]
+        if len(self._rest) > 100_000:      # a row has ~200 characters
+            raise ValueError("Angel's contract file cannot be read")
+
+    def finish(self) -> list[_Scrip]:
+        if self._rest.strip() != "]" or not self.rows:
+            raise ValueError("Angel's contract file is not complete")
+        return self.rows
 
 
 INSTRUMENT_MASTER_URL = (
@@ -243,6 +280,7 @@ class AngelOneDataSource:
         # new day -> cache miss -> fresh pull.
         self._scrip_cache: "tuple[object, list] | None" = None  # (date, list[_Scrip])
         self._scrip_refused_at: float | None = None   # when Angel last refused the file
+        self._scrip_lock = asyncio.Lock()
         self.contracts_missing = False                # running on the saved stock list, see use_saved_instruments
         # In-progress 1-minute aggregation: symbol -> (minute_start, o,h,l,c).
         # Written by the WS tick thread and by flush_stale_building on the event
@@ -477,30 +515,6 @@ class AngelOneDataSource:
 
     # --- instruments ----------------------------------------------------------
 
-    @staticmethod
-    def _compact_scrips(payload: bytes) -> list:
-        """Parse the master and keep every row as a compact `_Scrip`.
-
-        The parsed dicts are released in blocks as they are converted, so the
-        dict form and the compact form are never both fully resident. That
-        matters on a 512 MiB instance: the dict form alone is ~150 MB, and
-        holding both at once would peak right at the cap.
-
-        Runs in a worker thread (see the caller): parsing ~30 MB of JSON and
-        converting ~150k rows is CPU work, and doing it on the event loop
-        stalls /api/health past its 5s timeout, which makes Render restart the
-        instance.
-        """
-        rows = json.loads(payload)
-        out: list[_Scrip] = []
-        block = 10_000
-        while rows:
-            chunk = rows[:block]
-            del rows[:block]
-            out.extend(_Scrip(r) for r in chunk)
-            chunk.clear()
-        return out
-
     # Several loops need the contract file. After a refusal none of them asks again for this long.
     SCRIP_RETRY_SECONDS = 300
 
@@ -513,23 +527,29 @@ class AngelOneDataSource:
         Rows come back as `_Scrip`, not dict -- same reads, a quarter of the
         RAM. See `_Scrip` for why that matters here.
         """
+        async with self._scrip_lock:    # callers at the same moment share one download
+            return await self._scrip_master_of_today()
+
+    async def _scrip_master_of_today(self) -> list:
         today = datetime.now(IST).date()
         if self._scrip_cache is not None and self._scrip_cache[0] == today:
             return self._scrip_cache[1]
         refused = self._scrip_refused_at
         if refused is not None and time.monotonic() - refused < self.SCRIP_RETRY_SECONDS:
             raise RuntimeError("Angel refused its contract file a moment ago; not asking again yet")
+        reader = _ScripReader()
         try:
-            async with httpx.AsyncClient(timeout=60) as client:
-                resp = await client.get(INSTRUMENT_MASTER_URL)
+            async with (httpx.AsyncClient(timeout=60) as client,
+                        client.stream("GET", INSTRUMENT_MASTER_URL) as resp):
                 resp.raise_for_status()
-                payload = resp.content
-        except httpx.HTTPError:
+                async for piece in resp.aiter_bytes(65_536):
+                    reader.feed(piece)
+                    await asyncio.sleep(0)      # health checks and prices go on in between
+            scrips = reader.finish()
+        except (httpx.HTTPError, ValueError):
             self._scrip_refused_at = time.monotonic()
             raise
         self._scrip_refused_at = None
-        scrips = await asyncio.to_thread(self._compact_scrips, payload)
-        del payload
         self._scrip_cache = (today, scrips)
         logger.info("Scrip master: %d contracts loaded (compact).", len(scrips))
         return scrips

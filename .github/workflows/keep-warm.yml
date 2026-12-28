@@ -22,5 +22,5 @@ jobs:
       - name: Ping backend health
         run: |
           curl -fsS --max-time 90 --retry 2 --retry-all-errors \
-            https://tradepalsar-yfnb.onrender.com/api/health -o /dev/null \
+            https://tradepalsar-felf.onrender.com/api/health -o /dev/null \
             && echo "backend awake" || echo "ping failed (instance may be waking)"

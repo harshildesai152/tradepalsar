@@ -6,7 +6,7 @@ import pytest
 
 from app.api.routes import journal
 from app.core.timeframes import IST
-from app.data.angel_one import AngelOneDataSource
+from app.data.angel_one import AngelOneDataSource, _ScripReader
 from app.main import app
 from app.services import journal_live as jl
 from tests.test_journal import body, call, leg  # noqa: F401 -- `call` is the API fixture
@@ -39,7 +39,9 @@ def source(monkeypatch):
         _row("f2", "NIFTY28JAN27FUT", "NIFTY", kind="FUTIDX", expiry="28JAN2027"),
     ]
     s = AngelOneDataSource()
-    s._scrip_cache = (TODAY, s._compact_scrips(json.dumps(rows).encode()))
+    reader = _ScripReader()
+    reader.feed(json.dumps(rows).encode())
+    s._scrip_cache = (TODAY, reader.finish())
     s._token_symbol = {"2885": "RELIANCE"}
     s.asked = []
 

@@ -848,8 +848,13 @@ async def _consume_feed(app: FastAPI) -> None:
 
         client = httpx.AsyncClient(timeout=8)
         try:
+            # The first one soon after the start. It used to wait a whole interval: with the
+            # time since the last ping before the restart that was over 15 minutes, and Render
+            # put the server to sleep from 09:11 to 10:38 on a market day (28 Dec 2026).
+            wait = min(60, cfg.warm_ping_interval_seconds)
             while True:
-                await asyncio.sleep(cfg.warm_ping_interval_seconds)
+                await asyncio.sleep(wait)
+                wait = cfg.warm_ping_interval_seconds
                 try:
                     r = await client.get(f"{url}/api/health")
                     if r.status_code != 200:
