@@ -29,12 +29,21 @@ const BUCKETS = [
   [15, '45M'],
   [20, '1H'],
 ];
+const ALL = Infinity;
 const RANGES = [
   [5, '±5'],
   [10, '±10'],
   [15, '±15'],
-  [22, '±22'],
+  [ALL, 'All', 'Every strike of this expiry'],
 ];
+
+// With all strikes on (up to 230 rows, 129 columns) only the rows in and near the view are
+// drawn. `STEP`: rows added or dropped at a time, so that not every bit of scrolling redraws.
+const STEP = 8;
+const ROW = 54; // the height of a row then, also in the CSS below
+// What is usual for a column is read from the strikes near ATM. The far ones hardly move:
+// counted in, they would turn ordinary changes into spikes.
+const NEAR = 22;
 
 /* ---------- Spike highlighting (display only) ----------
  * Every cell keeps the exact value and % it showed before. This layer only
@@ -113,7 +122,7 @@ function buildColumns(D, t, n, cumM) {
   return out;
 }
 
-function scoreGrid({ D, cols, rows, sides, cumM, minutes, sens }) {
+function scoreGrid({ D, cols, rows, near, sides, cumM, minutes, sens }) {
   const cfg = SENS[sens] || SENS.med;
   const cells = Object.fromEntries(sides.map((sd) => [sd, {}]));
   sides.forEach((sd) => rows.forEach((i) => (cells[sd][i] = [])));
@@ -134,9 +143,9 @@ function scoreGrid({ D, cols, rows, sides, cumM, minutes, sens }) {
         const v = combine(sd, cv, pv);
         const pct = D.openKnown && base > 0 ? (v / base) * 100 : null;
         cells[sd][i][j] = { v, base, max: sd === 'c' ? max.c : sd === 'p' ? max.p : max.c + max.p, pct };
-        if (!c.gone && pct != null) absP[sd].push(Math.abs(pct));
+        if (near(i) && !c.gone && pct != null) absP[sd].push(Math.abs(pct));
       });
-      if (!c.gone) absV.push(Math.abs(cv), Math.abs(pv));
+      if (near(i) && !c.gone) absV.push(Math.abs(cv), Math.abs(pv));
     });
     // After a "no data" stretch the column holds the change of all that time, which is
     // no jump of one bucket: it is measured against as many usual moves.
@@ -350,6 +359,11 @@ const CSS = `
 .hmx .key-atm{display:block;height:26px;margin:1px;border:1.5px dashed rgba(var(--ink-rgb),.55);border-radius:8px}
 .hmx .key-p .key-ramp{min-height:14px;padding:0;background:linear-gradient(90deg,rgba(var(--rgb),.12),rgba(var(--rgb),.9))}
 .hmx .key-ramp-l{display:flex;justify-content:space-between;margin-top:5px;color:var(--muted);font-size:12px}
+/* all strikes: rows of one height, so that those not drawn can be left out exactly */
+.hmx .hm:has(.all){overflow-anchor:none}
+.hmx .hmt.all tbody th,.hmx .hmt.all tbody td{height:54px}
+.hmx .hmt.all tbody .hc{height:42px;min-height:0}
+.hmx .hmt.all tbody td.rest{padding:0;border:0}
 /* column totals (sticky footer, styled like the segment tabs) */
 .hmx .hmt tfoot td,.hmx .hmt tfoot th{position:sticky;bottom:0;z-index:6;height:60px;padding:6px 5px;background:var(--surface2);border-top:2px solid var(--line);border-bottom:0}
 .hmx .hmt tfoot th.k{z-index:9;padding:0;cursor:default}
@@ -417,12 +431,14 @@ export const HeatmapSection = memo(function HeatmapSection({
   const cols = useMemo(() => buildColumns(D, t, n, cumM), [D, t, n, cumM]);
   const lastJ = cols.length - 1;
   const ai = D.atm[t];
+  const all = range === ALL;
   const lo = Math.max(0, ai - range);
   const hi = Math.min(D.n - 1, ai + range);
   const rows = useMemo(() => Array.from({ length: hi - lo + 1 }, (_, x) => hi - x), [hi, lo]);
   const grid = useMemo(
-    () => scoreGrid({ D, cols, rows, sides: sds, cumM, minutes: n * 3, sens }),
-    [D, cols, rows, sds, cumM, n, sens]
+    () =>
+      scoreGrid({ D, cols, rows, near: (i) => Math.abs(i - ai) <= NEAR, sides: sds, cumM, minutes: n * 3, sens }),
+    [D, cols, rows, ai, sds, cumM, n, sens]
   );
 
   // Spikes in view: newest first, then by size of the jump.
@@ -449,16 +465,49 @@ export const HeatmapSection = memo(function HeatmapSection({
   const shown = spk.list.slice(0, 14);
   const hasRadar = shown.length > 0;
 
+  /* ---------- the rows that are drawn ---------- */
+  const [win, setWin] = useState(0); // the first one, in steps
+  const winAt = (el) => Math.max(0, Math.floor(el.scrollTop / ROW / STEP) - 1);
+  /** The scroll position that has strike i in the middle, between the header and the totals. */
+  const topOf = (el, i) => {
+    const h = el.querySelector('tbody tr[data-row]').offsetHeight;
+    const free = el.clientHeight - el.querySelector('thead').offsetHeight - el.querySelector('tfoot').offsetHeight;
+    return Math.max(0, (hi - i) * h + h / 2 - free / 2);
+  };
+  // 680 px of table hold 11 rows: with a step before and after it, no edge comes into view.
+  const from = all ? Math.min(win * STEP, Math.max(0, rows.length - 4 * STEP)) : 0;
+  const drawn = all ? rows.slice(from, from + 4 * STEP) : rows;
+  const below = rows.length - from - drawn.length;
+  const gap = (k) =>
+    k > 0 && (
+      <tr aria-hidden="true">
+        <td className="rest" colSpan={cols.length + 1} style={{ height: k * ROW }} />
+      </tr>
+    );
+
   /* ---------- scrolling ---------- */
   // Keep the newest column in view, but only while the user hasn't scrolled away from it.
   const onScroll = () => {
     const el = containerRef.current;
-    if (el) pinned.current = el.scrollLeft + el.clientWidth >= el.scrollWidth - 32;
+    if (!el) return;
+    pinned.current = el.scrollLeft + el.clientWidth >= el.scrollWidth - 32;
+    if (all) setWin(winAt(el));
   };
   useLayoutEffect(() => {
     const el = containerRef.current;
     if (el && pinned.current) el.scrollLeft = el.scrollWidth;
   }, [D, t, n, range, side, metric, view]);
+  // All strikes: open at ATM, not at the far end of the chain. Leaving it, ATM is in view again too.
+  const wasAll = useRef(false);
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (el && (all || wasAll.current)) {
+      el.scrollTop = topOf(el, ai);
+      if (all) setWin(winAt(el));
+    }
+    wasAll.current = all;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- not when ATM moves: the reader may be elsewhere by then
+  }, [all, D.index, D.expiry]);
   // Drag-panning sideways, and no hover tooltip floating while a box moves.
   useEffect(() => {
     const quiet = { onActive: hideTip };
@@ -474,12 +523,12 @@ export const HeatmapSection = memo(function HeatmapSection({
 
   const focusCell = (i, j) => {
     const box = containerRef.current;
-    const el = box && box.querySelector(`td[data-r="${i}"][data-c="${j}"]`);
+    const el = box && box.querySelector(`thead th[data-c="${j}"]`);
     if (!el) return;
     pinned.current = false;
     box.scrollTo({
       left: Math.max(0, el.offsetLeft - box.clientWidth / 2 + el.offsetWidth / 2),
-      top: Math.max(0, el.offsetTop - box.clientHeight / 2 + el.offsetHeight / 2),
+      top: topOf(box, i),
       behavior: 'smooth',
     });
     const r = box.getBoundingClientRect();
@@ -581,7 +630,7 @@ export const HeatmapSection = memo(function HeatmapSection({
     const f = (side, v) => (c.base ? fmt(v) : toned(side, v, signed(v)));
     return tipHtml({
       ...head,
-      heads: [`${rows.length} shown`, ...(sums[1] ? [`All ${D.n}`] : [])],
+      heads: [...(sums[1] ? [`${rows.length} shown`] : []), `All ${D.n}`],
       rows: [
         [MARK.call, c.base ? 'Call OI' : 'Call change', ...sums.map((v) => f('call', v.C))],
         [MARK.put, c.base ? 'Put OI' : 'Put change', ...sums.map((v) => f('put', v.P))],
@@ -690,7 +739,7 @@ export const HeatmapSection = memo(function HeatmapSection({
           <Tabs id="sSide" name="Side" options={SIDES} value={side} onPick={pick('side')} />
           <Tabs id="sMetric" name="Measure" options={METRICS} value={metric} onPick={pick('metric')} />
           <Tabs id="sBucket" name="Bucket size" options={BUCKETS} value={n} onPick={pick('bn')} />
-          <Tabs id="sRange" name="Strikes each side of ATM" label="Strikes" options={RANGES} value={range} onPick={pick('range')} />
+          <Tabs id="sRange" name="Strikes around ATM" label="Strikes" options={RANGES} value={range} onPick={pick('range')} />
         </div>
       </div>
 
@@ -764,7 +813,7 @@ export const HeatmapSection = memo(function HeatmapSection({
         role="group"
         aria-label="Build-up by time and strike grid, scrollable"
       >
-        <table className={`hmt ${wide ? 'wide' : ''}`}>
+        <table className={`hmt${wide ? ' wide' : ''}${all ? ' all' : ''}`}>
           <thead>
             <tr>
               <th className="k">Strike</th>
@@ -824,8 +873,9 @@ export const HeatmapSection = memo(function HeatmapSection({
             </tr>
           </thead>
           <tbody>
-            {rows.map((i) => (
-              <tr key={i} className={i === ai ? 'atmrow' : ''}>
+            {gap(from)}
+            {drawn.map((i) => (
+              <tr key={i} data-row="" className={i === ai ? 'atmrow' : ''}>
                 <th
                   className={`k${legs.some((l) => l.k === D.K[i]) ? ' sel' : ''}`}
                   data-i={i}
@@ -866,13 +916,14 @@ export const HeatmapSection = memo(function HeatmapSection({
                 ))}
               </tr>
             ))}
+            {gap(below)}
           </tbody>
           <tfoot>
             <tr className="tot">
               <th className="k" title="Sum of the strikes shown in each column">
                 <div className="kc tk">
                   <span className="tl">Total</span>
-                  <span className="ts">{rows.length} strikes shown</span>
+                  <span className="ts">{all ? `All ${rows.length} strikes` : `${rows.length} strikes shown`}</span>
                 </div>
               </th>
               {cols.map((c, j) => {
