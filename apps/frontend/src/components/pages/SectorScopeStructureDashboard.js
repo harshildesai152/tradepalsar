@@ -40,7 +40,7 @@ const DELAYED_S = 60;          // prices older than this are labelled as delayed
 const openStock = (_type, stock) => window.open(`/stock/${encodeURIComponent(stock.symbol)}`, "_blank", "noopener");
 
 export function SectorScopeStructureDashboard() {
-  const { theme } = useTheme();
+  const { theme, toggleTheme } = useTheme();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [activeSidebarTab, setActiveSidebarTab] = useState("Scanners");
   const [res, setRes] = useState(null);
@@ -179,7 +179,8 @@ export function SectorScopeStructureDashboard() {
           marketClosed={!!shownRes?.market_closed}
           feed={feed}
           onStockAction={openStock}
-          defaultSkin={theme === "dark" ? "dark" : "light"}
+          theme={theme === "dark" ? "dark" : "light"}
+          onThemeChange={toggleTheme}
           leading={isCollapsed ? <SidebarExpandButton isCollapsed setIsCollapsed={setIsCollapsed} /> : null}
         />
         {/* keep the page's ↑ button above the mobile tab bar (h-16, shown below md) */}
