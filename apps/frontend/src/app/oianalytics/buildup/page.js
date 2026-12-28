@@ -8,6 +8,7 @@ import { useISTClock } from "@/hooks/useISTClock";
 import { clamp, dayText, expiryText } from "./utils/buildupEngine";
 import { useBuildup, useExpiries } from "./utils/useBuildup";
 import { INDEXES } from "./components/IndexCards";
+import "./components/tips.css";
 import { BetweenWalls, WallsHead } from "./components/BetweenWalls";
 import { ChainTools, ScrubDock } from "./components/ScrubDock";
 import { HeatmapSection } from "./components/HeatmapSection";
@@ -259,7 +260,7 @@ export default function OIBuildupIntraday() {
       </main>
 
       {/* Tooltip Element */}
-      <div id="tip" ref={tipRef} role="tooltip"></div>
+      <div id="tip" className="tp" ref={tipRef} role="tooltip"></div>
     </div>
   );
 }

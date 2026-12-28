@@ -1,7 +1,8 @@
 "use client";
 
 import React, { memo } from 'react';
-import { num, fmt, timeOf, REG, SESSION_SLOTS } from '../utils/buildupEngine';
+import { num, fmt, sg, timeOf, REG, SESSION_SLOTS } from '../utils/buildupEngine';
+import { tipHtml } from '../utils/tips';
 
 // The strip always spans the whole session (09:15 -> 15:40) so a block never
 // moves: earlier it was cut at the selected time, every cell got wider on
@@ -79,24 +80,17 @@ export const RegimeSection = memo(function RegimeSection({ D, t, setTime, showTi
   const endOf = (b) => timeOf(b + 1 < total ? b + 1 : b, D.timestamps);
 
   const blockTip = (a, b, info, e) => {
-    const head =
-      info.k == null
-        ? `<b>${timeOf(a, D.timestamps)}–${endOf(b)}</b> no regime yet`
-        : `<b>${timeOf(a, D.timestamps)}–${endOf(b)}</b> mostly ${nameOf(info.k)} (${info.cnt} of ${info.have})`;
     const rows = info.slots
-      .map(({ s, r }) => {
-        if (!r) return '';
-        return `<div class="r"><span><i style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${colorOf(
-          r.k
-        )}"></i>${timeOf(s, D.timestamps)} ${nameOf(r.k)}</span><span class="m">${fmt(r.d, true)} · ${
-          r.ds >= 0 ? '+' : '−'
-        }${num(Math.abs(r.ds), 1)}</span></div>`;
-      })
-      .join('');
+      .filter((x) => x.r)
+      .map(({ s, r }) => [['sq', colorOf(r.k)], `${timeOf(s, D.timestamps)}&ensp;${nameOf(r.k)}`, fmt(r.d, true), sg(r.ds)]);
     showTip(
-      `${head}${rows ? `<div class="r" style="opacity:.7;margin-top:4px"><span>Slot</span><span class="m">ΔOI · Δspot</span></div>${rows}` : ''}${
-        b <= last || a <= last ? '<div style="opacity:.7;margin-top:4px">Click to view this block</div>' : ''
-      }`,
+      tipHtml({
+        title: `${timeOf(a, D.timestamps)} to ${endOf(b)}`,
+        sub: info.k == null ? '' : `${nameOf(info.k)}, ${info.cnt} of ${info.have}`,
+        heads: ['OI in 9 min', 'Spot in 9 min'],
+        rows,
+        notes: [...(info.k == null ? ['No regime yet'] : []), ...(a <= last ? ['Click to see the page at this time'] : [])],
+      }),
       e
     );
   };

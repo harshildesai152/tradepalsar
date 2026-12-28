@@ -1,8 +1,9 @@
 import { num, timeOf, clamp, LAST_SLOT } from './buildupEngine';
+import { tipHtml } from './tips';
 
 /**
  * Draws a chart of per-slot series into `host`.
- * o = {h, series: [{name, v, color, ax, dash, step, w, tf}], ml, r1, f0, f1, label};
+ * o = {h, series: [{name, v, color, ax, dash, step, w, tf}], ml, r1, f0, f1, label, what};
  * null values are not drawn. `t` = the slot being viewed.
  */
 export function lineChart(host, o, D, t, showTip, hideTip) {
@@ -144,18 +145,19 @@ export function lineChart(host, o, D, t, showTip, hideTip) {
     xh.setAttribute('x2', X(i));
     xh.setAttribute('opacity', 0.35);
     showTip(
-      `<b>${timeOf(i, D.timestamps)}${i === D.liveSlot ? ' · forming' : ''}</b>` +
-        o.series
+      tipHtml({
+        title: timeOf(i, D.timestamps),
+        tags: i === D.liveSlot ? [['accent', 'Live']] : [],
+        heads: [o.what],
+        rows: o.series
           .filter((s) => s.name)
           .map((s) => {
             // A gap slot shows the last stored value, labelled with its time.
             const j = lastOk(s, i);
             const v = ok(s, j) ? (s.tf || ((x) => num(x)))(s.v[j]) : '—';
-            return `<div class="r"><span>${s.name}${
-              j !== i && ok(s, j) ? ` (${timeOf(j, D.timestamps)})` : ''
-            }</span><span class="m">${v}</span></div>`;
-          })
-          .join(''),
+            return [[s.dash ? 'dash' : 'line', s.color], `${s.name}${j !== i && ok(s, j) ? ` at ${timeOf(j, D.timestamps)}` : ''}`, v];
+          }),
+      }),
       e
     );
   };

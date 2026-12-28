@@ -1,8 +1,9 @@
 "use client";
 
 import React, { Fragment, memo, useMemo, useRef } from 'react';
-import { num, fmt, sg, timeOf, LAST_SLOT } from '../utils/buildupEngine';
-import { ChainFacts, WallState, pts } from './ChainFacts';
+import { num, fmt, sg, pctTxt, timeOf, LAST_SLOT } from '../utils/buildupEngine';
+import { MARK, tipHtml, toned } from '../utils/tips';
+import { ChainFacts, WallState, pts, fromSpot } from './ChainFacts';
 import './top.css';
 
 /* Price runs up the card, as on a trader's chart: resistance overhead, support underneath.
@@ -135,20 +136,26 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
     const b = Math.max(0, Math.min(t, Math.round(((e.clientX - r.left) / r.width) * LAST_SLOT)));
     cross.current.style.left = `${(b / LAST_SLOT) * 100}%`;
     cross.current.style.opacity = '1';
-    const row = (name, v) => `<div class="r"><span>${name}</span><span class="m">${v}</span></div>`;
+    const spot = D.spot[b];
+    const away = (v) => (spot == null ? '—' : Math.round(v - spot) === 0 ? '0' : sg(v - spot, 0));
+    const levels = [
+      { mark: MARK.callWall, name: 'Call wall', v: D.callWall.strike[b] },
+      { mark: MARK.pain, name: 'Max pain', v: D.maxPain[b] },
+      { mark: MARK.putWall, name: 'Put wall', v: D.putWall.strike[b] },
+      ...(spot == null ? [] : [{ mark: MARK.spot, name: 'Spot', v: spot, spot: true }]),
+    ].sort((p, q) => q.v - p.v);
     showTip(
-      `<b>${timeOf(b, D.timestamps)}</b>` +
-        (D.real[b]
-          ? row('Call wall', num(D.callWall.strike[b])) +
-            row(
-              'Spot',
-              D.spot[b] == null
-                ? '—'
-                : num(D.spot[b], 1) + (D.spotChange[b] == null ? '' : `<span class="pct">${sg(D.spotChange[b])} today</span>`)
-            ) +
-            row('Max pain', num(D.maxPain[b])) +
-            row('Put wall', num(D.putWall.strike[b]))
-          : '<div>No data was stored for this time</div>'),
+      D.real[b]
+        ? tipHtml({
+            title: `Levels at ${timeOf(b, D.timestamps)}`,
+            heads: ['Price', 'From spot'],
+            rows: [
+              ...levels.map((l) => [l.mark, l.name, num(l.v, l.spot ? 1 : 0), l.spot ? '' : away(l.v)]),
+              ...(D.spotChange[b] == null ? [] : [null, [null, 'Spot today', '', `${sg(D.spotChange[b])}`]]),
+            ],
+            notes: spot == null ? ['Spot was not recorded for this time'] : [],
+          })
+        : tipHtml({ title: timeOf(b, D.timestamps), notes: ['No data was stored for this time'] }),
       e
     );
   };
@@ -158,15 +165,24 @@ export const BetweenWalls = memo(function BetweenWalls({ D, t, tools, showTip, h
     let best = null;
     for (const q of g.bars) if (!best || Math.abs(q.y - y) < Math.abs(best.y - y)) best = q;
     if (!best) return;
-    const row = (name, now, open) =>
-      `<div class="r"><span>${name}</span><span class="m">${fmt(now)}${
-        D.openKnown ? `<span class="pct">${fmt(now - open, true)}</span>` : ''
-      }</span></div>`;
+    const row = (side, name, oi) => {
+      const now = oi[t][best.i],
+        open = oi[0][best.i],
+        d = now - open;
+      if (!D.openKnown) return [MARK[side], name, fmt(now)];
+      return [MARK[side], name, fmt(now), toned(side, d, fmt(d, true)), toned(side, d, open ? pctTxt((d / open) * 100) : '—')];
+    };
     showTip(
-      `<b>${num(best.k)}</b>` +
-        row('Call OI', D.oiC[t][best.i], D.oiC[0][best.i]) +
-        row('Put OI', D.oiP[t][best.i], D.oiP[0][best.i]) +
-        (D.openKnown ? '<div>Small figures: change since 09:15</div>' : ''),
+      tipHtml({
+        title: `Strike ${num(best.k)}`,
+        sub: fromSpot(best.k, spot),
+        tags: [
+          ...(best.k === call ? [['call', 'Call wall']] : []),
+          ...(best.k === put ? [['put', 'Put wall']] : []),
+        ],
+        heads: D.openKnown ? ['OI now', 'Since 09:15', 'In %'] : ['OI now'],
+        rows: [row('call', 'Call', D.oiC), row('put', 'Put', D.oiP)],
+      }),
       e
     );
   };

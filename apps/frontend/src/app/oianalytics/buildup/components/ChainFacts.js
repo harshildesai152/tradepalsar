@@ -10,7 +10,7 @@ const tone = (side, up) => (up == null ? 'flat' : (side === 'call') === up ? 'ca
 const upDown = (v) => (v == null ? undefined : v >= 0 ? 'up' : 'dn');
 
 export const pts = (d) => `${num(Math.abs(d))} ${Math.round(Math.abs(d)) === 1 ? 'pt' : 'pts'}`;
-const fromSpot = (level, spot) => {
+export const fromSpot = (level, spot) => {
   if (spot == null) return '';
   const d = Math.round(level - spot);
   return d === 0 ? 'at spot' : `${pts(d)} ${d > 0 ? 'above' : 'below'} spot`;

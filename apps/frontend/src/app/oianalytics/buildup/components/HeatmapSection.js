@@ -5,6 +5,8 @@ import { num, fmt, timeOf, pctTxt, clamp } from '../utils/buildupEngine';
 import { attachScrollFix } from '../utils/scrollFix';
 import { Bolt, TableKey } from './TableKey';
 import { Tabs } from './Tabs';
+import { fromSpot } from './ChainFacts';
+import { MARK, tipHtml, toned } from '../utils/tips';
 
 const dot = (d) => <i className={`tb-d ${d}`} aria-hidden="true" />;
 const SIDES = [
@@ -383,7 +385,6 @@ const tone = (v, sd) =>
   v === 0 ? 'z' : sd === 't' ? (v > 0 ? 'ca' : 'cu') : sd === 'c' ? (v > 0 ? 'cr' : 'cg') : v > 0 ? 'cg' : 'cr';
 const sdName = (sd) => (sd === 'c' ? 'CE' : sd === 'p' ? 'PE' : sd === 't' ? 'Total' : 'Net');
 const arrow = (v) => (v > 0 ? '▲' : v < 0 ? '▼' : null);
-const line = (label, value, extra = '') => `<div class="r"><span>${label}</span><span class="m">${value}</span>${extra}</div>`;
 
 export const HeatmapSection = memo(function HeatmapSection({
   D,
@@ -514,61 +515,80 @@ export const HeatmapSection = memo(function HeatmapSection({
   const sinceOpen = (oi, b, i) => (D.openKnown && oi[0][i] ? ((oi[b][i] - oi[0][i]) / oi[0][i]) * 100 : null);
 
   /* ---------- hover: one listener for the whole grid, no re-render ---------- */
-  const spanOf = (c) => (c.base ? `OI at ${at(0)}` : `${at(c.gapFrom ?? c.from)} to ${at(c.b)}`);
+  const spanOf = (c) => (c.base ? `At ${at(0)}` : `${at(c.gapFrom ?? c.from)} to ${at(c.b)}`);
   const signed = (v) => (v === 0 ? '0' : fmt(v, true));
+  const missing = (c) => [
+    ...(c.hole ? ['No data was stored for this time'] : c.gone ? ['The 09:15 OI is not available, so there is no change to show'] : []),
+    ...(c.gapFrom !== undefined ? ['Longer than usual: there was no data just before'] : []),
+  ];
+  const SIDE = { c: 'Call', p: 'Put', n: 'Net', t: 'Total' };
 
   const cellTip = (i, j) => {
     const c = cols[j];
-    if (c.base)
-      return `<b>${num(D.K[i])}</b> at ${at(0)}${line('Call OI', D.openKnown ? fmt(D.oiC[0][i]) : '—')}${line('Put OI', D.openKnown ? fmt(D.oiP[0][i]) : '—')}`;
-    const pct = (oi) => {
+    const head = { title: `Strike ${num(D.K[i])}`, sub: spanOf(c) };
+    if (c.base) {
+      const oi = (v) => (D.openKnown ? fmt(v) : '—');
+      return tipHtml({ ...head, heads: ['OI'], rows: [[MARK.call, 'Call', oi(D.oiC[0][i])], [MARK.put, 'Put', oi(D.oiP[0][i])]] });
+    }
+    // What the cell stands for comes first: the change within its column, or since the open.
+    const row = (side, name, oi, v) => {
       const p = sinceOpen(oi, c.b, i);
-      return p == null ? '' : `<span class="pct">${pctTxt(p)}</span>`;
+      const pct = p == null ? '—' : { text: pctTxt(p), tone: toned(side, oi[c.b][i] - oi[0][i]).tone };
+      return [MARK[side], name, ...(c.gone ? [] : [toned(side, v, signed(v))]), fmt(oi[c.b][i]), ...(c.gone ? [] : [pct])];
     };
-    const flags = sds
-      .map((sd) => [sd, grid.get(sd, i, j)])
-      .filter(([, o]) => o && o.tier >= 2)
-      .map(
-        ([sd, o]) =>
-          `<div style="margin-top:4px;font-weight:600">${TIER_NAME[o.tier]}: ${sdName(sd)} jumped ${pctTxt(o.pct)} of its 09:15 OI, ${o.r.toFixed(
-            1
-          )}× ${cumM ? 'the typical strike' : 'its usual move'}</div>`
-      )
-      .join('');
-    return `<b>${num(D.K[i])}</b> · ${spanOf(c)}${c.gapFrom !== undefined ? ' (includes a no-data gap)' : ''}${
-      c.hole ? '<div>No bucket stored for this time</div>' : c.gone ? '<div>09:15 OI unavailable</div>' : ''
-    }${
-      c.gone ? '' : line('Call change', signed(callIn(D, i, c)), pct(D.oiC)) + line('Put change', signed(putIn(D, i, c)), pct(D.oiP))
-    }${line('Call OI', fmt(D.oiC[c.b][i]))}${line('Put OI', fmt(D.oiP[c.b][i]))}${flags}`;
+    return tipHtml({
+      ...head,
+      heads: c.gone ? ['OI'] : [cumM ? 'Since 09:15' : 'Change', `OI at ${at(c.b)}`, cumM ? 'In %' : 'Since 09:15'],
+      rows: [
+        row('call', 'Call', D.oiC, c.gone ? 0 : callIn(D, i, c)),
+        row('put', 'Put', D.oiP, c.gone ? 0 : putIn(D, i, c)),
+      ],
+      flags: sds
+        .map((sd) => [sd, grid.get(sd, i, j)])
+        .filter(([, o]) => o && o.tier >= 2)
+        .map(([sd, o]) => [
+          { cr: 'call', cg: 'put' }[tone(o.v, sd)] || 'accent',
+          `${SIDE[sd]} ${TIER_NAME[o.tier].toLowerCase()}: ${pctTxt(o.pct)} of its 09:15 OI, ${o.r.toFixed(1)}× ${cumM ? 'the typical strike' : 'its usual change'}`,
+        ]),
+      notes: missing(c),
+    });
   };
   const headTip = (j) => {
     const c = cols[j];
     const nSpk = spk.colN[j] || 0;
-    return `<b>Time: ${c.base ? `at ${at(0)}` : spanOf(c)}</b>${line('Spot price', c.hole || D.spot[c.b] == null ? '—' : num(D.spot[c.b], 1))}${
-      nSpk ? line('Spikes', nSpk) : ''
-    }`;
+    return tipHtml({
+      title: spanOf(c),
+      rows: [
+        [MARK.spot, `Spot at ${at(c.b)}`, c.hole || D.spot[c.b] == null ? '—' : num(D.spot[c.b], 1)],
+        ...(nSpk ? [[null, 'Spikes in this column', nSpk]] : []),
+      ],
+      notes: missing(c),
+    });
   };
   const strikeTip = (i) => {
-    const diff = D.spot[t] == null ? null : D.K[i] - D.spot[t];
     const nSpk = spk.rowN[i] || 0;
-    return `<b>Strike ${num(D.K[i])}</b>${line('Distance to spot', diff == null ? '—' : `${diff >= 0 ? '+' : ''}${num(diff, 1)}`)}${
-      nSpk ? line('Spikes today', nSpk) : ''
-    }`;
+    return tipHtml({
+      title: `Strike ${num(D.K[i])}`,
+      sub: fromSpot(D.K[i], D.spot[t]),
+      rows: nSpk ? [[null, 'Spikes today', nSpk]] : [],
+    });
   };
   const totalTip = (j) => {
     const c = cols[j];
-    if (c.gone) return `<b>Total</b> · ${spanOf(c)}<div>${c.hole ? 'No bucket stored for this time' : '09:15 OI unavailable'}</div>`;
-    const f = (x) => (c.base ? fmt(x) : signed(x));
-    const v = totalsOf(c, rows);
-    const all = totalsOf(c, D.K.map((_, i) => i));
-    return `<b>Total of ${rows.length} strikes shown</b> · ${spanOf(c)}${line('Call', f(v.C))}${line('Put', f(v.P))}${line(
-      'Net (Put − Call)',
-      f(v.P - v.C)
-    )}${
-      rows.length < D.n
-        ? `<div style="margin-top:4px;opacity:.75">All ${D.n} strikes</div>${line('Call', f(all.C))}${line('Put', f(all.P))}`
-        : ''
-    }`;
+    const head = { title: 'Strikes added up', sub: spanOf(c), notes: missing(c) };
+    if (c.gone) return tipHtml(head);
+    const sums = [totalsOf(c, rows), ...(rows.length < D.n ? [totalsOf(c, D.K.map((_, i) => i))] : [])];
+    const f = (side, v) => (c.base ? fmt(v) : toned(side, v, signed(v)));
+    return tipHtml({
+      ...head,
+      heads: [`${rows.length} shown`, ...(sums[1] ? [`All ${D.n}`] : [])],
+      rows: [
+        [MARK.call, c.base ? 'Call OI' : 'Call change', ...sums.map((v) => f('call', v.C))],
+        [MARK.put, c.base ? 'Put OI' : 'Put change', ...sums.map((v) => f('put', v.P))],
+        null,
+        [null, 'Put minus call', ...sums.map((v) => toned('put', v.P - v.C, signed(v.P - v.C)))],
+      ],
+    });
   };
 
   const highlight = (r, c) => {

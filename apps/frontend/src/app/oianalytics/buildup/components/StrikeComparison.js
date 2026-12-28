@@ -56,7 +56,7 @@ export const StrikeComparison = memo(function StrikeComparison({ D, t, legs, lab
   const title = `${series.length <= 2 ? series.map((x) => x.name).join(' vs ') : 'Selected strikes'} · ${what}`;
 
   const charts = useMemo(() => {
-    const chart = (h, label, list) => ({ h, ml: 58, label, f0: (x) => fmt(x, isBuild && x > 0), series: list });
+    const chart = (h, label, list) => ({ h, ml: 58, label, what: isBuild ? 'OI change since 09:15' : 'OI', f0: (x) => fmt(x, isBuild && x > 0), series: list });
     return split
       ? [
           chart(270, `Call ${what}`, series.filter((x) => x.s === 'c')),

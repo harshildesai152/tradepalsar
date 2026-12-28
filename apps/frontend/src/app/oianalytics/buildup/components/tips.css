@@ -1,0 +1,24 @@
+/* The pop-ups (utils/tips.js). #tip.tp outweighs the plain #tip of public/style.css. */
+#tip.tp{max-width:min(360px,calc(100vw - 16px));padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);font-size:13px;line-height:1.4;box-shadow:0 18px 40px -14px rgba(15,23,42,.35),0 3px 10px -4px rgba(15,23,42,.16)}
+#tip .tp-h{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
+#tip .tp-h b{font-size:14.5px;font-weight:650;letter-spacing:-.01em}
+#tip .tp-h span{margin-left:auto;padding-left:14px;color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#tip em{padding:0 7px;border-radius:99px;font-style:normal;font-size:11.5px;font-weight:600;line-height:18px;color:color-mix(in srgb,var(--k) 84%,var(--ink));background:color-mix(in srgb,var(--k) 13%,transparent)}
+#tip .call{--k:var(--call)} #tip .put{--k:var(--put)} #tip .accent{--k:var(--accent)}
+#tip table{width:100%;margin-top:9px;border-collapse:collapse;border-spacing:0;font-variant-numeric:tabular-nums;white-space:nowrap}
+#tip thead th{padding:0 0 5px 18px;border-bottom:1px solid var(--line);color:var(--muted);font-size:12px;font-weight:500;text-align:right}
+#tip tbody th{padding:4px 0;font-weight:500;text-align:left}
+#tip tbody td{padding:4px 0 4px 18px;font-weight:600;text-align:right}
+#tip thead+tbody tr:first-child>*{padding-top:7px}
+#tip tbody+tbody tr:first-child>*{padding-top:8px}
+#tip tbody+tbody{border-top:1px solid var(--line)}
+#tip tbody:not(:last-child) tr:last-child>*{padding-bottom:7px}
+#tip td.call,#tip td.put{color:color-mix(in srgb,var(--k) 86%,var(--ink))}
+#tip i{display:inline-block;margin-right:8px;background:var(--k)}
+#tip .tp-dot{width:9px;height:9px;border-radius:50%}
+#tip .tp-sq{width:9px;height:9px;border-radius:2.5px}
+#tip .tp-line,#tip .tp-dash{width:13px;height:4px;border-radius:2px;vertical-align:3px}
+#tip .tp-dash{border-radius:0;background:repeating-linear-gradient(90deg,var(--k) 0 5px,transparent 5px 8px)}
+#tip .tp-gem{width:8px;height:8px;margin:0 10px 0 2.5px;border-radius:2px;transform:rotate(45deg)}
+#tip p{margin:8px 0 0;color:var(--muted);font-size:12.5px;line-height:1.4}
+#tip p.tp-f{padding:6px 9px;border-radius:8px;color:color-mix(in srgb,var(--k) 84%,var(--ink));font-weight:600;background:color-mix(in srgb,var(--k) 11%,transparent)}
