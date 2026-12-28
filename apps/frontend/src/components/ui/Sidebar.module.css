@@ -1,0 +1,156 @@
+/* Main menu. A CSS module, not Tailwind classes: public/style.css and some pages carry unlayered
+   rules (button{font:inherit;color:inherit}, .grid{...}) that win over every Tailwind utility, which
+   had left the sub-pages larger than their group and the open sub-page without its blue. */
+
+.menu {
+  --ink: #16213a;
+  --ink-2: #5a6780;
+  --icon: #6b7a94;
+  --rail: #dbe3ef;
+  --line: #e9eef5;
+  --hover: #f3f6fb;
+  --sel: #eaf1ff;
+  --blue: #1d5fe0;
+  --blue-soft: #8fb4f7;
+  --surface: #ffffff;
+  --up: #0a7d55;
+  --up-dot: #12b27a;
+  --down: #c02a4b;
+  --down-dot: #e5486b;
+  display: none;
+  flex-direction: column;
+  flex-shrink: 0;
+  width: 15rem;
+  overflow: hidden;
+  z-index: 30;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  transition: width 0.25s ease, opacity 0.2s ease;
+}
+:global(.dark) .menu {
+  --ink: #e8edf7;
+  --ink-2: #a3b1c9;
+  --icon: #8c9cb8;
+  --rail: rgba(255, 255, 255, 0.14);
+  --line: rgba(255, 255, 255, 0.08);
+  --hover: rgba(255, 255, 255, 0.05);
+  --sel: rgba(84, 142, 255, 0.17);
+  --blue: #8db5ff;
+  --blue-soft: #5c86d6;
+  --surface: var(--card);
+  --up: #4fd3a1;
+  --down: #ff8ba3;
+}
+@media (min-width: 768px) {
+  .menu { display: flex; }
+}
+.closed { width: 0; opacity: 0; border-right-width: 0; }
+/* Keeps its width while the menu slides shut, so the names do not wrap on the way. */
+.brand, .nav, .foot { width: 15rem; box-sizing: border-box; }
+
+/* ---- brand ---- */
+.brand { padding: 16px 14px 14px; border-bottom: 1px solid var(--line); }
+.brandLink {
+  display: flex; align-items: center; gap: 10px;
+  padding: 2px 4px; border-radius: 10px;
+  color: inherit; text-decoration: none;
+}
+.logo { flex-shrink: 0; width: 36px; height: 36px; transform: rotate(-10deg); }
+.word { display: block; font: italic 800 15.5px/1 var(--font-display); letter-spacing: 0.02em; white-space: nowrap; }
+.word b { font-weight: 800; color: var(--blue); }
+.tag { display: block; margin-top: 5px; font-size: 11px; line-height: 1; font-weight: 500; color: var(--ink-2); }
+
+/* ---- list ---- */
+.nav {
+  flex: 1; min-height: 0; padding: 10px 10px 14px;
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; scrollbar-color: var(--rail) transparent;
+}
+.split { height: 1px; margin: 8px 8px; background: var(--line); }
+
+.item { position: relative; }
+.row, .sub {
+  display: flex; align-items: center; width: 100%; box-sizing: border-box;
+  color: var(--ink); text-decoration: none; white-space: nowrap; cursor: pointer; user-select: none;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.row {
+  gap: 11px; height: 38px; padding: 0 10px; border-radius: 9px;
+  font-size: 14px; font-weight: 600; letter-spacing: -0.005em;
+}
+.row > svg { flex-shrink: 0; width: 20px; height: 20px; color: var(--icon); transition: color 0.12s ease; }
+.item:hover > .row, .item:hover > .sub { background: var(--hover); }
+.row:active, .sub:active { background: var(--sel); }
+
+/* The open page. A group whose sub-page is open only turns its icon blue, so one row alone is filled. */
+.item > .on { background: var(--sel); color: var(--blue); }
+.item:hover > .on { background: var(--sel); }
+.row.on > svg, .row.holds > svg { color: var(--blue); }
+
+/* ---- sub-pages: a rail under the group's icon, blue beside the open page ---- */
+.fold { display: grid; grid-template-rows: 0fr; visibility: hidden; }
+.fold.open { grid-template-rows: 1fr; visibility: visible; }
+.fold.moves { transition: grid-template-rows 0.2s ease, visibility 0.2s; }
+.foldIn { min-height: 0; overflow: hidden; }
+.subs { position: relative; margin: 2px 0 6px 19px; padding-left: 12px; }
+.subs::before { content: ""; position: absolute; left: 0; top: 2px; bottom: 2px; width: 2px; border-radius: 2px; background: var(--rail); }
+.sub { height: 33px; padding: 0 10px; border-radius: 8px; font-size: 13.5px; font-weight: 500; color: var(--ink-2); }
+.item:hover > .sub { color: var(--ink); }
+.item:hover > .sub.on { color: var(--blue); }
+.sub.on { font-weight: 600; }
+.sub.on::before {
+  content: ""; position: absolute; left: -12px; top: 6px; bottom: 6px; width: 2px;
+  border-radius: 2px; background: var(--blue);
+}
+
+/* ---- right end of a row ---- */
+.label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.count {
+  min-width: 22px; padding: 0 6px; box-sizing: border-box; border-radius: 6px; text-align: center;
+  font-size: 12px; line-height: 20px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--ink-2); background: var(--hover);
+}
+.on .count { color: var(--blue); background: transparent; }
+.item:hover .count, .item:focus-within .count { visibility: hidden; }
+
+.menu .end {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  display: flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px;
+  background: transparent; color: var(--icon); cursor: pointer;
+}
+.menu .end:hover { background: var(--surface); color: var(--blue); box-shadow: 0 0 0 1px var(--rail); }
+.end svg { width: 16px; height: 16px; }
+.newTab { opacity: 0; }
+.item:hover > .newTab, .newTab:focus-visible { opacity: 1; }
+/* The longest sub-page name ends where the arrow sits: its own backing keeps both readable. */
+.sub + .newTab { width: 24px; height: 24px; right: 4px; background: var(--surface); box-shadow: 0 0 0 1px var(--rail); }
+.caret svg { transition: transform 0.2s ease; }
+.caret[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+.spin { position: absolute; right: 12px; top: 50%; width: 14px; height: 14px; margin-top: -7px; color: var(--blue); animation: turn 0.8s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+
+/* ---- market status, clock, hide ---- */
+.foot { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 18px; border-top: 1px solid var(--line); }
+.dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--down-dot); }
+.isOpen .dot { background: var(--up-dot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--up-dot) 22%, transparent); }
+.market { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; }
+.market strong { display: block; font-size: 13px; line-height: 17px; font-weight: 600; color: var(--down); }
+.market.isOpen strong { color: var(--up); }
+.market time { display: block; font-size: 12px; line-height: 16px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.menu .hide {
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 34px; height: 34px; padding: 0; border: 1px solid var(--rail); border-radius: 9px;
+  background: transparent; color: var(--ink-2); cursor: pointer;
+}
+.menu .hide:hover { color: var(--blue); border-color: var(--blue-soft); }
+.hide svg { width: 17px; height: 17px; }
+
+.menu :is(a, button):focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .menu, .fold.moves, .caret svg, .row, .sub { transition: none; }
+}
