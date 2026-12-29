@@ -112,7 +112,7 @@ async def test_contracts_that_cannot_be_priced(source):
 async def test_feed_first_then_one_shared_request(source):
     now = datetime.now(IST)
     source._ws_quote["RELIANCE"] = {"ltp": 1510.5, "as_of": now}
-    source._opt_token_map[("NFO", "n1C")] = {"index": "NIFTY 50", "expiry": "29DEC2026", "strike": 26000.0, "type": "CE", "exchange": "NFO"}
+    source._opt_token_map["n1C"] = {"index": "NIFTY 50", "expiry": "29DEC2026", "strike": 26000.0, "type": "CE", "exchange": "NFO"}
     source._live_opt_chain_cache[("NIFTY 50", "29DEC2026", 26000.0)] = {"call_ltp": 120.0, "put_ltp": 90.0, "as_of": now}
     source.prices = {"h1C": 55.5, "2885": 1.0}
     refs = [("NSE", "2885"), ("NFO", "n1C"), ("NFO", "h1C"), ("NFO", "h1P")]

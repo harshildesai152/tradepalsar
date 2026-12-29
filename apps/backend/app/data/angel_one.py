@@ -38,7 +38,6 @@ from app.core.timeframes import IST, MARKET_CLOSE, MARKET_OPEN, holidays, is_tra
 from app.data.angel_pool import AngelAccountPool, is_rate_limited
 from app.data.angel_ws import (
     EXCH_BSE_CM,
-    EXCH_BSE_FO,
     EXCH_NSE_CM,
     EXCH_NSE_FO,
     EXCHANGE_TYPE,
@@ -58,9 +57,6 @@ from app.data.angel_ws import (
 from app.models.domain import Candle, Instrument
 
 logger = logging.getLogger(__name__)
-
-# Feed exchange type -> the F&O contract list its tokens belong to (0 = a packet without exchange).
-FO_SEGMENTS = {EXCH_NSE_FO: ("NFO",), EXCH_BSE_FO: ("BFO",), 0: ("NFO", "BFO")}
 
 def _intern(value):
     """Share one copy of a repeated string. Angel's master repeats `exch_seg`,
@@ -316,9 +312,7 @@ class AngelOneDataSource:
         self._stock_opt_ws_fresh: dict[str, datetime] = {}
 
         # Live option chain streaming & RAM cache (SmartWebSocketV2 SNAP_QUOTE)
-        # ("NFO"/"BFO", token) -> {index, expiry, strike, type, exchange}. NSE and BSE number their
-        # contracts separately: one token can be a NIFTY option there and a SENSEX option here.
-        self._opt_token_map: dict[tuple[str, str], dict] = {}
+        self._opt_token_map: dict[str, dict] = {}  # token -> {index, expiry, strike, type, exchange}
         self._live_opt_chain_cache: dict[str, dict] = {}  # (index, expiry, strike) -> {strike, call_oi, put_oi, call_ltp, put_ltp, call_volume, put_volume}
         self._opt_cache_lock = threading.Lock()
         self._opt_first_tick: dict[tuple[str, str], datetime] = {}  # (index, expiry) -> first quote since start
@@ -994,7 +988,7 @@ class AngelOneDataSource:
                     "type": opt_type,
                 })
                 # Register mapping for live WebSocket SNAP_QUOTE ingestion
-                self._opt_token_map[(exchange, token_str)] = {
+                self._opt_token_map[token_str] = {
                     "index": index,
                     "expiry": nearest,
                     "strike": strike_val,
@@ -1914,12 +1908,8 @@ class AngelOneDataSource:
                     self._record_idx_fut(token, ltp, px(tick, "closed_price"), now_ist)
                 continue
 
-            # Option contract tick -> update RAM cache. The exchange is part of the
-            # contract's identity: with the token alone, a stock future (NSE) wrote its
-            # OI into the SENSEX strike that has the same number on BSE.
-            opt_info = None
-            for seg in FO_SEGMENTS.get(exch, ()):
-                opt_info = opt_info or self._opt_token_map.get((seg, token))
+            # Option contract tick -> update RAM cache
+            opt_info = self._opt_token_map.get(token) if exch in (0, 2, 4) else None
             if opt_info is not None:
                 ltp = float(tick.get("last_traded_price", 0)) / 100.0
                 oi = float(tick.get("open_interest", 0) or tick.get("opn_interest", 0) or 0)
@@ -2619,8 +2609,8 @@ class AngelOneDataSource:
             groups.append(SubGroup("futures-oi", MODE_SNAP, EXCH_NSE_FO,
                                    [i.fut_token for i in self._instruments if i.fut_token]))
         by_index: dict[str, list[tuple[str, str]]] = {}
-        for (ex, t), meta in list(self._opt_token_map.items()):
-            by_index.setdefault(meta.get("index", ""), []).append((t, ex))
+        for t, meta in list(self._opt_token_map.items()):
+            by_index.setdefault(meta.get("index", ""), []).append((t, meta.get("exchange", "")))
         for idx in self._OPT_UNDERLYING:
             toks = by_index.get(idx, [])
             for ex in ("NFO", "BFO"):
@@ -2885,8 +2875,8 @@ class AngelOneDataSource:
         plans through `_ws_groups` / `plan_ws_shards`.
         """
         by_index: dict[str, list[tuple[str, str]]] = {}
-        for (ex, t), meta in self._opt_token_map.items():
-            by_index.setdefault(meta.get("index", ""), []).append((t, ex))
+        for t, meta in self._opt_token_map.items():
+            by_index.setdefault(meta.get("index", ""), []).append((t, meta.get("exchange", "")))
         nfo, bfo, on_ws = [], [], []
         for idx in self._OPT_UNDERLYING:
             toks = by_index.get(idx, [])
@@ -3025,8 +3015,8 @@ class AngelOneDataSource:
                 if not self.settings.use_futures_prices:  # else this cache holds futures prices
                     q = self._ws_quote.get(self._token_symbol.get(token, ""))
             else:
-                meta = self._opt_token_map.get((exch, token))
-                if meta is not None:
+                meta = self._opt_token_map.get(token)
+                if meta is not None and meta.get("exchange", "NFO") == exch:
                     with self._opt_cache_lock:
                         q = dict(self._live_opt_chain_cache.get((meta["index"], meta["expiry"], meta["strike"])) or {})
                     ltp = q.get("call_ltp" if meta["type"] == "CE" else "put_ltp", 0.0)

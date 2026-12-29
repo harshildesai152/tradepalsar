@@ -234,7 +234,7 @@ def _streaming_source(contracts=100):
     from app.data.angel_one import EXCH_NSE_FO
 
     src = AngelOneDataSource.__new__(AngelOneDataSource)
-    tokens = {("NFO", str(i)): {"index": "NIFTY 50", "expiry": "08DEC2098", "strike": 100.0 + i // 2, "type": "PE" if i % 2 else "CE"}
+    tokens = {str(i): {"index": "NIFTY 50", "expiry": "08DEC2098", "strike": 100.0 + i // 2, "type": "PE" if i % 2 else "CE"}
               for i in range(contracts)}
     for name, val in dict(
         _index_by_token={}, _idx_fut_token_map={}, _opt_token_map=tokens, _opt_cache_lock=threading.Lock(),
@@ -327,7 +327,7 @@ def test_ws_subscribes_whole_chains_within_token_limit():
     src._opt_token_map = {}
     for idx, ex, n in (("NIFTY 50", "NFO", 3), ("BANK NIFTY", "NFO", 5), ("FIN NIFTY", "NFO", 2), ("SENSEX", "BFO", 1)):
         for k in range(n):
-            src._opt_token_map[(ex, f"{idx}{k}")] = {"index": idx, "exchange": ex}
+            src._opt_token_map[f"{idx}{k}"] = {"index": idx, "exchange": ex}
     nfo, bfo, on_ws = src._ws_option_tokens(7)
     assert on_ws == ["NIFTY 50", "FIN NIFTY", "SENSEX"]  # BANK NIFTY (5) does not fit whole
     assert len(nfo) + len(bfo) <= 7 and bfo == ["SENSEX0"]
