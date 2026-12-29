@@ -2096,6 +2096,9 @@ async def lifespan(app: FastAPI):
     app.state.orchestrator = orch
     app.state.data_source = _make_data_source(settings)
     app.state.tasks = []
+    from app.data.bfo_oi_audit import start_audit
+
+    start_audit(app)  # temporary, log only: whose OI some SENSEX strikes show
 
     # Auth needs the DB (users/otp), so the schema is ensured whenever a DB is
     # configured. Retry briefly, then let the app boot even if the DB is still
