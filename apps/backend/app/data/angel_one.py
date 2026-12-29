@@ -1022,7 +1022,7 @@ class AngelOneDataSource:
             if self._ws_threads_started:
                 self.restart_ws()
 
-    def _rest_oi(self, index: str, token: str, d: dict) -> float:
+    def _contract_oi(self, index: str, token: str, d: dict) -> float:
         """OI of one contract in a getMarketData answer."""
         oi = float(d.get("opnInterest", 0) or 0)
         if index not in sensex_oi.INDICES:
@@ -1090,7 +1090,7 @@ class AngelOneDataSource:
                 continue
             k = meta["strike"]
             row = by_strike.setdefault(k, {"strike": k})
-            oi = self._rest_oi(index, tok, d)
+            oi = self._contract_oi(index, tok, d)
             ltp = float(d.get("ltp", 0) or 0)
             vol = float(d.get("tradeVolume", 0) or 0)
             if meta["type"] == "CE":
@@ -1204,7 +1204,7 @@ class AngelOneDataSource:
                     continue
                 k = r["strike"]
                 row = by_strike.setdefault(k, {"strike": k})
-                oi = self._rest_oi(index, tok, d)
+                oi = self._contract_oi(index, tok, d)
                 ltp = float(d.get("ltp", 0) or 0)
                 vol = float(d.get("tradeVolume", 0) or 0)
                 if r["type"] == "CE":

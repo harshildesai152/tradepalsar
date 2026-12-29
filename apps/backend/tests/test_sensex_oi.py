@@ -82,7 +82,8 @@ async def test_rest_answers_follow_the_same_rule():
         {"symbolToken": "1134801", "exchTradeTime": "23-Dec-2026 11:44:21", **row, "opnInterest": 100},
     ]}}
     for index, exchange, want in (("SENSEX", "BFO", 0.0), ("NIFTY 50", "NFO", 4_312_020.0)):
-        src, _ = _source(index, exchange)
+        src = AngelOneDataSource()          # built for real: a name used twice in it only shows then
+        src._opt_chains = _source(index, exchange)[0]._opt_chains
 
         async def ask(*_a, **_k):
             return answer
