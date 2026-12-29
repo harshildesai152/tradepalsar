@@ -214,7 +214,7 @@ async def apply_official_baselines(trade_date: date, fetch=fetch_bhavcopy) -> di
     if trade_date in _done:
         return {"status": "done", "date": str(trade_date)}
     captured = await repo.stock_oi_baseline_sources(trade_date)
-    if any(src == "nse_bhavcopy" for src, _ in captured.values()):
+    if any(own[0] == "nse_bhavcopy" for own in captured.values()):
         _done.add(trade_date)
         return {"status": "done", "date": str(trade_date)}
     text = await fetch(trade_date)

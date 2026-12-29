@@ -114,3 +114,36 @@ def test_bhavcopy_guard_compares_the_same_expiry_only():
     # our close is the expired series (5x larger): not comparable, the official row is kept
     assert set(filter_against_captured(rows, {"TCS": ("angel_close", 1000.0, EXPIRY)})[0]) == {"TCS"}
     assert filter_against_captured(rows, {"TCS": ("angel_close", 1000.0, NEXT)})[1] == ["TCS"]
+
+
+def test_bhavcopy_job_reads_the_stored_closes_as_the_database_returns_them(tmp_path):
+    """Against a real database: the stored rows' shape and the job that reads them must agree."""
+    import os
+    import subprocess
+
+    code = (
+        "import asyncio\n"
+        "from datetime import date\n"
+        "from app.db.session import init_models\n"
+        "from app.db import repository as repo\n"
+        "from app.services import nse_bhavcopy as nb\n"
+        "D, OLD, NEXT = date(2026, 12, 29), date(2026, 12, 29), date(2027, 1, 25)\n"
+        "def row(n, e, src): return {'call_oi': n, 'put_oi': n, 'strikes': {'3000': [n, n, 1, 1]}, 'expiry': e, 'source': src}\n"
+        "async def main():\n"
+        "    await init_models()\n"
+        "    await repo.save_stock_option_oi_baseline({'TCS': row(900.0, OLD, 'angel_close')}, trade_date=D)\n"
+        "    assert await repo.stock_oi_baseline_expiries(D) == {'TCS': OLD}\n"
+        "    nb.parse_stock_options = lambda text: text\n"
+        "    nb.baselines_for = lambda parsed, day: {'TCS': row(100.0, NEXT, 'nse_bhavcopy')}\n"
+        "    async def fetch(d): return 'file'\n"
+        "    r = await nb.apply_official_baselines(D, fetch=fetch)\n"
+        "    assert r['status'] == 'applied' and r['stocks'] == 1, r\n"
+        "    nb._done.clear()\n"
+        "    assert (await nb.apply_official_baselines(D, fetch=fetch))['status'] == 'done'\n"
+        "    b = await repo.load_stock_option_oi_baselines([NEXT], before=date(2026, 12, 30))\n"
+        "    assert b['TCS']['expiry'] == NEXT and b['TCS']['call_oi'] == 100.0\n"
+        "asyncio.run(main())\n"
+    )
+    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/t.db", "PYTHONPATH": os.getcwd()}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]
