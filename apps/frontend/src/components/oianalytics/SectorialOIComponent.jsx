@@ -496,6 +496,7 @@ export default function SectorialOI() {
   // A failed refresh keeps the last numbers, but only when they answer the same question.
   const keepOnError = raw.length > 0 && rawFor === question;
   const hasBars = columns.flatMap((c) => c.slots || [c]).some((c) => c.up || c.down);
+  const waiting = !raw.length && loading; // nothing answered yet: a dash, not a 0
   const noChange = raw.length > 0 && raw.every((r) => r.putCur === r.putPrev && r.callCur === r.callPrev);
   const lagMin = live && dataEnd != null ? Math.min(istMinutes(), CLOSE_MIN) - dataEnd : 0;
   const fallback = raw.reduce((n, r) => n + (r.baselineFallback?.length || 0), 0);
@@ -508,7 +509,7 @@ export default function SectorialOI() {
       <div className="oic-head">
         <div>
           <h1 className="oic-title">Sectorial OI</h1>
-          {asOfMin != null && <span className="oic-asof num">Data as of {t12(asOfMin)} IST{live ? "" : ` \u00b7 ${date}`}</span>}
+          <span className="oic-asof num">{asOfMin != null ? `Data as of ${t12(asOfMin)} IST${live ? "" : ` \u00b7 ${date}`}` : waiting ? "Loading..." : "No data stored"}</span>
         </div>
         <OiDateField value={date} onChange={showDate} />
       </div>
@@ -545,8 +546,8 @@ export default function SectorialOI() {
             <div className={`tp-kpi${t.n === undefined ? " tp-kpi-s" : ""}`} key={t.l} style={{ "--k": S.text, "--s": S.soft }}>
               <div className="tp-kpi-l">{t.l}</div>
               {t.n !== undefined
-                ? <div className="tp-kpi-v num" style={{ color: S.text }}>{t.n}</div>
-                : <div className="tp-kpi-v num">{t.r ? <><SectorLogo name={t.r.sector} className="tp-kpi-logo" />{t.r.sector}<small>{t.tag ? `${t.tag} ` : ""}{fmtPct(t.v)}</small></> : "None"}</div>}
+                ? <div className="tp-kpi-v num" style={{ color: S.text }}>{waiting ? "\u2013" : t.n}</div>
+                : <div className="tp-kpi-v num">{t.r ? <><SectorLogo name={t.r.sector} className="tp-kpi-logo" />{t.r.sector}<small>{t.tag ? `${t.tag} ` : ""}{fmtPct(t.v)}</small></> : waiting ? "\u2013" : "None"}</div>}
             </div>
           );
         })}
