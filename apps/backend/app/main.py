@@ -1034,6 +1034,7 @@ async def _consume_feed(app: FastAPI) -> None:
             from app.core.timeframes import MARKET_CLOSE as _MCoa
             from app.core.timeframes import MARKET_OPEN as _MOoa
             from app.db import repository as _repo_oa
+            from app.engine import sensex_oi as _sensex_oi
 
             # No chain fetch before 09:15 (the loop's fetch window enforces it),
             # but the pre-open branch below loads the prev-close baseline.
@@ -1147,6 +1148,8 @@ async def _consume_feed(app: FastAPI) -> None:
                                 continue
                             close_day = getattr(source, "prev_oi_date", {}).get(key)
                             await _repo_oa.save_official_prev_close(index, expiry, day, close_day, base)
+                            if index in _sensex_oi.INDICES:  # without the strikes it gets wrong
+                                base = (await _repo_oa.load_index_prev_close_oi(index, expiry, day) or {}).get("strikes") or base
                             orch.prev_close_oi[key] = base
                             if close_day is not None:
                                 orch.prev_close_date[key] = close_day

@@ -54,6 +54,7 @@ from app.data.angel_ws import (
     subscribe_frames,
     ws_shard_for_slot,
 )
+from app.engine import sensex_oi
 from app.models.domain import Candle, Instrument
 
 logger = logging.getLogger(__name__)
@@ -313,6 +314,7 @@ class AngelOneDataSource:
 
         # Live option chain streaming & RAM cache (SmartWebSocketV2 SNAP_QUOTE)
         self._opt_token_map: dict[str, dict] = {}  # token -> {index, expiry, strike, type, exchange}
+        self._sensex_oi = sensex_oi.QuoteOI()
         self._live_opt_chain_cache: dict[str, dict] = {}  # (index, expiry, strike) -> {strike, call_oi, put_oi, call_ltp, put_ltp, call_volume, put_volume}
         self._opt_cache_lock = threading.Lock()
         self._opt_first_tick: dict[tuple[str, str], datetime] = {}  # (index, expiry) -> first quote since start
@@ -1020,6 +1022,15 @@ class AngelOneDataSource:
             if self._ws_threads_started:
                 self.restart_ws()
 
+    def _rest_oi(self, index: str, token: str, d: dict) -> float:
+        """OI of one contract in a getMarketData answer."""
+        oi = float(d.get("opnInterest", 0) or 0)
+        if index not in sensex_oi.INDICES:
+            return oi
+        # A contract that never traded has the epoch as its last trade time.
+        traded = not str(d.get("exchTradeTime") or "").startswith("01-Jan-1970")
+        return self._sensex_oi.read(token, oi, float(d.get("tradeVolume") or 0), traded)
+
     async def fetch_option_chain(
         self, index: str, strikes_around: int | None = None, spot: float | None = None,
         deadline: float | None = None,
@@ -1079,7 +1090,7 @@ class AngelOneDataSource:
                 continue
             k = meta["strike"]
             row = by_strike.setdefault(k, {"strike": k})
-            oi = float(d.get("opnInterest", 0) or 0)
+            oi = self._rest_oi(index, tok, d)
             ltp = float(d.get("ltp", 0) or 0)
             vol = float(d.get("tradeVolume", 0) or 0)
             if meta["type"] == "CE":
@@ -1193,7 +1204,7 @@ class AngelOneDataSource:
                     continue
                 k = r["strike"]
                 row = by_strike.setdefault(k, {"strike": k})
-                oi = float(d.get("opnInterest", 0) or 0)
+                oi = self._rest_oi(index, tok, d)
                 ltp = float(d.get("ltp", 0) or 0)
                 vol = float(d.get("tradeVolume", 0) or 0)
                 if r["type"] == "CE":
@@ -1914,6 +1925,8 @@ class AngelOneDataSource:
                 ltp = float(tick.get("last_traded_price", 0)) / 100.0
                 oi = float(tick.get("open_interest", 0) or tick.get("opn_interest", 0) or 0)
                 vol = float(tick.get("volume_trade_for_the_day", 0) or 0)
+                if opt_info["index"] in sensex_oi.INDICES:
+                    oi = self._sensex_oi.read(token, oi, vol, tick.get("last_traded_timestamp") != 0)
                 pct = _oi_change_pct(tick.get("open_interest_change_percentage"))
                 prev_oi = _prev_oi_from_pct(oi, pct) if oi > 0 and pct is not None else None
 
@@ -2183,6 +2196,9 @@ class AngelOneDataSource:
                     self._opt_complete.add((index, expiry))
                     logger.info("Live option chain complete: %s %s, %d of %d contracts quoted after %.0f s",
                                 index, expiry, seen[expiry], expected, (now - first).total_seconds())
+                    if index in sensex_oi.INDICES:
+                        logger.info("%s OI: not counting the OI sent for %d contracts that never traded (%.0f in all)",
+                                    index, *self._sensex_oi.left_over())
             strikes = sorted(exp_map[expiry], key=lambda r: r["strike"])
             # The index's own spot tick arrives on the same feed (0 here made the
             # lowest strike the ATM until the index board was filled again).

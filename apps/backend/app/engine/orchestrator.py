@@ -972,9 +972,12 @@ class Orchestrator:
         "unavailable" with every change 0 -- a wrong baseline is worse than none,
         so callers must not present those zeros as real.
         """
+        from app.engine import sensex_oi
         from app.engine.oi_prev_close import rebase_strikes
 
         base = self.prev_close_oi.get(f"{index}:{expiry}")
+        if base and index in sensex_oi.INDICES:
+            base = self.prev_close_oi[f"{index}:{expiry}"] = sensex_oi.with_untraded(base, raw_strikes)
         rows = []
         for r in raw_strikes:
             row = {**r}

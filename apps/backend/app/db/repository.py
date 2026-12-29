@@ -24,6 +24,7 @@ from app.core.sector_map import stock_sectors
 from app.core.timeframes import (
     IST, OI_BUCKET_MINUTES, OI_BUCKETS_PER_DAY, holidays, last_trading_day, session_day, to_ist,
 )
+from app.engine import sensex_oi
 from app.engine.oi_aggregate import fold_strikes, fold_summary
 from app.engine.oi_prev_close import closing_bucket, official_prev_close_usable, rebase_history
 from app.db import models
@@ -878,10 +879,13 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
                     float(r.strike): {"call_oi": float(r.call_oi or 0), "put_oi": float(r.put_oi or 0)}
                     for r in rows
                 }
+                traded = {float(r.strike): (float(r.call_volume or 0), float(r.put_volume or 0)) for r in rows}
                 if strikes:
                     result = {"day": day, "bucket": to_ist(last_bucket), "strikes": strikes, "source": "stored"}
 
     if official and official_prev_close_usable(official["strikes"], result["strikes"] if result else None):
+        if result and index_name in sensex_oi.INDICES:
+            official["strikes"] = sensex_oi.checked_close(official["strikes"], result["strikes"], traded)
         result = {
             "day": official["day"] or (result["day"] if result else None),
             "bucket": None,
@@ -892,10 +896,56 @@ async def load_index_prev_close_oi(index_name: str, expiry: str, before: date) -
             result["day"] = last_trading_day(before - timedelta(days=1))
 
     ttl = 6 * 3600 if result else 300
+    if result and index_name in sensex_oi.INDICES:
+        async with sm() as session:
+            quiet = await _untraded_oi(session, index_name, expiry, before)
+        base = strikes = result["strikes"]
+        for side, contracts in quiet.items():
+            for strike, (_bucket, oi, _changed) in contracts.items():
+                strikes = sensex_oi.set_close(strikes, base, strike, side, oi)
+        result = {**result, "strikes": strikes}
+        if not quiet:
+            ttl = 60  # before the day's first reading
     _PREV_CLOSE_CACHE[key] = (_mono_t.monotonic() + ttl, result)
     if len(_PREV_CLOSE_CACHE) > 256:
         _PREV_CLOSE_CACHE.pop(next(iter(_PREV_CLOSE_CACHE)))
     return result
+
+
+async def _untraded_oi(
+    session: AsyncSession, index_name: str, expiry: str, day: date
+) -> dict[str, dict[float, tuple[datetime, float, bool]]]:
+    """{"call"/"put": {strike: (bucket, OI, changed)}}: the day's last reading of every contract before
+    its first trade of that day. The OI in it is the contract's previous close and holds for every
+    earlier reading too; `changed` = one of those says something else (see `sensex_oi`)."""
+    K = models.IndexOIStrike5m
+    out: dict[str, dict] = {}
+    for side in sensex_oi.SIDES:
+        oi, ltp, volume = (getattr(K, f"{side}_{name}") for name in ("oi", "ltp", "volume"))
+        # One pass with window functions: joining the day's 36,000 rows to themselves took minutes.
+        r = select(
+            K.strike, K.bucket, oi.label("oi"), ltp.label("ltp"),
+            func.sum(volume).over(partition_by=K.strike, order_by=K.bucket).label("traded"),
+        ).where(K.index_name == index_name, K.expiry == expiry, K.trade_date == day).subquery().c
+        q = select(
+            r.strike, r.bucket, r.oi,
+            func.min(r.oi).over(partition_by=r.strike).label("lo"),
+            func.max(r.oi).over(partition_by=r.strike).label("hi"),
+            func.row_number().over(partition_by=r.strike, order_by=r.bucket.desc()).label("back"),
+        ).where(r.traded == 0, r.ltp > 0).subquery().c
+        rows = (await session.execute(select(q.strike, q.bucket, q.oi, q.lo != q.hi).where(q.back == 1))).all()
+        if rows:
+            out[side] = {float(k): (b, float(v or 0), bool(changed)) for k, b, v, changed in rows}
+    return out
+
+
+async def _reading_fixes(session: AsyncSession, index_name: str, expiry: str, day: date) -> dict[str, dict]:
+    """What to put right in a day's stored readings: {"call"/"put": {strike: (bucket, OI)}}, {} = nothing."""
+    if index_name not in sensex_oi.INDICES:
+        return {}
+    found = await _untraded_oi(session, index_name, expiry, day)
+    fixes = {side: {k: v[:2] for k, v in found.get(side, {}).items() if v[2]} for side in sensex_oi.SIDES}
+    return fixes if any(fixes.values()) else {}
 
 
 async def index_prev_close_bases(index_name: str, expiries, day: date) -> dict[str, dict]:
@@ -950,6 +1000,7 @@ async def iter_index_oi_readings(index_name: str, expiry: str, day: date, since:
         if since is not None:
             q = q.where(S.bucket >= since)
         heads = (await session.execute(q.order_by(S.bucket))).all()
+        fixes = await _reading_fixes(session, index_name, expiry, day) if since is None else {}
         for i in range(0, len(heads), 12):
             part = heads[i:i + 12]
             rows = (
@@ -960,6 +1011,9 @@ async def iter_index_oi_readings(index_name: str, expiry: str, day: date, since:
                     )
                 )
             ).all()
+            if fixes:
+                rows = [(b, k, sensex_oi.settled(call, k, b, fixes["call"]), sensex_oi.settled(put, k, b, fixes["put"]))
+                        for b, k, call, put in rows]
             by_bucket: dict[datetime, list] = {b: [] for b, _ in part}
             for b, strike, call, put in rows:
                 by_bucket.setdefault(b, []).append((strike, call, put))
@@ -1050,6 +1104,7 @@ async def load_index_oi_readings(
                 (b, *info.get(b, (0.0, 0.0)), *map(list, zip(*(v if with_changes else v[:3] for v in vals))))
                 for b, vals in by_bucket.items()
             ]
+        fixes = await _reading_fixes(session, index_name, expiry, trade_date) if since is None else {}
     # The day's close may be stored twice: at 15:40 by the live collector and at
     # 15:39 by the final post-close capture (until Dec 2026). Both are "15:40"
     # to the page; the final one is the close, and they must never be added up.
@@ -1060,6 +1115,9 @@ async def load_index_oi_readings(
             b = b.replace(minute=40)
         elif b.hour == 15 and b.minute == 40 and b.date() in final:
             continue
+        if fixes:
+            call = [sensex_oi.settled(v, k, bucket, fixes["call"]) for k, v in zip(strikes, call)]
+            put = [sensex_oi.settled(v, k, bucket, fixes["put"]) for k, v in zip(strikes, put)]
         item = {"bucket": b, "spot": spot, "atm_strike": atm, "strikes": strikes, "call_oi": call, "put_oi": put}
         if changes:
             item["call_oi_change"], item["put_oi_change"] = changes
