@@ -258,6 +258,7 @@ def make(monkeypatch):
         src, told = Source(answer), []
         return OfficialCandles(orch, False, told.append, httpx.MockTransport(src)), src, told
 
+    monkeypatch.setattr(service, "PAUSE_AFTER_EACH", 0)
     return _make
 
 
@@ -280,15 +281,21 @@ def test_every_close_is_locked_a_minute_later_and_then_left_alone(make, monkeypa
     run(feed, at(9, 22, 40))              # nothing missing: no request
     run(feed, at(9, 36, 40))              # a close in between is asked for once
     assert len(src.paths) == n
+    upto["n"] = 20
+    run(feed, at(9, 35, 40))              # and changes no rank: they use 09:20/25/30/45/10:15
+    assert None not in o.sp_official.slots("GLENMARK")[:4] and told == ["sp_official"] * 2
+    upto["n"] = 25
+    run(feed, at(9, 40, 40))
+    assert o.sp_official.slots("GLENMARK")[4] == final()[4] and told == ["sp_official"] * 2
     upto["n"] = 60
     run(feed, at(10, 15, 40))
-    assert o.sp_official.slots("M&M") == final() and told == ["sp_official"] * 2
+    assert o.sp_official.slots("M&M") == final() and told == ["sp_official"] * 3
     n = len(src.paths)
     run(feed, at(10, 18, 40))
     assert len(src.paths) == n
     upto["n"] = 64
     run(feed, at(10, 19, 40))             # the second look at 10:15
-    assert len(src.paths) == n + 2 and told == ["sp_official"] * 2
+    assert len(src.paths) == n + 2 and told == ["sp_official"] * 3
     run(feed, at(10, 20, 40))
     run(feed, at(15, 0, 40))
     assert len(src.paths) == n + 2
@@ -321,6 +328,22 @@ def test_a_silent_source_is_left_alone_and_angels_candles_are_used(make, monkeyp
     assert len(src.paths) == n            # five minutes' rest
     r = o.resolved_slots("S0", at(10, 19))
     assert r["slots"][11] == FEED[11] and not r["official"][11]     # the feed's value stays
+    # Angel's candles are shown, not locked: the source has the last word when it is back.
+    assert o.sp_official.locked_for_the_day(["GLENMARK"], TODAY) == 0
+    feed._quiet_until, feed._again_at = 0.0, {}
+    src.answer = lambda r: httpx.Response(200, json=body())
+    run(feed, at(10, 24, 40))
+    assert o.sp_official.locked_for_the_day([*names, "GLENMARK"], TODAY) == 31
+
+
+def test_a_late_source_is_waited_for(make):
+    o = engine(feed=False)
+    feed, _, _ = make(o, lambda r: httpx.Response(200, json=body(3)))
+    for m in range(40):                   # what an Angel repair put in the book, all wrong
+        start = at(9, 15) + timedelta(minutes=m)
+        o.ingest_minute(Candle(symbol="GLENMARK", start=start, end=start + timedelta(minutes=1), open=1, high=9, low=1, close=5, volume=1), source="reconcile")
+    run(feed, at(9, 20, 40))
+    assert o.sp_official.slots("GLENMARK") == [None] * 12
 
 
 def test_a_stock_without_candles_is_asked_less_and_less(make, monkeypatch):

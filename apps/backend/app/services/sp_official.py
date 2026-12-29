@@ -2,8 +2,8 @@
 
 Source: Upstox's candle API, which is open to everyone (no login, no key). The same
 candles as Angel's getCandleData, but Angel answers 3-6 stocks a minute from our server
-and this one all of them within a minute. If it does not answer, the candles Angel has
-given us so far are used, and the live feed's value stays for the rest.
+and this one all of them within a minute. While it does not answer, the candles Angel
+has given us so far are used, and the live feed's value stays for the rest.
 
 ``OfficialCandles.step`` runs every minute (scheduler). It does nothing once every closed
 slot of the session is locked. See ``engine/sp_official.py`` for what is kept and why.
@@ -41,6 +41,7 @@ SLOTS_SETTING = "sp_official"       # the locked candles of the newest session
 KEYS_SETTING = "sp_official_keys"   # stock -> instrument key, read once a day
 
 WORKERS = 4
+PAUSE_AFTER_EACH = 0.2      # 218 stocks take 15-20 s: the live prices share this small CPU
 MAX_PER_30_MIN = 1900       # published limit: 2,000
 GIVE_UP_AFTER = 12          # this many failures in a row: the source is down
 PAUSE_SECONDS = 300
@@ -114,6 +115,7 @@ class OfficialCandles:
         self._fails: dict[str, int] = {}        # stock -> empty or failed answers in a row
         self._again_at: dict[str, float] = {}
         self._reported: date | None = None
+        self._ranks_moved = False               # a 5M/10M/15M/30M/1H candle came in or was corrected
 
     # --- the minute's look ----------------------------------------------------
 
@@ -150,9 +152,10 @@ class OfficialCandles:
                        locked, len(symbols) - left, len(symbols), orch.sp_official.locked_for_the_day(symbols, day),
                        asked, _time.monotonic() - started, why)
         await self._save()
-        if not locked:
+        if not self._ranks_moved:
             return
-        # Ranks and the other pages' SP follow the board.
+        self._ranks_moved = False
+        # Ranks and the other pages' SP follow the board; they use the five timeframes only.
         await asyncio.to_thread(orch.run_sp, day < now.date() or now.time() >= time(10, 15))
         if self.persistence:
             from app.db.persistence import repersist_sp
@@ -206,6 +209,7 @@ class OfficialCandles:
                 self._again_at.pop(symbol, None)
                 clock = now + timedelta(seconds=_time.monotonic() - started)
                 done["locked"] += self._lock(symbol, day, rows, newest, clock)
+                await asyncio.sleep(PAUSE_AFTER_EACH)
 
         async with httpx.AsyncClient(base_url=CANDLES + "/", timeout=15, transport=self._transport,
                                      headers={"Accept": "application/json"},
@@ -274,8 +278,8 @@ class OfficialCandles:
 
     # --- locking --------------------------------------------------------------
 
-    def _lock(self, symbol: str, day: date, rows: list, newest: int, now: datetime) -> int:
-        """Hand over what ``rows`` make final; returns how many candles are new or corrected."""
+    def _lock(self, symbol: str, day: date, rows: list, newest: int, now: datetime, final: bool = True) -> int:
+        """Hand over what ``rows`` make complete; returns how many candles are new or corrected."""
         tracker = self.orch.sp_tracker
         same_day = tracker.trade_date == day
         candles = fold_rows(rows, newest, day, now, tracker.times(symbol)[0] if same_day else None)
@@ -286,21 +290,32 @@ class OfficialCandles:
             logger.warning("sp official: %s left out: %s", symbol, e)
             self._put_off(symbol)
             return 0
-        new, corrected, refused = self.orch.sp_official.offer(symbol, day, candles, late_slots(newest, day, now))
+        store = self.orch.sp_official
+        before = store.slots(symbol, day)
+        late = late_slots(newest, day, now) if final else [False] * SLOT_COUNT
+        new, corrected, refused = store.offer(symbol, day, candles, late)
+        if new or corrected:
+            after = store.slots(symbol, day)
+            self._ranks_moved |= any(before[i] != after[i] for i in TF_SLOT.values())
         if corrected or refused:
             logger.warning("sp official: %s: %d candles corrected by the second read, %d differ from locked ones (kept)",
                            symbol, corrected, refused)
         return new + corrected
 
     def _from_angel(self, day: date, now: datetime) -> int:
-        """For stocks still missing: the official candles Angel has already given us."""
-        locked = 0
+        """The candles Angel has already given us, for the stocks the source has nothing for
+        (all that are missing while it is down). They can miss a trade -- 29 Dec, ACUTAAS: high
+        4,516.6 for the exchange's 4,522.4 -- so they are shown but not locked: the source
+        still corrects them when it answers again."""
+        down, new = _time.monotonic() < self._quiet_until, 0
         for symbol in self.orch.sp_official.missing([i.symbol for i in self.orch.instruments], day, now):
+            if not down and symbol in self._keys and self._fails.get(symbol, 0) < 3:
+                continue
             book = self.orch.books.get(symbol)
             rows, newest = exact_rows(book, day) if book is not None else ([], -1)
             if rows:
-                locked += self._lock(symbol, day, rows, newest, now)
-        return locked
+                new += self._lock(symbol, day, rows, newest, now, final=False)
+        return new
 
     # --- saving, reporting ----------------------------------------------------
 
