@@ -2155,6 +2155,14 @@ async def lifespan(app: FastAPI):
         except Exception:
             logger.exception("SP slots restore failed (continuing)")
         try:
+            from app.db.repository import get_system_setting
+            from app.services.sp_official import SLOTS_SETTING
+
+            _n = orch.sp_official.load(await get_system_setting(SLOTS_SETTING))
+            logger.info("Official SP candles restored from DB: %d stocks (%s)", _n, orch.sp_official.trade_date)
+        except Exception:
+            logger.exception("official SP candles restore failed (continuing)")
+        try:
             from app.db.persistence import load_breakout_zones
 
             _n = await load_breakout_zones(orch, session_day())

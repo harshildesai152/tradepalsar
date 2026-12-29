@@ -400,6 +400,22 @@ def build_scheduler(
         coalesce=True,
     )
 
+    # SP Structure: every stock's official first-hour candles, locked for the day.
+    # Forty seconds past the minute, when the minute that just ended is published.
+    # Once all are locked a look costs one pass over a dictionary.
+    if hasattr(source, "fetch_historical_candles"):
+        from app.core.config import get_settings
+        from app.services.sp_official import OfficialCandles
+
+        scheduler.add_job(
+            OfficialCandles(orch, get_settings().persistence_enabled, on_update).step,
+            CronTrigger(second=40, timezone=IST),
+            id="sp_official",
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=15,
+        )
+
     # Breakout Filter: scan every 15s from 10:15 to session close. A break can
     # print any time after the 1H zone forms, so the scan must keep running all
     # day, not stop at 11:00.

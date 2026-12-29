@@ -59,7 +59,10 @@ SP "first" candles are **cumulative from the open**, not rolling:
 Exact values come from `sp_live.py`: the 09:15-to-now candle IS the day candle,
 so it is read from the exchange's own day open/high/low in every SNAP tick
 (+ LTP as close), snapshotted at each 5M close; broker 1-min candles win when a
-reconcile made the whole window exact. LONG = (C−L)/(H−L)×100, SHORT =
+reconcile made the whole window exact. About a minute after each close
+`services/sp_official.py` reads every stock's official 1-min candles (Upstox's open
+candle API, else what Angel gave us) and `engine/sp_official.py` LOCKS that close for
+the day: no repair, restart or other source changes it after that. LONG = (C−L)/(H−L)×100, SHORT =
 (H−C)/(H−L)×100, each rounded half-up to a whole number.
 
 Also produces an Overall Top-30 across sectors with NIFTY / NON-NIFTY /

@@ -410,15 +410,15 @@ def build_sp_structure_payload(orch) -> dict:
 
     Every value is the SP of ONE candle from 09:15 to a 5M close (09:20 ...
     10:15): open of 09:15, highest high, lowest low, close at that time. The
-    candle per close comes from ``sp_live.resolve_slots`` -- broker minutes
-    when exact, else the exchange's own day open/high/low with the LTP at that
-    close (see ``app/engine/sp_live.py``). Per stock:
+    candle per close is the official one, locked for the day about a minute after
+    the close (``app/engine/sp_official.py``); until then the exchange's own day
+    open/high/low with the LTP at that close (``app/engine/sp_live.py``). Per stock:
 
       slot_long / slot_short  LONG and SHORT SP at each finished close
       slot_sp                 the SP in the stock's bias (LONG if its first 5M
                               candle closed up, SHORT if down; doji shifts on)
       slot_ohlc               the cumulative candle behind each value
-      slot_src                broker | exchange | ticks
+      slot_src                official | broker | exchange | ticks
       sp / long / short       the same at 5M/10M/15M/30M/1H (= slots 0/1/2/5/11)
       stale                   indexes of closed slots whose value is an earlier
                               one: no price reached that close yet
@@ -428,7 +428,8 @@ def build_sp_structure_payload(orch) -> dict:
     0.00% drags the sector average and the advance / decline count.
     ``sectors`` is the average % change of each sector's known stocks, the same
     rule as Sector Scope. ``feed_delay_s`` (first hour only) is how far the
-    newest price received is behind the clock.
+    newest price received is behind the clock. ``confirmed`` counts the stocks
+    whose every finished value is official: those can not change any more.
 
     Pure in-memory read (no DB). Called in a worker thread by the route.
     """
@@ -454,6 +455,7 @@ def build_sp_structure_payload(orch) -> dict:
             trade_date = max(trade_date, r["date"]) if trade_date else r["date"]
         done = r["done"]
         slots = r["slots"][:done]
+        locked = r.get("official") or [False] * done
 
         oc = {tf: (slots[i][0], slots[i][3]) for tf, i in TF_SLOT.items() if i < done and slots[i]}
         live = r["live"]
@@ -511,7 +513,7 @@ def build_sp_structure_payload(orch) -> dict:
                 "slot_long": slot_long,
                 "slot_short": slot_short,
                 "slot_ohlc": slot_ohlc,
-                "slot_src": r["src"][:done],
+                "slot_src": ["official" if locked[i] else r["src"][i] for i in range(done)],
                 "stale": [i for i in range(done) if r["stale"][i]],
                 "live": live_body,
             }
@@ -526,6 +528,8 @@ def build_sp_structure_payload(orch) -> dict:
         1 for r in rows if r["sp"] and len(r["slot_sp"]) - 1 not in r["stale"]
     )
 
+    confirmed = sum(1 for r in rows if r["slot_src"] and set(r["slot_src"]) == {"official"})
+
     is_today = trade_date == now.date() if trade_date else False
     feed_delay = None
     feed_last = orch.sp_tracker.feed_last
@@ -537,6 +541,7 @@ def build_sp_structure_payload(orch) -> dict:
         "is_today": is_today,
         "slots": SP_STRUCTURE_SLOTS,
         "covered": covered,
+        "confirmed": confirmed,
         "feed_delay_s": feed_delay,
         "sectors": [
             {"sector": s, "pct_change": round(sum(v) / len(v), 2) if v else None}

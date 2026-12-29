@@ -33,6 +33,7 @@ from app.core.timeframes import (
 from app.engine.aggregator import SymbolCandleBook
 from app.engine.breakout_filter import build_breakout_filter
 from app.engine.sp_live import TF_SLOT, SpTracker, resolve_slots
+from app.engine.sp_official import OfficialSlots
 from app.engine.cz_engine import (
     cz_close_call,
     evaluate_symbol_cz,
@@ -171,6 +172,9 @@ class Orchestrator:
         self._oi_lock = threading.Lock()
         # Exact first-hour SP candles from the exchange's day OHLC (live ticks).
         self.sp_tracker = SpTracker()
+        # The official first-hour candles, each locked once for the day; they come
+        # before everything the tracker and the books know (engine/sp_official.py).
+        self.sp_official = OfficialSlots()
         # Previous closes behind the Sector Scope board's day %.
         self.prev_closes = PrevCloses()
 
@@ -339,9 +343,13 @@ class Orchestrator:
         self._touch()
 
     def resolved_slots(self, symbol: str, now: datetime | None = None) -> dict:
-        """Best 09:15-to-close candle per 5M slot for one stock (sp_live)."""
-        return resolve_slots(
-            self.books.get(symbol), self.sp_tracker, symbol, now or datetime.now(IST)
+        """Best 09:15-to-close candle per 5M slot for one stock: the locked official
+        one, else the best sp_live has."""
+        now, book = now or datetime.now(IST), self.books.get(symbol)
+        days = [d for d in (self.sp_tracker.trade_date, book.trading_date if book else None) if d]
+        return self.sp_official.apply(
+            symbol, max(days, default=None), now,
+            lambda: resolve_slots(book, self.sp_tracker, symbol, now),
         )
 
     def cumulative_first_candles(self) -> dict[str, dict]:
