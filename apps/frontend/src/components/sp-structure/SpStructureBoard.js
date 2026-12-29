@@ -57,7 +57,7 @@ function fromApi(body) {
 // (bias fixed by the stock's own 09:15 candle). "Both" = LONG and SHORT side by side,
 // the bias side filled. Ranking, filters and cards ALWAYS use the bias SP.
 const ShowCtx = createContext("Bias");
-const SRC_TXT = { broker: "broker 1-min candles (exact)", exchange: "exchange day high/low + LTP", ticks: "live ticks (not yet confirmed)", live: "forming now" };
+const SRC_TXT = { official: "official exchange candle (final, locked for the day)", broker: "broker 1-min candles (exact)", exchange: "exchange day high/low + LTP", ticks: "live ticks (not yet confirmed)", live: "forming now" };
 const ohlcTip = (v) => (v && v.ohlc ? `09:15 → this close\nO ${v.ohlc[0]}  H ${v.ohlc[1]}  L ${v.ohlc[2]}  C ${v.ohlc[3]}\nLONG ${v.L ?? "–"} · SHORT ${v.S ?? "–"}${v.src ? "\nSource: " + (SRC_TXT[v.src] || v.src) : ""}${v.stale ? "\nWaiting: no price has reached this close yet, so this is the last known value" : ""}` : undefined);
 const pct = (v) => { if (v == null) return "–"; const x = Math.round(v * 100) / 100 + 0; return (x > 0 ? "+" : "") + x.toFixed(2) + "%"; }; // never shows -0.00%
 const OPEN_SEC = 9 * 3600 + 15 * 60; // 09:15 market open, seconds after midnight
@@ -252,7 +252,7 @@ function Duo({ a, b, la, lb }) {
   );
   return <div style={{ display: "flex", alignItems: "baseline", gap: 22, height: 32 }}>{num(a, C.g, la)}{num(b, C.r, lb)}</div>;
 }
-const KpiStrip = memo(function KpiStrip({ stocks, k }) {
+const KpiStrip = memo(function KpiStrip({ stocks, k, moving }) {
   const C = useT();
   const known = stocks.filter((s) => s.sp[k].sp != null);
   const L = known.filter((s) => s.sp[k].side === "L"), S = known.filter((s) => s.sp[k].side === "S");
@@ -273,7 +273,7 @@ const KpiStrip = memo(function KpiStrip({ stocks, k }) {
       <Kpi label={`Extreme closes · ${k}`} icon="extreme" accent={C.gold}>
         <Duo a={bull} b={bear} la="▲ bullish" lb="▼ bearish" /><SplitBar a={bull} b={bear} />
       </Kpi>
-      <Kpi label="Advance / decline" icon="adv" accent={C.acc}>
+      <Kpi label={"Advance / decline" + (moving ? " · live" : "")} icon="adv" accent={C.acc}>
         <Duo a={adv} b={dec} la="up" lb="down" /><SplitBar a={adv} b={dec} />
       </Kpi>
     </div>
@@ -619,7 +619,7 @@ function HowTo({ onClose }) {
   return (
     <Card title="How to read this page" right={<Chip onClick={onClose} aria-label="Close guide">✕ Close</Chip>} style={{ marginBottom: 16 }}>
       <div style={{ fontSize: 13, lineHeight: "20px", color: C.mute, margin: "-4px 0 14px" }}>
-        <b style={{ color: C.ink, fontWeight: 700 }}>LONG SP</b> = (Close − Low) ÷ (High − Low) × 100 and <b style={{ color: C.ink, fontWeight: 700 }}>SHORT SP</b> = (High − Close) ÷ (High − Low) × 100, rounded to whole numbers. Every column uses one candle from <b style={{ color: C.ink, fontWeight: 700 }}>09:15 up to that time</b> (09:35 = 09:15–09:35). Hover any value to see its Open, High, Low and Close.
+        <b style={{ color: C.ink, fontWeight: 700 }}>LONG SP</b> = (Close − Low) ÷ (High − Low) × 100 and <b style={{ color: C.ink, fontWeight: 700 }}>SHORT SP</b> = (High − Close) ÷ (High − Low) × 100, rounded to whole numbers. Every column uses one candle from <b style={{ color: C.ink, fontWeight: 700 }}>09:15 up to that time</b> (09:35 = 09:15–09:35). Hover any value to see its Open, High, Low and Close. About a minute after each close the value is set from the official exchange candle and <b style={{ color: C.ink, fontWeight: 700 }}>locked for the day</b>; only the % change and Advance / decline stay live until the market closes.
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(270px,1fr))", gap: 10 }}>
         {item(<Pill v={{ side: "L", sp: 78 }} on />, "Long stock", "First candle closed up. Higher SP = closer to the high.")}
@@ -684,7 +684,11 @@ export function SpStructureBoard({ data, error, loading, updatedAt, theme = "lig
   const gapNote = isToday && typeof covered === "number" && total > 0 && covered < total
     ? ` · SP ready for ${covered}/${total} stocks, recovering the rest`
     : "";
-  const subLine = !shownData ? "" : !isToday ? `Last session · ${fmtDate(shownData.trade_date)}` : (live ? `${n} of ${SLOTS.length} candles done` : n === SLOTS.length ? "Today · final" : `${n} of ${SLOTS.length} candles`) + gapNote;
+  // Stocks whose every finished value is the official one: those are locked for the day. The
+  // others still show the live feed's value, for a minute or so after each close.
+  const waiting = isToday && n > 0 && typeof shownData?.confirmed === "number" && shownData.confirmed < total;
+  const confirming = waiting && n === SLOTS.length;
+  const subLine = !shownData ? "" : !isToday ? `Last session · ${fmtDate(shownData.trade_date)}` : (live ? `${n} of ${SLOTS.length} candles done${waiting ? ` · confirming ${shownData.confirmed}/${total}` : ""}` : confirming ? `Today · confirming ${shownData.confirmed}/${total}` : n === SLOTS.length ? "Today · final" : `${n} of ${SLOTS.length} candles`) + gapNote;
 
   const inSession = !weekend && sec >= 9 * 3600 && sec < 15.5 * 3600;
   const status = !inSession ? ["MARKET CLOSED", C.mute, false, "NSE is open Mon–Fri, 09:15–15:30 IST · showing the last session"]
@@ -693,6 +697,7 @@ export function SpStructureBoard({ data, error, loading, updatedAt, theme = "lig
     : live && shownData?.feed_delay_s > 30 ? [`FEED ${shownData.feed_delay_s}s BEHIND`, C.gold, true, "Prices are reaching the server late; faded values fill in as they arrive"]
     : sec < OPEN_SEC + 3600 ? ["LIVE", C.g, true, "Updates as each 5-minute candle closes, until 10:15 IST"]
     : isToday && typeof covered === "number" && covered < total ? ["RECOVERING", C.gold, true, "09:15–10:15 is over; the server is still fetching candles it missed"]
+    : confirming ? ["CONFIRMING", C.gold, true, "09:15–10:15 is over; the values are being checked against the exchange's official candles, then they are locked"]
     : ["FIRST HOUR DONE", C.acc, false, "All 12 candles of 09:15–10:15 are final"];
 
   const trackRef = useRef(null);
@@ -783,7 +788,7 @@ export function SpStructureBoard({ data, error, loading, updatedAt, theme = "lig
           )
         ) : (
           <>
-            <KpiStrip stocks={stocks} k={k} />
+            <KpiStrip stocks={stocks} k={k} moving={isToday && inSession} />
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,420px),1fr))", gap: 16, marginBottom: 16 }}>
               <MomentumChart stocks={stocks} n={n} />
               <Distribution stocks={stocks} k={k} />
