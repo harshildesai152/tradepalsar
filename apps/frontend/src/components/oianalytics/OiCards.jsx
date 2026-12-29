@@ -191,9 +191,9 @@ export function OiChangeCard({ side, d, name, focus, showGross }) {
       {gross > 0 && (
         <>
           <div className="tp2-mix num">
-            <span><i className="tp-dot" style={{ "--mk": S.bar }} />Build-up <b>{build.toFixed(1)}%</b></span>
+            <span><i className="oic-dot" style={{ "--mk": S.bar }} />Build-up <b>{build.toFixed(1)}%</b></span>
             {showGross && <span title="Gross OI activity: build-up plus unwinding">Gross <b>{fmtOI(gross)}</b></span>}
-            <span>Unwinding <b>{(100 - build).toFixed(1)}%</b><i className="tp-dot ghost" style={ghost} /></span>
+            <span>Unwinding <b>{(100 - build).toFixed(1)}%</b><i className="oic-dot ghost" style={ghost} /></span>
           </div>
           <div className="tp-comp-bar" style={{ marginTop: 7 }} aria-hidden="true">
             <span style={{ width: `${build}%`, background: `linear-gradient(90deg, var(--so-${side}-n1), ${S.bar})` }} />
@@ -202,8 +202,8 @@ export function OiChangeCard({ side, d, name, focus, showGross }) {
         </>
       )}
       <div className="oic-strip num">
-        {cell("Build-up", d.buildup, <i className="tp-dot" style={{ "--mk": S.bar }} />)}
-        {cell("Unwinding", d.unwinding, <i className="tp-dot ghost" style={ghost} />)}
+        {cell("Build-up", d.buildup, <i className="oic-dot" style={{ "--mk": S.bar }} />)}
+        {cell("Unwinding", d.unwinding, <i className="oic-dot ghost" style={ghost} />)}
         {cell("Net", d.net, null, " net")}
         {cell("Change", change, null, "", { color: S.text })}
       </div>

@@ -262,8 +262,8 @@
 .tp-grow { transform-box: fill-box; animation: tpgrow .5s cubic-bezier(.2, .8, .2, 1) both; }
 @keyframes tpgrow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
 .tp-comp { margin-top: 14px; }
-.tp-dot { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--mk); }
-.tp-dot.ghost { background: repeating-linear-gradient(135deg, var(--mkb) 0 2px, var(--mka) 2px 4px); }
+.oic-dot { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--mk); }
+.oic-dot.ghost { background: repeating-linear-gradient(135deg, var(--mkb) 0 2px, var(--mka) 2px 4px); }
 .tp-comp-bar { display: flex; gap: 3px; height: 12px; }
 .tp-comp-bar span { display: block; height: 100%; min-width: 5px; border-radius: 6px; transition: width .4s ease; }
 .tp-ix { padding: 16px; margin-top: 14px; }
