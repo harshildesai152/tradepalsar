@@ -17,7 +17,7 @@ from app.api.payloads import build_sp_structure_payload
 from app.core.timeframes import IST
 from app.engine.orchestrator import Orchestrator
 from app.engine.sp_live import SLOT_COUNT, SRC_BROKER
-from app.engine.sp_official import AnotherShare, OfficialSlots, exact_rows, fold_rows, late_slots, with_exchange_range
+from app.engine.sp_official import AnotherShare, OfficialSlots, exact_rows, fold_rows, late_slots, with_opening_price
 from app.models.domain import Candle, Instrument
 from app.services import sp_official as service
 from app.services.sp_official import OfficialCandles, read_candles, read_keys
@@ -102,9 +102,16 @@ def test_a_slot_that_ended_without_trades_is_final_later():
 def test_the_opening_auction_counts_and_another_share_is_refused():
     late = [(3270.0, 3292.7, 3262.0, 3280.5)] + [None] * 11
     feed = [(3259.0, 3292.7, 3259.0, 3280.0)] + [None] * 11
-    assert with_exchange_range(late, feed)[0] == (3259.0, 3292.7, 3259.0, 3280.5)
+    assert with_opening_price(late, feed)[0] == (3259.0, 3292.7, 3259.0, 3280.5)
     with pytest.raises(AnotherShare):
-        with_exchange_range([(100, 101, 99, 100)] + [None] * 11, feed)
+        with_opening_price([(100, 101, 99, 100)] + [None] * 11, feed)
+
+
+def test_a_low_from_after_the_close_is_not_taken_from_the_feed():
+    """360ONE, 29 Dec: the packet of the last trade before 09:25 already had the day low of 09:25:0x."""
+    official = [(1265.5, 1275.4, 1264.8, 1270.0), (1265.5, 1275.4, 1264.8, 1265.6)] + [None] * 10
+    feed = [(1265.5, 1275.4, 1264.8, 1270.0), (1265.5, 1275.4, 1264.5, 1265.6)] + [None] * 10
+    assert with_opening_price(official, feed) == official
 
 
 # --- locked for the day -------------------------------------------------------
@@ -114,7 +121,7 @@ def test_the_board_shows_the_official_values(monkeypatch):
     o = engine()
     before, body = sp_of(o, at(10, 16), monkeypatch)
     assert before["sp"] == {"5M": 55, "10M": 67, "15M": 67, "30M": 89, "1H": 91} and body["confirmed"] == 0
-    o.sp_official.offer("GLENMARK", TODAY, with_exchange_range(final(), o.sp_tracker.slots("GLENMARK")), LATE)
+    o.sp_official.offer("GLENMARK", TODAY, with_opening_price(final(), o.sp_tracker.slots("GLENMARK")), LATE)
     row, body = sp_of(o, at(10, 17), monkeypatch)
     assert row["sp"] == SP_1H and row["slot_src"] == ["official"] * 12 and row["stale"] == []
     assert body["confirmed"] == body["covered"] == 1 and body["is_today"]
@@ -379,7 +386,7 @@ def test_the_job_runs_with_a_live_source_only():
     assert build_scheduler(Orchestrator()).get_job("sp_official") is None
 
 
-def test_angels_candles_are_compared_once_an_hour(make, caplog):
+def test_angels_candles_are_compared_twice_an_hour(make, caplog):
     caplog.set_level("INFO")
     o = engine(("GLENMARK", "M&M"))
     feed, _, _ = make(o, lambda r: httpx.Response(200, json=body()))

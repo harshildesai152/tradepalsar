@@ -27,7 +27,7 @@ import httpx
 from app.core.timeframes import IST, is_market_open, session_day
 from app.engine.sp_live import SLOT_COUNT, TF_SLOT
 from app.engine.sp_math import BEARISH, long_short_sp, resolve_bias
-from app.engine.sp_official import AnotherShare, exact_rows, fold_rows, late_slots, with_exchange_range
+from app.engine.sp_official import AnotherShare, exact_rows, fold_rows, late_slots, with_opening_price
 
 logger = logging.getLogger(__name__)
 # httpx logs every request: 218 lines a look would bury the rest of the log.
@@ -37,7 +37,7 @@ CANDLES = "https://api.upstox.com/v3/historical-candle"
 # Stock lists with their instrument keys, smallest first (the last one has every share).
 LISTS = [f"https://assets.upstox.com/market-quote/instruments/exchange/{name}.json.gz"
          for name in ("NSE_MIS", "MTF", "NSE")]
-SLOTS_SETTING = "sp_official"       # the locked candles of the newest session
+SLOTS_SETTING = "sp_first_hour"     # the locked candles of the newest session
 KEYS_SETTING = "sp_official_keys"   # stock -> instrument key, read once a day
 
 WORKERS = 4
@@ -115,6 +115,7 @@ class OfficialCandles:
         self._fails: dict[str, int] = {}        # stock -> empty or failed answers in a row
         self._again_at: dict[str, float] = {}
         self._reported: date | None = None
+        self._openings: dict[str, tuple] = {}   # stock -> (official, exchange) opening price where they differ
         self._ranks_moved = False               # a 5M/10M/15M/30M/1H candle came in or was corrected
 
     # --- the minute's look ----------------------------------------------------
@@ -131,7 +132,7 @@ class OfficialCandles:
             self._again_at.clear()
         missing = orch.sp_official.missing(symbols, day, now)
         if not missing:
-            if now.minute == 50 and is_market_open(now) and now.time() >= time(10, 15):
+            if now.minute in (20, 50) and is_market_open(now) and now.time() >= time(10, 45):
                 await asyncio.to_thread(self._check_angel, symbols, day, now)
             return
         if day == now.date() and time(9, 15) <= now.time() < time(10, 15) and now.minute not in FIRST_HOUR_MINUTES:
@@ -285,7 +286,11 @@ class OfficialCandles:
         candles = fold_rows(rows, newest, day, now, tracker.times(symbol)[0] if same_day else None)
         try:
             if same_day:
-                candles = with_exchange_range(candles, tracker.slots(symbol))
+                own_open = next((c[0] for c in candles if c), None)
+                candles = with_opening_price(candles, tracker.slots(symbol))
+                opening = next((c[0] for c in candles if c), None)
+                if opening != own_open:
+                    self._openings[symbol] = (own_open, opening)
         except AnotherShare as e:
             logger.warning("sp official: %s left out: %s", symbol, e)
             self._put_off(symbol)
@@ -338,7 +343,7 @@ class OfficialCandles:
                 or store.missing(symbols, day, now):
             return
         self._reported = day
-        cells, wider, worst = 0, 0, []
+        cells, ranges, worst = 0, 0, []
         for s in symbols:
             mine, feed = store.slots(s, day), tracker.slots(s)
             bias = resolve_bias({tf: (mine[i][0], mine[i][3]) for tf, i in TF_SLOT.items() if mine[i]})
@@ -347,18 +352,19 @@ class OfficialCandles:
                 if mine[i] is None or feed[i] is None:
                     continue
                 cells += 1
-                wider += feed[i][1:3] != mine[i][1:3]
+                ranges += feed[i][1:3] != mine[i][1:3]
                 gap = abs(long_short_sp(*mine[i][1:])[side] - long_short_sp(*feed[i][1:])[side])
                 if gap:
                     worst.append((gap, s, tf))
         worst.sort(reverse=True)
         logger.info("sp official: first hour of %s final for all %d stocks; the live feed had %d of %d SP values off%s "
-                    "and %d highs / lows", day, len(symbols), len(worst), cells,
-                    " (" + ", ".join(f"{s} {tf} by {g:.0f}" for g, s, tf in worst[:5]) + ")" if worst else "", wider)
+                    "and %d highs / lows; opening price not in the official candles: %s", day, len(symbols), len(worst),
+                    cells, " (" + ", ".join(f"{s} {tf} by {g:.0f}" for g, s, tf in worst[:5]) + ")" if worst else "",
+                    ranges, dict(list(self._openings.items())[:8]) or "none")
 
     def _check_angel(self, symbols: list[str], day: date, now: datetime) -> None:
-        """Once an hour: do the candles Angel gave us since then say the same?"""
-        same, other = 0, []
+        """Twice an hour: do the candles Angel gave us since then say the same?"""
+        same, differ, other = 0, 0, {}
         for s in symbols:
             book = self.orch.books.get(s)
             rows, newest = exact_rows(book, day) if book is not None else ([], -1)
@@ -368,6 +374,7 @@ class OfficialCandles:
                     if theirs[i][1:] == mine[i][1:]:
                         same += 1
                     else:
-                        other.append(f"{s} {i + 1}: {theirs[i][1:]} / {mine[i][1:]}")
-        logger.info("sp official: Angel's own candles agree with %d of %d locked ones%s", same, same + len(other),
-                    "; not: " + ", ".join(other[:5]) if other else "")
+                        other.setdefault(s, f"{s} {i + 1}: {theirs[i][1:]} / {mine[i][1:]}")
+                        differ += 1
+        logger.info("sp official: Angel's own candles agree with %d of %d locked ones%s", same, same + differ,
+                    f"; not, first of each stock: {'; '.join(list(other.values())[:12])}" if other else "")

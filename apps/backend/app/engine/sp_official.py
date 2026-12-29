@@ -71,19 +71,22 @@ class AnotherShare(ValueError):
     """The official candles are not those of this stock (or it was split overnight)."""
 
 
-def with_exchange_range(official: list, feed: list) -> list:
-    """The official closes on the exchange's own day open / high / low.
+def with_opening_price(official: list, feed: list) -> list:
+    """The official candles, opening at the exchange's opening price (every feed packet has it).
 
-    Every feed packet carries the exchange's day open, high and low. They normally equal
-    the official candles; where they are wider (the 09:07 opening auction, which charts
-    count into the 09:15 candle) the exchange's count.
+    Charts count the 09:07 opening auction into the 09:15 candle, and the source normally
+    does too; this makes sure of it. Nothing else is taken from the feed: its day high and
+    low can already hold a trade from after the close (29 Dec, 360ONE at 09:25: low 1,264.5,
+    officially 1,264.8). It only tells whether these are the candles of the same share.
     """
+    opening = next((f[0] for f in feed if f is not None), None)
     out = []
     for c, f in zip(official, feed):
-        if c is not None and f is not None:
-            if abs(c[3] - f[3]) > 0.02 * f[3]:
+        if c is not None:
+            if f is not None and abs(c[3] - f[3]) > 0.02 * f[3]:
                 raise AnotherShare(f"official close {c[3]} against {f[3]} in the feed")
-            c = (f[0], max(c[1], f[1]), min(c[2], f[2]), c[3])
+            if opening is not None:
+                c = (opening, max(c[1], opening), min(c[2], opening), c[3])
         out.append(c)
     return out
 
