@@ -248,7 +248,8 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   const step = niceStep(max / 4), ticks = [];
   for (let t = step; t <= max + 1e-9; t += step) ticks.push(Math.round(t * 100) / 100);
   const zone = (k) => (mix ? "var(--so-ink)" : SIDES[VIEWS[view][k]].bar);
-  const slotCount = columns.reduce((t, c) => t + (c.slots ? c.slots.length : 1), 0);
+  const dense = columns.length > 14; // all 18 sectors side by side: narrower columns, so the chart need not scroll
+  const colMin = columns.some((c) => c.slots?.length === 2) ? 76 : dense ? 56 : 68; // two bars in one column need more room
   const leave = () => setTip(null);
   const hover = (row, kind) => setTip((t) => (t && t.sector === row.sector && t.kind === kind ? t : { sector: row.sector, kind }));
 
@@ -262,8 +263,8 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   return (
     <div>
       <div className="tp-scroll">
-        <div className="tp-plot" onMouseLeave={leave}
-          style={{ height: upHalf + downHalf + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, (grouped ? columns.length * 76 : slotCount * 68) + GUTTER_PX), "--lab": `${lab}px` }}>
+        <div className={`tp-plot${dense ? " tp-dense" : ""}`} onMouseLeave={leave}
+          style={{ height: upHalf + downHalf + (grouped ? NAME_ROW_PX : 0), minWidth: Math.max(720, columns.length * colMin + GUTTER_PX), "--lab": `${lab}px` }}>
           <div className="tp-zone up" style={{ height: upHalf, "--z": zone("up") }} />
           <div className="tp-zone down" style={{ top: upHalf, height: downHalf, "--z": zone("down") }} />
           {ticks.map((v) => ( // a gridline is drawn only on the side that reaches that far
