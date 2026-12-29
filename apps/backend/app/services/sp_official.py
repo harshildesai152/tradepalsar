@@ -24,12 +24,14 @@ from urllib.parse import quote
 
 import httpx
 
-from app.core.timeframes import IST, session_day
+from app.core.timeframes import IST, is_market_open, session_day
 from app.engine.sp_live import SLOT_COUNT, TF_SLOT
 from app.engine.sp_math import BEARISH, long_short_sp, resolve_bias
-from app.engine.sp_official import AnotherShare, exact_rows, fold_rows, with_exchange_range
+from app.engine.sp_official import AnotherShare, exact_rows, fold_rows, late_slots, with_exchange_range
 
 logger = logging.getLogger(__name__)
+# httpx logs every request: 218 lines a look would bury the rest of the log.
+logging.getLogger("httpx").addFilter(lambda record: "api.upstox.com" not in record.getMessage())
 
 CANDLES = "https://api.upstox.com/v3/historical-candle"
 # Stock lists with their instrument keys, smallest first (the last one has every share).
@@ -111,7 +113,7 @@ class OfficialCandles:
         self._quiet_until = 0.0
         self._fails: dict[str, int] = {}        # stock -> empty or failed answers in a row
         self._again_at: dict[str, float] = {}
-        self._reported: tuple | None = None
+        self._reported: date | None = None
 
     # --- the minute's look ----------------------------------------------------
 
@@ -127,6 +129,8 @@ class OfficialCandles:
             self._again_at.clear()
         missing = orch.sp_official.missing(symbols, day, now)
         if not missing:
+            if now.minute == 50 and is_market_open(now) and now.time() >= time(10, 15):
+                await asyncio.to_thread(self._check_angel, symbols, day, now)
             return
         if day == now.date() and time(9, 15) <= now.time() < time(10, 15) and now.minute not in FIRST_HOUR_MINUTES:
             return
@@ -142,11 +146,12 @@ class OfficialCandles:
         if asked or locked or why:
             left = len(orch.sp_official.missing(symbols, day, now))
             logger.log(logging.WARNING if why else logging.INFO,
-                       "sp official: %d candles locked, %d/%d stocks final (%d asked, %.0f s)%s",
-                       locked, len(symbols) - left, len(symbols), asked, _time.monotonic() - started, why)
+                       "sp official: %d new candles, %d/%d stocks complete, %d locked for the day (%d asked, %.0f s)%s",
+                       locked, len(symbols) - left, len(symbols), orch.sp_official.locked_for_the_day(symbols, day),
+                       asked, _time.monotonic() - started, why)
+        await self._save()
         if not locked:
             return
-        await self._save()
         # Ranks and the other pages' SP follow the board.
         await asyncio.to_thread(orch.run_sp, day < now.date() or now.time() >= time(10, 15))
         if self.persistence:
@@ -160,7 +165,7 @@ class OfficialCandles:
     # --- the candle API -------------------------------------------------------
 
     async def _ask(self, symbols: list[str], day: date, now: datetime) -> tuple[int, int]:
-        """Ask for ``symbols``; returns (asked, candles locked)."""
+        """Ask for ``symbols``; returns (asked, new candles)."""
         await self._load_keys(day, now)
         todo = deque(s for s in symbols if s in self._keys)
         for s in symbols:
@@ -270,7 +275,7 @@ class OfficialCandles:
     # --- locking --------------------------------------------------------------
 
     def _lock(self, symbol: str, day: date, rows: list, newest: int, now: datetime) -> int:
-        """Lock what ``rows`` make final; returns how many candles are new."""
+        """Hand over what ``rows`` make final; returns how many candles are new or corrected."""
         tracker = self.orch.sp_tracker
         same_day = tracker.trade_date == day
         candles = fold_rows(rows, newest, day, now, tracker.times(symbol)[0] if same_day else None)
@@ -281,10 +286,11 @@ class OfficialCandles:
             logger.warning("sp official: %s left out: %s", symbol, e)
             self._put_off(symbol)
             return 0
-        locked, differs = self.orch.sp_official.offer(symbol, day, candles)
-        if differs:
-            logger.warning("sp official: %s has %d candles that differ from the locked ones (kept)", symbol, differs)
-        return locked
+        new, corrected, refused = self.orch.sp_official.offer(symbol, day, candles, late_slots(newest, day, now))
+        if corrected or refused:
+            logger.warning("sp official: %s: %d candles corrected by the second read, %d differ from locked ones (kept)",
+                           symbol, corrected, refused)
+        return new + corrected
 
     def _from_angel(self, day: date, now: datetime) -> int:
         """For stocks still missing: the official candles Angel has already given us."""
@@ -311,36 +317,42 @@ class OfficialCandles:
             self.orch.sp_official.keep_dirty()
 
     def _report(self, symbols: list[str], day: date, now: datetime) -> None:
-        """Once the hour is final: how far the feed was off, and whether Angel's own candles agree."""
-        store = self.orch.sp_official
-        if self._reported == day or store.missing(symbols, day, now) or None in store.slots(symbols[0], day):
+        """Once the hour is final: how far the live feed's values were off."""
+        store, tracker = self.orch.sp_official, self.orch.sp_tracker
+        if self._reported == day or tracker.trade_date != day or None in store.slots(symbols[0], day) \
+                or store.missing(symbols, day, now):
             return
         self._reported = day
-        tracker, tfs = self.orch.sp_tracker, sorted(TF_SLOT.values())
-        cells = off = wider = angel = angel_off = 0
-        worst: list = []
+        cells, wider, worst = 0, 0, []
         for s in symbols:
-            mine = store.slots(s, day)
-            feed = tracker.slots(s) if tracker.trade_date == day else [None] * SLOT_COUNT
+            mine, feed = store.slots(s, day), tracker.slots(s)
             bias = resolve_bias({tf: (mine[i][0], mine[i][3]) for tf, i in TF_SLOT.items() if mine[i]})
             side = 1 if bias == BEARISH else 0
-            for i in tfs:
+            for tf, i in TF_SLOT.items():
                 if mine[i] is None or feed[i] is None:
                     continue
                 cells += 1
                 wider += feed[i][1:3] != mine[i][1:3]
                 gap = abs(long_short_sp(*mine[i][1:])[side] - long_short_sp(*feed[i][1:])[side])
                 if gap:
-                    off += 1
-                    worst.append((gap, s, i))
+                    worst.append((gap, s, tf))
+        worst.sort(reverse=True)
+        logger.info("sp official: first hour of %s final for all %d stocks; the live feed had %d of %d SP values off%s "
+                    "and %d highs / lows", day, len(symbols), len(worst), cells,
+                    " (" + ", ".join(f"{s} {tf} by {g:.0f}" for g, s, tf in worst[:5]) + ")" if worst else "", wider)
+
+    def _check_angel(self, symbols: list[str], day: date, now: datetime) -> None:
+        """Once an hour: do the candles Angel gave us since then say the same?"""
+        same, other = 0, []
+        for s in symbols:
             book = self.orch.books.get(s)
             rows, newest = exact_rows(book, day) if book is not None else ([], -1)
-            theirs = fold_rows(rows, newest, day, now)
-            both = [i for i in range(SLOT_COUNT) if theirs[i] and mine[i]]
-            angel += len(both)
-            angel_off += sum(theirs[i][1:] != mine[i][1:] for i in both)
-        worst.sort(reverse=True)
-        logger.info("sp official: first hour of %s final for all %d stocks. Live feed: %d of %d SP values were off%s, "
-                    "%d high/low; Angel's own candles: %d of %d differ", day, len(symbols), off, cells,
-                    " (" + ", ".join(f"{s} by {g:.0f}" for g, s, _ in worst[:5]) + ")" if worst else "",
-                    wider, angel_off, angel)
+            theirs, mine = fold_rows(rows, newest, day, now), self.orch.sp_official.slots(s, day)
+            for i in range(SLOT_COUNT):
+                if theirs[i] and mine[i]:
+                    if theirs[i][1:] == mine[i][1:]:
+                        same += 1
+                    else:
+                        other.append(f"{s} {i + 1}: {theirs[i][1:]} / {mine[i][1:]}")
+        logger.info("sp official: Angel's own candles agree with %d of %d locked ones%s", same, same + len(other),
+                    "; not: " + ", ".join(other[:5]) if other else "")

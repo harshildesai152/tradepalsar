@@ -10,8 +10,10 @@ a repair job or a restart swapped its source.
 
 ``services/sp_official.py`` reads every stock's official 1-minute candles shortly after
 each 5M close. ``OfficialSlots`` keeps the twelve 09:15-to-close candles made of them.
-Each one is written once, when the official candles reach past its close, and nothing
-that comes later changes it: no repair, no restart, no other source.
+Each one is read twice: as soon as its last minute is published, and again minutes later
+(the next close's look, or 10:19 for the last one), in case that minute was not complete
+yet. After the second read it is locked, and nothing changes it any more: no repair, no
+restart, no other source.
 
 Plain Python, no network and no DB.
 """
@@ -27,6 +29,8 @@ from app.engine.sp_live import SLOT_COUNT, SRC_BROKER, slot_close
 SLOT_MINUTES = 5
 SETTLE = timedelta(seconds=30)   # a minute is published some 20-45 s after it ends
 QUIET = timedelta(minutes=4)     # a slot whose last minute had no trade is final this long after
+LATE_MINUTES = 3                 # a read with this many later minutes is the second, locking one
+LATE = timedelta(minutes=10)     # ... or one this long after the close (a stock that stopped trading)
 
 
 def fold_rows(rows: list, newest: int, day: date, now: datetime, feed_times: list | None = None) -> list:
@@ -57,6 +61,12 @@ def fold_rows(rows: list, newest: int, day: date, now: datetime, feed_times: lis
     return out
 
 
+def late_slots(newest: int, day: date, now: datetime) -> list[bool]:
+    """Which slots a read is late enough for to lock them (see the module doc)."""
+    return [newest >= SLOT_MINUTES * (i + 1) - 1 + LATE_MINUTES or now >= slot_close(day, i) + LATE
+            for i in range(SLOT_COUNT)]
+
+
 class AnotherShare(ValueError):
     """The official candles are not those of this stock (or it was split overnight)."""
 
@@ -85,32 +95,40 @@ class OfficialSlots:
         self._lock = threading.Lock()
         self.trade_date: date | None = None
         self._slots: dict[str, list] = {}   # symbol -> [ (o, h, l, c) | None ] * SLOT_COUNT
+        self._locked: dict[str, list] = {}  # symbol -> [ read late, so locked ] * SLOT_COUNT
         self._dirty = False
 
     # --- writes ---------------------------------------------------------------
 
-    def offer(self, symbol: str, day: date, candles: list) -> tuple[int, int]:
-        """Lock the candles not locked yet; returns (how many, how many disagree with a
-        locked one -- those stay as they are)."""
-        locked = differs = 0
+    def offer(self, symbol: str, day: date, candles: list, late: list[bool]) -> tuple[int, int, int]:
+        """Take the candles of one read; ``late`` as from ``late_slots``. A late read locks.
+
+        Returns (new, corrected by the second read, refused because locked)."""
+        new = corrected = refused = 0
         with self._lock:
             if self.trade_date != day:
                 if self.trade_date is not None and day < self.trade_date:
-                    return 0, 0
-                self.trade_date, self._slots = day, {}
-            mine = self._slots.get(symbol) or [None] * SLOT_COUNT
+                    return 0, 0, 0
+                self.trade_date, self._slots, self._locked = day, {}, {}
+            mine = self._slots.setdefault(symbol, [None] * SLOT_COUNT)
+            locked = self._locked.setdefault(symbol, [False] * SLOT_COUNT)
             for i, c in enumerate(candles):
                 if c is None:
                     continue
+                c = tuple(c)
+                if locked[i]:
+                    refused += c != mine[i]
+                    continue
                 if mine[i] is None:
-                    mine[i] = tuple(c)
-                    locked += 1
-                elif mine[i] != tuple(c):
-                    differs += 1
-            if locked:
-                self._slots[symbol] = mine
-                self._dirty = True
-        return locked, differs
+                    new += 1
+                elif c != mine[i]:
+                    if not late[i]:
+                        continue
+                    corrected += 1
+                elif not late[i]:
+                    continue
+                mine[i], locked[i], self._dirty = c, late[i], True
+        return new, corrected, refused
 
     # --- reads ----------------------------------------------------------------
 
@@ -120,13 +138,23 @@ class OfficialSlots:
             return list(mine) if mine else [None] * SLOT_COUNT
 
     def missing(self, symbols: list[str], day: date, now: datetime) -> list[str]:
-        """The stocks with a closed slot that is not locked yet."""
+        """The stocks to read: a closed slot has no candle yet, or the hour is over and one
+        still waits for its second read."""
         closed = sum(now >= slot_close(day, i) + SETTLE for i in range(SLOT_COUNT))
         if not closed:
             return []
         with self._lock:
             have = self._slots if self.trade_date == day else {}
-            return [s for s in symbols if None in (have.get(s) or [None])[:closed]]
+            out = [s for s in symbols if None in (have.get(s) or [None])[:closed]]
+            if now >= slot_close(day, SLOT_COUNT - 1) + QUIET:
+                rest = set(out)
+                out += [s for s in symbols if s not in rest and not all(self._locked[s])]
+        return out
+
+    def locked_for_the_day(self, symbols: list[str], day: date) -> int:
+        """How many stocks have all twelve candles locked."""
+        with self._lock:
+            return sum(all(self._locked.get(s) or [False]) for s in symbols) if self.trade_date == day else 0
 
     def apply(self, symbol: str, day_seen: date | None, now: datetime, resolve) -> dict:
         """``resolve()`` (see ``sp_live.resolve_slots``) with the locked candles in place.
@@ -160,7 +188,9 @@ class OfficialSlots:
             if not self._dirty or self.trade_date is None:
                 return None
             self._dirty = False
-            return json.dumps({"day": self.trade_date.isoformat(), "slots": self._slots}, separators=(",", ":"))
+            return json.dumps({"day": self.trade_date.isoformat(), "slots": self._slots,
+                               "locked": {s: [int(x) for x in v] for s, v in self._locked.items()}},
+                              separators=(",", ":"))
 
     def keep_dirty(self) -> None:
         """The last dump was not saved: hand it out again."""
@@ -168,14 +198,16 @@ class OfficialSlots:
             self._dirty = True
 
     def load(self, raw: str) -> int:
-        """Restore saved candles; what is locked already wins. Returns how many stocks."""
+        """Restore saved candles, before anything is read. Returns how many stocks."""
         body = json.loads(raw or "{}")
         if not body.get("slots"):
             return 0
         day = date.fromisoformat(body["day"])
+        locked = body.get("locked") or {}
         for symbol, saved in body["slots"].items():
             if len(saved) == SLOT_COUNT:
-                self.offer(symbol, day, [tuple(float(x) for x in c) if c else None for c in saved])
+                self.offer(symbol, day, [tuple(float(x) for x in c) if c else None for c in saved],
+                           [bool(x) for x in locked.get(symbol) or [0] * SLOT_COUNT])
         with self._lock:
             self._dirty = False
             return len(self._slots) if self.trade_date == day else 0
@@ -196,5 +228,5 @@ def exact_rows(book, day: date) -> tuple[list, int]:
         if not ok:
             return rows, (rows[-1][0] - 1 if rows else -1)
         rows.append((int((c.start - opened).total_seconds() // 60), c.open, c.high, c.low, c.close))
-    after = next((m for m in range(60, 66) if book.is_exact(opened + timedelta(minutes=m))), None)
+    after = next((m for m in range(70, 59, -1) if book.is_exact(opened + timedelta(minutes=m))), None)
     return rows, (after if after is not None else rows[-1][0]) - 1

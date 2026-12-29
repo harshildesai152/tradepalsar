@@ -17,7 +17,7 @@ from app.api.payloads import build_sp_structure_payload
 from app.core.timeframes import IST
 from app.engine.orchestrator import Orchestrator
 from app.engine.sp_live import SLOT_COUNT, SRC_BROKER
-from app.engine.sp_official import AnotherShare, OfficialSlots, exact_rows, fold_rows, with_exchange_range
+from app.engine.sp_official import AnotherShare, OfficialSlots, exact_rows, fold_rows, late_slots, with_exchange_range
 from app.models.domain import Candle, Instrument
 from app.services import sp_official as service
 from app.services.sp_official import OfficialCandles, read_candles, read_keys
@@ -32,6 +32,7 @@ FIVE = [
 ]
 FEED = {0: (3271.9, 3292.7, 3260.0, 3278.0), 1: (3271.9, 3292.7, 3260.0, 3281.8), 2: (3271.9, 3292.7, 3260.0, 3281.8),
         5: (3271.9, 3301.3, 3260.0, 3296.7), 11: (3271.9, 3317.1, 3260.0, 3311.7)}
+LATE = [True] * SLOT_COUNT
 SP_1H = {"5M": 55, "10M": 63, "15M": 62, "30M": 89, "1H": 90}
 
 
@@ -113,7 +114,7 @@ def test_the_board_shows_the_official_values(monkeypatch):
     o = engine()
     before, body = sp_of(o, at(10, 16), monkeypatch)
     assert before["sp"] == {"5M": 55, "10M": 67, "15M": 67, "30M": 89, "1H": 91} and body["confirmed"] == 0
-    o.sp_official.offer("GLENMARK", TODAY, with_exchange_range(final(), o.sp_tracker.slots("GLENMARK")))
+    o.sp_official.offer("GLENMARK", TODAY, with_exchange_range(final(), o.sp_tracker.slots("GLENMARK")), LATE)
     row, body = sp_of(o, at(10, 17), monkeypatch)
     assert row["sp"] == SP_1H and row["slot_src"] == ["official"] * 12 and row["stale"] == []
     assert body["confirmed"] == body["covered"] == 1 and body["is_today"]
@@ -122,14 +123,14 @@ def test_the_board_shows_the_official_values(monkeypatch):
 def test_nothing_after_1015_changes_a_value(monkeypatch):
     """The fault of 29 Dec: repairs and restarts moved SP values until 13:30."""
     o = engine()
-    o.sp_official.offer("GLENMARK", TODAY, final())
+    o.sp_official.offer("GLENMARK", TODAY, final(), LATE)
     first, _ = sp_of(o, at(10, 17), monkeypatch)
     # An Angel repair rewrites the first hour, wrongly, at 13:20.
     for m in range(240):
         start = at(9, 15) + timedelta(minutes=m)
         o.ingest_minute(Candle(symbol="GLENMARK", start=start, end=start + timedelta(minutes=1),
                                open=3300, high=3400, low=3200, close=3390, volume=1), source="reconcile")
-    assert o.sp_official.offer("GLENMARK", TODAY, [(1, 2, 0.5, 1.5)] * 12) == (0, 12)
+    assert o.sp_official.offer("GLENMARK", TODAY, [(1, 2, 0.5, 1.5)] * 12, LATE) == (0, 0, 12)
     after, _ = sp_of(o, at(13, 20), monkeypatch)
     # A restart: the candles come back from the DB as live ones, the locked ones as they were.
     again = Orchestrator()
@@ -143,7 +144,7 @@ def test_nothing_after_1015_changes_a_value(monkeypatch):
 
 def test_ranks_and_zones_read_the_same_candles():
     o = engine()
-    o.sp_official.offer("GLENMARK", TODAY, final())
+    o.sp_official.offer("GLENMARK", TODAY, final(), LATE)
     r = o.resolved_slots("GLENMARK", at(12, 0))
     assert r["src"][11] == SRC_BROKER and r["done"] == 12 and not any(r["stale"] + r["gap"])
     c = o.cumulative_first_candles()["GLENMARK"]["1H"]
@@ -152,7 +153,7 @@ def test_ranks_and_zones_read_the_same_candles():
 
 def test_a_new_day_starts_without_yesterdays_candles():
     o = engine(day=DAY + timedelta(days=1))
-    o.sp_official.offer("GLENMARK", TODAY, final())
+    o.sp_official.offer("GLENMARK", TODAY, final(), LATE)
     r = o.resolved_slots("GLENMARK", at(9, 21, day=DAY + timedelta(days=1)))
     assert r["date"] == TODAY + timedelta(days=1) and r["official"] == [False] * 12 and r["slots"][0] == FEED[0]
     assert o.sp_official.missing(["GLENMARK"], TODAY + timedelta(days=1), at(9, 21, day=DAY + timedelta(days=1)))
@@ -163,7 +164,7 @@ def test_locked_candles_show_while_the_server_still_holds_an_older_day():
     for m in range(60):
         start = at(9, 15, day=DAY - timedelta(days=3)) + timedelta(minutes=m)
         o.ingest_minute(Candle(symbol="GLENMARK", start=start, end=start + timedelta(minutes=1), open=1, high=2, low=1, close=2, volume=1))
-    o.sp_official.offer("GLENMARK", TODAY, final())
+    o.sp_official.offer("GLENMARK", TODAY, final(), LATE)
     r = o.resolved_slots("GLENMARK", at(11, 0))
     assert r["date"] == TODAY and r["slots"] == final()
 
@@ -172,8 +173,28 @@ def test_missing_counts_only_closed_slots():
     s = OfficialSlots()
     assert s.missing(["X"], TODAY, at(9, 19)) == []
     assert s.missing(["X"], TODAY, at(9, 20, 40)) == ["X"]
-    s.offer("X", TODAY, [FIVE[0]] + [None] * 11)
+    s.offer("X", TODAY, [FIVE[0]] + [None] * 11, late_slots(4, TODAY, at(9, 20, 40)))
     assert s.missing(["X"], TODAY, at(9, 20, 40)) == [] and s.missing(["X"], TODAY, at(9, 25, 40)) == ["X"]
+
+
+def test_a_candle_is_read_twice_before_it_is_locked():
+    s, now = OfficialSlots(), at(9, 20, 40)
+    first, second = [FIVE[0]] + [None] * 11, [(3271.9, 3292.7, 3260.0, 3279.0)] + [None] * 11
+    assert late_slots(4, TODAY, now) == [False] * 12
+    assert s.offer("X", TODAY, first, late_slots(4, TODAY, now)) == (1, 0, 0)
+    assert s.offer("X", TODAY, second, late_slots(5, TODAY, now)) == (0, 0, 0) and s.slots("X")[0] == FIVE[0]
+    # The next close's look has the minutes after 09:20 too: what it says is locked.
+    assert late_slots(9, TODAY, at(9, 25, 40))[:2] == [True, False]
+    assert s.offer("X", TODAY, second, late_slots(9, TODAY, at(9, 25, 40))) == (0, 1, 0)
+    assert s.offer("X", TODAY, first, LATE) == (0, 0, 1) and s.slots("X")[0] == second[0]
+    # The last close gets its second look at 10:19; a restart in between does not lose that.
+    s.offer("X", TODAY, final(), late_slots(59, TODAY, at(10, 15, 40)))
+    again = OfficialSlots()
+    again.load(s.dump())
+    for store in (s, again):
+        assert store.missing(["X"], TODAY, at(10, 16, 40)) == [] and store.missing(["X"], TODAY, at(10, 19, 40)) == ["X"]
+        store.offer("X", TODAY, final(), late_slots(63, TODAY, at(10, 19, 40)))
+        assert store.missing(["X"], TODAY, at(10, 20, 40)) == []
 
 
 def test_angels_running_minute_is_not_taken_as_final():
@@ -204,11 +225,11 @@ def test_keys_are_those_of_the_shares_whatever_the_chunks():
         assert read_keys((LIST[i:i + size] for i in range(0, len(LIST), size)), set(want)) == want
 
 
-def body(upto=61, day=TODAY, newest_first=True):
+def body(upto=65, day=TODAY):
+    """The API's answer once ``upto`` minutes are published (newest first)."""
     r = [[f"{day}T{(555 + m) // 60:02d}:{(555 + m) % 60:02d}:00+05:30", *v, 100, 0] for m, *v in rows(upto)]
-    if upto > 60:
-        r += [[f"{day}T10:{15 + k}:00+05:30", 3312.0, 3500.0, 3000.0, 3312.0, 100, 0] for k in range(5)]
-    return {"status": "success", "data": {"candles": r[::-1] if newest_first else r}}
+    r += [[f"{day}T10:{m - 45}:00+05:30", 3312.0, 3500.0, 3000.0, 3312.0, 100, 0] for m in range(60, upto)]
+    return {"status": "success", "data": {"candles": r[::-1]}}
 
 
 def test_an_answer_is_cut_to_the_first_hour_of_the_day():
@@ -259,12 +280,18 @@ def test_every_close_is_locked_a_minute_later_and_then_left_alone(make, monkeypa
     run(feed, at(9, 22, 40))              # nothing missing: no request
     run(feed, at(9, 36, 40))              # a close in between is asked for once
     assert len(src.paths) == n
-    upto["n"] = 61
-    run(feed, at(10, 16, 40))
-    assert o.sp_official.slots("M&M") == final()
+    upto["n"] = 60
+    run(feed, at(10, 15, 40))
+    assert o.sp_official.slots("M&M") == final() and told == ["sp_official"] * 2
     n = len(src.paths)
+    run(feed, at(10, 18, 40))
+    assert len(src.paths) == n
+    upto["n"] = 64
+    run(feed, at(10, 19, 40))             # the second look at 10:15
+    assert len(src.paths) == n + 2 and told == ["sp_official"] * 2
+    run(feed, at(10, 20, 40))
     run(feed, at(15, 0, 40))
-    assert len(src.paths) == n and told == ["sp_official"] * 2
+    assert len(src.paths) == n + 2
     assert o.state.sp_finalized and o.state.sp_view["sectors"]["PHARMA"][0].sp == {k: float(v) for k, v in SP_1H.items()}
 
 
@@ -282,7 +309,7 @@ def test_a_silent_source_is_left_alone_and_angels_candles_are_used(make, monkeyp
     keys = {s: f"NSE_EQ|{s}" for s in (*names, "GLENMARK")}
     feed, src, told = make(o, lambda r: httpx.Response(403))
     monkeypatch.setattr(OfficialCandles, "_download_keys", lambda self, url, wanted: keys)
-    for m, op, h, lo, c in [*rows(), (60, 3312.0, 3313.0, 3310.0, 3312.0)]:
+    for m, op, h, lo, c in [*rows(), *((k, 3312.0, 3313.0, 3310.0, 3312.0) for k in range(60, 64))]:
         start = at(9, 15) + timedelta(minutes=m)
         o.ingest_minute(Candle(symbol="GLENMARK", start=start, end=start + timedelta(minutes=1), open=op, high=h, low=lo, close=c, volume=1), source="reconcile")
     run(feed, at(10, 17, 40))
@@ -327,3 +354,26 @@ def test_the_job_runs_with_a_live_source_only():
 
     assert build_scheduler(Orchestrator(), source=Live()).get_job("sp_official") is not None
     assert build_scheduler(Orchestrator()).get_job("sp_official") is None
+
+
+def test_angels_candles_are_compared_once_an_hour(make, caplog):
+    caplog.set_level("INFO")
+    o = engine(("GLENMARK", "M&M"))
+    feed, _, _ = make(o, lambda r: httpx.Response(200, json=body()))
+    run(feed, at(10, 17, 40))
+    assert "6 of 10 SP values off (M&M 15M by 5" in caplog.text
+    for m, op, h, lo, c in [*rows(), *((k, 3312.0, 3313.0, 3310.0, 3312.0) for k in range(60, 64))]:
+        start = at(9, 15) + timedelta(minutes=m)
+        o.ingest_minute(Candle(symbol="GLENMARK", start=start, end=start + timedelta(minutes=1), open=op, high=h, low=lo, close=c, volume=1), source="reconcile")
+    run(feed, at(12, 49, 40))
+    assert "agree" not in caplog.text
+    run(feed, at(12, 50, 40))
+    assert "agree with 12 of 12 locked ones" in caplog.text
+
+
+def test_the_requests_do_not_fill_the_log(make, caplog):
+    caplog.set_level("INFO")
+    o = engine(feed=False)
+    feed, src, _ = make(o, lambda r: httpx.Response(200, json=body()))
+    run(feed, at(10, 17, 40))
+    assert len(src.paths) == 1 and "api.upstox.com" not in caplog.text and "1/1 stocks complete, 1 locked for the day" in caplog.text
