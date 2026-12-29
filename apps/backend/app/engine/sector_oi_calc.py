@@ -95,6 +95,7 @@ def build_metrics(
     sectors = {s: _empty() for s in SECTORS}
     series: dict[str, dict] = {}  # sector -> {symbol: {"w", "start": (c, p), "pts": [(bucket, c, p)]}}
     as_of = None
+    latest = None  # newest snapshot of the whole day: how far the page's timeline can go
     excluded: list[str] = []
 
     by_symbol: dict[str, list] = {}
@@ -106,6 +107,7 @@ def build_metrics(
         if sector not in sectors:
             continue
         srows.sort(key=lambda x: x["bucket"])
+        latest = srows[-1]["bucket"] if latest is None or srows[-1]["bucket"] > latest else latest
         # Forward-fill, exactly like the intraday chart: a stock is represented by
         # its LATEST row at or before t_to, not only by rows that happen to fall
         # inside the window. The all-stocks sweep stamps every stock at the minute
@@ -174,7 +176,7 @@ def build_metrics(
         S["callPct"] = (S["callCur"] - S["callPrev"]) / S["callPrev"] * 100 if S["callPrev"] > 0 else None
         S["priceChgPct"] = S["_pxsum"] / S["_pxw"] if S["_pxw"] > 0 else None
         S["bias"] = classify_bias(S["putPct"], S["callPct"], S["priceChgPct"])
-    return {"sectors": sectors, "series": series, "as_of": as_of, "excluded": excluded}
+    return {"sectors": sectors, "series": series, "as_of": as_of, "latest": latest, "excluded": excluded}
 
 
 def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, step: int = 5) -> list[dict]:

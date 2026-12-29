@@ -197,3 +197,12 @@ def test_intraday_chart_matches_the_overview_on_a_short_range():
 def test_intraday_chart_is_empty_when_no_snapshot_falls_in_the_range():
     m = build_metrics(_stagger_rows(), STAGGER_BASES, time(10, 13), time(10, 20), STAGGER_MAP)
     assert intraday_points(m, "IT", date(2026, 12, 2), time(10, 13), time(10, 20), step=5) == []
+
+
+def test_latest_is_the_days_newest_snapshot_whatever_range_is_asked():
+    """The page's timeline ends at `latest`. With as_of (which follows `to`) an end moved
+    back to 10:50 could never be moved forward again."""
+    full = build_metrics(ROWS, BASES, time(9, 15), time(15, 30), MAP)
+    early = build_metrics(ROWS, BASES, time(9, 15), time(10, 50), MAP)
+    assert full["latest"] == full["as_of"] == early["latest"]
+    assert early["as_of"].astimezone(IST).strftime("%H:%M") == "09:15"

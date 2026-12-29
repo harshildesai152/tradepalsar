@@ -153,3 +153,21 @@ Naye env vars (defaults code me hain, Render pe set karne ki zaroorat nahi):
 - Sector data har ~15 min (ya slower, jab Angel throttle kare). Har minute nahi.
 - 1-min data sirf khule stock (max 5) ka. Kisi stock ki 1-min history tabhi se shuru hoti hai jab wo pehli baar khola gaya.
 - Agar 4 Dec ka closing pass nahi chala (PR 16:30 ke baad merge hua), to Monday ke changes "today's first snapshot" se dikhेंगे, label ke saath.
+
+---
+
+## 9. 29 Dec 2026 — Page rebuild (dark theme, timeline, expiry ke baad ka data)
+
+**Problem:** dark theme me poora page bigda hua tha (text gayab, slider gayab, white boxes), upar ki timeline ek baar peeche karne ke baad aage nahi jaati thi, aur "kaafi stocks ka data nahi aa raha".
+
+| Problem | Asli wajah | Fix |
+|---|---|---|
+| Timeline 10:50 pe atak gayi, "280 min ago" warning | Slider ki aakhri limit `asOf` se aati thi, aur `asOf` chuni hui range ke saath peeche chala jaata tha | `/api/sectorial-oi` ab `latestAt` (din ka sabse naya snapshot) bhejta hai; slider aur warning usi se chalte hain |
+| Dark me slider / text / numbers gayab | Colours component me hardcoded the; `globals.css` ka `.dark input` slider ke upar card colour paint karta tha | Saare colours `stockOi.css` ke tokens se (light + dark ek jagah). `globals.css` se is page ke purane override hata diye |
+| Expiry ke agle din har stock ka "prev close n/a" | Closing pass expire ho chuki chain save karta tha, aur NSE bhavcopy Render ko 403 deta hai | `app/services/stock_oi_rollover.py`: session ke baad agli expiry ki closing OI Angel se padh ke baseline me save |
+| Expiry ke agle subah purane contracts chune jaa sakte the | `_ensure_stock_option_index` expired contracts bhi "nearest" maanta tha | Sirf aaj ya aage ki expiry |
+| Chhoti range (jaise 10:01–10:04) khaali dikhti thi | 5-min sweep ke beech koi row nahi hoti | 35 min tak purani aakhri reading use hoti hai (`range_rows`), change 0 |
+
+**Frontend files:** `oiSession.js` (time range logic), `OiControls.jsx` (timeline, expiry, date), `OiCards.jsx` (cards + charts, sector aur stock dono ke liye ek hi), `stockOi.css`, aur dono purane components. Test/dummy data generator code hata diya.
+
+**Log lines:** `stock-OI: closing OI of <date> stored for N of M stocks that had none for their next expiry`

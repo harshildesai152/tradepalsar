@@ -2242,18 +2242,18 @@ async def load_stock_option_oi_baselines(
     """Latest per-strike baseline per symbol strictly before `before` (default today)."""
     sm = get_sessionmaker()
     cutoff = before or _today_ist()
+    m = models.StockOptionOIBaseline
+    cond = [m.trade_date < cutoff, m.strikes.is_not(None)]
+    if expiries:
+        cond.append(m.expiry.in_(expiries))
     async with sm() as session:
-        stmt = select(models.StockOptionOIBaseline).where(
-            models.StockOptionOIBaseline.trade_date < cutoff,
-            models.StockOptionOIBaseline.strikes.is_not(None),
-        ).order_by(models.StockOptionOIBaseline.trade_date.desc())
-        if expiries:
-            stmt = stmt.where(models.StockOptionOIBaseline.expiry.in_(expiries))
-        rows = (await session.execute(stmt)).scalars().all()
-    out: dict[str, dict] = {}
-    for r in rows:  # newest first -> first wins
-        out.setdefault(r.symbol, _baseline_dict(r))
-    return out
+        # Only each stock's newest close. Every stored session used to be loaded, with its
+        # per-strike blobs, and all but one per stock thrown away -- on each range the page asks for.
+        newest = select(m.symbol, func.max(m.trade_date).label("day")).where(*cond).group_by(m.symbol).subquery()
+        rows = (await session.execute(
+            select(m).join(newest, and_(m.symbol == newest.c.symbol, m.trade_date == newest.c.day))
+        )).scalars().all()
+    return {r.symbol: _baseline_dict(r) for r in rows}
 
 
 async def latest_stock_option_oi_date(symbol: str) -> date | None:
@@ -2376,8 +2376,19 @@ async def save_stock_option_oi_baseline(data: dict[str, dict], trade_date: date 
     return len(data)
 
 
-async def stock_oi_baseline_sources(trade_date: date) -> dict[str, tuple[str, float]]:
-    """{symbol: (source, call_oi + put_oi)} of the baselines stored for one session."""
+async def stock_oi_baseline_expiries(trade_date: date) -> dict[str, date | None]:
+    """{symbol: expiry of the closing OI stored for one session}."""
+    m = models.StockOptionOIBaseline
+    sm = get_sessionmaker()
+    async with sm() as session:
+        rows = (await session.execute(
+            select(m.symbol, m.expiry).where(m.trade_date == trade_date, m.strikes.is_not(None))
+        )).all()
+    return {r.symbol: r.expiry for r in rows}
+
+
+async def stock_oi_baseline_sources(trade_date: date) -> dict[str, tuple[str, float, date | None]]:
+    """{symbol: (source, call_oi + put_oi, expiry)} of the baselines stored for one session."""
     sm = get_sessionmaker()
     async with sm() as session:
         rows = (
@@ -2389,7 +2400,11 @@ async def stock_oi_baseline_sources(trade_date: date) -> dict[str, tuple[str, fl
             )
         ).scalars().all()
     return {
-        r.symbol: (getattr(r, "source", None) or "angel_close", float(r.call_oi or 0) + float(r.put_oi or 0))
+        r.symbol: (
+            getattr(r, "source", None) or "angel_close",
+            float(r.call_oi or 0) + float(r.put_oi or 0),
+            r.expiry,
+        )
         for r in rows
     }
 

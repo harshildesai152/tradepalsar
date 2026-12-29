@@ -32,9 +32,8 @@ export function StockOiDashboard() {
           indicatorText="OI"
           showNotifications={true}
         />
-        <div className="space-y-6 p-4 sm:p-6 bg-background min-h-full">
+        <div className="space-y-8 bg-background p-3 sm:p-6">
           <SectorialOI />
-          <div className="h-8" />
           <StockOI />
         </div>
         <MobileBottomNav activeId="OI Analytics" />

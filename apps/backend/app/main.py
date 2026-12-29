@@ -1847,6 +1847,31 @@ async def _consume_feed(app: FastAPI) -> None:
             last_start: float | None = None
             last_day = None
             close_done = False
+            closes_done = None          # the session whose closing OI is complete for the next one
+            closes_retry_at = 0.0
+
+            async def _complete_closes(now) -> None:
+                """Between two sessions: read the closing OI a stock still lacks for its
+                next expiry (all of them after an expiry day). See stock_oi_rollover."""
+                nonlocal closes_done, closes_retry_at
+                from app.services import stock_oi_rollover as _roll
+
+                day = _roll.readable_close(now)
+                if (day is None or day == closes_done or not settings.persistence_enabled
+                        or _t.monotonic() < closes_retry_at):
+                    return
+                closes_retry_at = _t.monotonic() + 900
+                try:
+                    from app.data.angel_pool import angel_budget_share as _share
+                    from app.data.angel_pool import angel_priority as _prio_c
+
+                    with _share("stock_oi", settings.stock_oi_budget_share), _prio_c(5):
+                        r = await _roll.store_missing_closes(source, now)
+                    if r["saved"] >= r["missing"]:
+                        closes_done = day
+                except Exception as e:  # tried again in 15 minutes
+                    logger.warning("stock-OI: closing OI for the next session not complete: %r", e)
+
             while True:
                 now = _dts.now(_ISTs)
                 if last_day != now.date():
@@ -1863,6 +1888,7 @@ async def _consume_feed(app: FastAPI) -> None:
                         last_start is None or _t.monotonic() - last_start >= interval
                     )
                 if not due:
+                    await _complete_closes(now)
                     await asyncio.sleep(10)
                     continue
                 last_start = _t.monotonic()

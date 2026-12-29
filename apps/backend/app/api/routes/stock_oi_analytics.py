@@ -1,7 +1,7 @@
 """Stock OI Analytics endpoints matching StockOIComponent.jsx contract.
 
 Endpoints:
-  GET /api/expiries?symbol=
+  GET /api/expiries?symbol=&date=
   GET /api/stock-oi?symbol=&from=&to=&expiries=
   GET /api/stock-series?symbol=&since=&expiries=
   GET /api/stock-oi/strikes?symbol=&at=HH:MM   (debug: per-strike dump)
@@ -12,6 +12,7 @@ summed over the full nearest-expiry chain. ₹ premium value is a separate
 """
 from __future__ import annotations
 
+import logging
 from datetime import date as _date, datetime, time as _time, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -37,6 +38,7 @@ from app.engine.stock_oi_calc import (
 from app.services import stock_oi_backfill, stock_oi_focus
 from app.services.stock_oi_ingest import parse_strikes
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Stock OI Analytics"])
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -143,33 +145,47 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
 
 
 @router.get("/api/expiries")
-async def get_expiries(request: Request, symbol: Optional[str] = None):
-    """Expiries present in the stored stock-option OI for this symbol (latest day).
+async def get_expiries(request: Request, symbol: Optional[str] = None, date: Optional[str] = None):
+    """Expiries present in the stored stock-option OI for this symbol.
 
-    Only real stored expiries are returned (empty list = no filter); invented
-    dates matched no stored row and made the filter silently do nothing.
+    `date`: the session being looked at (its own expiries, `days` counted from it);
+    without it, or when that day has no rows, the latest stored day. `tradeDate` says
+    which day answered, so a page left open overnight can ask again once the new
+    session has its first rows. Only real stored expiries are returned (empty list =
+    no filter); invented dates matched no stored row and made the filter silently do
+    nothing.
     """
     from app.db import models
 
     sym = (symbol or "RELIANCE").upper()
     today = datetime.now(IST).date()
+    asked = _parse_date(date) if date else None
+
+    async def _of(day: _date) -> list[_date]:
+        async with get_sessionmaker()() as session:
+            return list((await session.execute(
+                select(models.StockOptionOI.expiry).where(
+                    models.StockOptionOI.symbol == sym,
+                    models.StockOptionOI.trade_date == day,
+                    models.StockOptionOI.expiry.is_not(None),
+                ).distinct()
+            )).scalars().all())
+
     try:
-        latest = await latest_stock_option_oi_date(sym)
-        if latest:
-            async with get_sessionmaker()() as session:
-                exps = (await session.execute(
-                    select(models.StockOptionOI.expiry).where(
-                        models.StockOptionOI.symbol == sym,
-                        models.StockOptionOI.trade_date == latest,
-                        models.StockOptionOI.expiry.is_not(None),
-                    ).distinct()
-                )).scalars().all()
-            live = sorted(e for e in exps if e >= today) or sorted(exps)
-            if live:
-                return {"expiries": [{"date": e.isoformat(), "days": (e - today).days} for e in live]}
+        day, exps = asked, (await _of(asked) if asked else [])
+        if not exps:
+            day = await latest_stock_option_oi_date(sym)
+            exps = await _of(day) if day else []
+        ref = day if asked else today  # days to expiry as of the session shown
+        live = sorted(e for e in exps if e >= ref) or sorted(exps)
+        if live:
+            return {
+                "tradeDate": day.isoformat(),
+                "expiries": [{"date": e.isoformat(), "days": (e - ref).days} for e in live],
+            }
     except Exception:
-        pass
-    return {"expiries": []}
+        logger.warning("expiries of %s unavailable", sym, exc_info=True)
+    return {"tradeDate": None, "expiries": []}
 
 
 # Phase rule (frontend classifyInterval, thresholds sent here so it is one place):

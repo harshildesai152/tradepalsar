@@ -173,6 +173,28 @@ def previous_close(rows: list[dict], key: str) -> float | None:
     return Counter(vals).most_common(1)[0][0] if vals else None
 
 
+# A range that holds no snapshot of its own is answered from the last one before it,
+# as long as that one is at most this old. The all-stocks sweep reads a stock every
+# ~5 minutes, so "10:01 -> 10:04" can fall between two readings: the OI is known and
+# simply has no newer reading. A longer gap means the feed stopped (the charts break
+# their line there too), and the range is then reported as empty.
+FILL_MAX_MINUTES = 35
+
+
+def range_rows(rows: list[dict], t_from: time, t_to: time) -> list[dict]:
+    """The snapshots of [t_from, t_to], or the last recent one before it (see above)."""
+    t_to = min(t_to, SESSION_CLOSE)
+    window = [r for r in rows if t_from <= _t(r) <= t_to]
+    if window:
+        return window
+    before = [r for r in rows if _t(r) < t_from]
+    if not before:
+        return []
+    last = _t(before[-1])
+    gap = (t_from.hour * 60 + t_from.minute) - (last.hour * 60 + last.minute)
+    return before[-1:] if gap <= FILL_MAX_MINUTES else []
+
+
 def buckets_needing_strikes(rows: list[dict], t_from: time, t_to: time) -> list:
     """Buckets whose per-strike blob range_summary() will actually read.
 
@@ -184,7 +206,7 @@ def buckets_needing_strikes(rows: list[dict], t_from: time, t_to: time) -> list:
     if not rows:
         return []
     need = [rows[0]["bucket"]]  # resolve_baseline's "first_snapshot" fallback
-    window = [r for r in rows if t_from <= _t(r) <= min(t_to, SESSION_CLOSE)]
+    window = range_rows(rows, t_from, t_to)
     if window:
         need.append(window[-1]["bucket"])
         if t_from > SESSION_OPEN:
@@ -201,12 +223,12 @@ def buckets_needing_strikes(rows: list[dict], t_from: time, t_to: time) -> list:
 def range_summary(rows: list[dict], baseline: dict | None, t_from: time, t_to: time) -> dict | None:
     """Per-side totals, build-up, unwinding and net for [t_from, t_to].
 
-    Returns None when no snapshot falls inside the range.
+    Returns None when no snapshot answers the range (see range_rows).
     """
     if not rows:
         return None
     t_to = min(t_to, SESSION_CLOSE)
-    window = [r for r in rows if t_from <= _t(r) <= t_to]
+    window = range_rows(rows, t_from, t_to)
     if not window:
         return None
     end_row = window[-1]

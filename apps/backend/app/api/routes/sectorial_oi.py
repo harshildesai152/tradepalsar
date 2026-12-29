@@ -171,8 +171,9 @@ async def _metrics(d: _date, t_from: _time, t_to: _time, expiries: list[_date]) 
         return m
 
 
-def _as_of(m: Optional[dict]) -> Optional[str]:
-    return m["as_of"].astimezone(IST).isoformat() if m and m.get("as_of") else None
+def _as_of(m: Optional[dict], key: str = "as_of") -> Optional[str]:
+    """`as_of`: the snapshot the numbers come from. `latest`: the newest one stored that day."""
+    return m[key].astimezone(IST).isoformat() if m and m.get(key) else None
 
 
 @router.get("")
@@ -188,7 +189,7 @@ async def get_sectorial_oi(
     m = await _metrics(d, t_from, t_to, exp_list)
     if not m:
         return []
-    as_of = _as_of(m)
+    as_of, latest = _as_of(m), _as_of(m, "latest")
     out = []
     for s in enabled_sectors():
         S = m["sectors"][s]
@@ -206,6 +207,9 @@ async def get_sectorial_oi(
             "baselineFallback": S["baselineFallback"],
             "unit": "shares",
             "asOf": as_of,
+            # Independent of from / to: the page's timeline ends here. (It used asOf, which
+            # follows `to`, so moving the end back once locked everything after it.)
+            "latestAt": latest,
         })
     return out
 

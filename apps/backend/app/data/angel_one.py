@@ -1233,14 +1233,12 @@ class AngelOneDataSource:
         underlying. Only stocks in our tracked instrument universe are kept.
         Auto-invalidates when the cached expiry has passed.
         """
-        from datetime import date, datetime
-
         if not self._instruments:
             await self.load_instruments()
         universe = {i.symbol for i in self._instruments}
 
+        today = datetime.now(IST).date()    # the exchange's day; the server's clock is UTC
         if getattr(self, "_stk_opt_chains", None) is not None:
-            today = date.today()
             if any(
                 datetime.strptime(e["expiry"].upper(), "%d%b%Y").date() < today
                 for e in self._stk_opt_chains.values()
@@ -1250,13 +1248,22 @@ class AngelOneDataSource:
         if self._stk_opt_chains is not None:
             return
 
-        scrips = await self._get_scrip_master()
+        self._stk_opt_chains = self._stock_chains(await self._get_scrip_master(), universe, today)
+        logger.info("Loaded OPTSTK chains for %d stocks.", len(self._stk_opt_chains))
 
-        def ek(exp: str):
+    @staticmethod
+    def _stock_chains(scrips: list, universe: set[str], on_or_after) -> dict[str, dict]:
+        """symbol -> {expiry, rows} of its nearest option expiry on or after a day.
+
+        Contracts that expired before that day are left out: Angel's file still lists
+        them on the first morning after an expiry, and picking them as "nearest" asked
+        for quotes of dead contracts, so no stock got a complete chain.
+        """
+        def expiry_day(exp: str):
             try:
-                return datetime.strptime(exp.upper(), "%d%b%Y")
-            except ValueError:
-                return datetime.max
+                return datetime.strptime(exp.upper(), "%d%b%Y").date()
+            except (ValueError, AttributeError):
+                return None
 
         by_name: dict[str, list] = {}
         for s in scrips:
@@ -1265,9 +1272,13 @@ class AngelOneDataSource:
                     and s.get("name") in universe):
                 by_name.setdefault(s["name"], []).append(s)
 
-        self._stk_opt_chains: dict[str, dict] = {}
+        chains: dict[str, dict] = {}
         for name, opts in by_name.items():
-            nearest = min((o.get("expiry", "") for o in opts), key=ek)
+            days = {o.get("expiry"): expiry_day(o.get("expiry")) for o in opts}
+            live = [e for e, d in days.items() if d is not None and d >= on_or_after]
+            if not live:
+                continue
+            nearest = min(live, key=days.get)
             rows = []
             for o in opts:
                 if o.get("expiry") != nearest:
@@ -1284,12 +1295,19 @@ class AngelOneDataSource:
                     "token": o["token"], "strike": float(o["strike"]) / 100.0,
                     "type": opt_type, "lot": lot,
                 })
-            self._stk_opt_chains[name] = {"expiry": nearest, "rows": rows}
+            chains[name] = {"expiry": nearest, "rows": rows}
             # Stock-option tokens are NOT added to the WS subscription: ~12k extra
             # tokens made the subscribe frame exceed Angel's 64 KB limit (close code
             # 1009), causing a 24/7 reconnect loop that leaked memory into OOM on
             # Render. fetch_stock_option_oi falls back to REST for these.
-        logger.info("Loaded OPTSTK chains for %d stocks.", len(self._stk_opt_chains))
+        return chains
+
+    async def next_expiry_stock_chains(self, day) -> dict[str, dict]:
+        """Each stock's option chain of the first expiry AFTER `day` (its next session's chain)."""
+        if not self._instruments:
+            await self.load_instruments()
+        universe = {i.symbol for i in self._instruments}
+        return self._stock_chains(await self._get_scrip_master(), universe, day + timedelta(days=1))
 
     async def fetch_stock_option_oi(
         self,
@@ -1300,6 +1318,8 @@ class AngelOneDataSource:
         chunk_size: int = 20,
         retry_on_rate_limit: bool = True,
         last_saved: dict | None = None,
+        chains: dict[str, dict] | None = None,
+        with_prices: bool = True,
     ) -> dict[str, dict]:
         """Total Call/Put OI per F&O stock for its nearest OPTSTK expiry.
 
@@ -1316,6 +1336,10 @@ class AngelOneDataSource:
         None = every F&O stock (the sweep). Angel has no "total OI per stock"
         field: the total is the sum over every strike, so the cost is one quote
         per contract (50 per call) whatever is stored afterwards.
+
+        `chains` reads those contracts instead of the nearest expiry's (the next
+        series' closing OI on an expiry day); `with_prices=False` skips the spot
+        and futures quotes.
 
         `last_saved` (symbol -> time of its newest stored row) fetches the stock
         with the oldest data first; a stock with no row today comes before all.
@@ -1340,7 +1364,9 @@ class AngelOneDataSource:
 
         from app.services.stock_oi_ingest import aggregate_quotes, complete_only
 
-        await self._ensure_stock_option_index()
+        if chains is None:
+            await self._ensure_stock_option_index()
+            chains = self._stk_opt_chains
         settings = get_settings()
         if strikes_around is None:
             strikes_around = settings.stock_oi_strikes_around
@@ -1351,10 +1377,10 @@ class AngelOneDataSource:
         # symbol completes as soon as its own batches are back.
         tok_meta: dict[str, dict] = {}
         last_tok_index: dict[str, int] = {}
-        chains = list(self._stk_opt_chains.items())
+        ordered = list(chains.items())
         if last_saved:
-            chains.sort(key=lambda kv: last_saved[kv[0]].timestamp() if kv[0] in last_saved else 0.0)
-        for symbol, chain in chains:
+            ordered.sort(key=lambda kv: last_saved[kv[0]].timestamp() if kv[0] in last_saved else 0.0)
+        for symbol, chain in ordered:
             if wanted is not None and symbol not in wanted:
                 continue
             rows = chain.get("rows") or []
@@ -1401,9 +1427,9 @@ class AngelOneDataSource:
             kept, dropped = complete_only(agg, settings.stock_oi_min_coverage)
             all_dropped.extend(dropped)
             if kept:
-                prices = await self._spot_and_futures_quotes(set(kept))
+                prices = await self._spot_and_futures_quotes(set(kept)) if with_prices else {}
                 for sym, rec in kept.items():
-                    rec["expiry"] = _expiry_date(self._stk_opt_chains.get(sym, {}))
+                    rec["expiry"] = _expiry_date(chains.get(sym, {}))
                     p = prices.get(sym, {})
                     rec["spot"] = p.get("spot", 0.0)
                     rec["spot_prev"] = p.get("spot_prev", 0.0)

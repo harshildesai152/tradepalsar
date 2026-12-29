@@ -183,20 +183,23 @@ def _one_day():
 
 
 def filter_against_captured(
-    rows: dict[str, dict], captured: dict[str, tuple[str, float]]
+    rows: dict[str, dict], captured: dict[str, tuple]
 ) -> tuple[dict[str, dict], list[str]]:
     """Drop symbols whose official total is wildly off our own close (unit / parse guard).
 
     Our snapshot can be a few % off the final OI, never 2x. A 2x gap means the
     file was read wrong (e.g. contracts instead of shares), so that symbol keeps
-    its captured close.
+    its captured close. Only totals of the same expiry are compared: on an expiry
+    day our close is the expired series', the file's row is the next one's.
     """
     keep, skipped = {}, []
     for sym, r in rows.items():
         tot = r["call_oi"] + r["put_oi"]
         if tot <= 0:
             continue
-        cap = captured.get(sym, (None, 0.0))[1]
+        own = captured.get(sym, (None, 0.0))
+        same_expiry = len(own) < 3 or own[2] == r.get("expiry")
+        cap = own[1] if same_expiry else 0.0
         if cap > 0 and not (0.5 <= tot / cap <= 2.0):
             skipped.append(sym)
             continue

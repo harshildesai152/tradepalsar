@@ -146,3 +146,15 @@ def test_range_summary_identical_when_only_needed_blobs_are_loaded():
         need = buckets_needing_strikes(rows, t_from, t_to)
         partial = _without_blobs_except(rows, need)
         assert range_summary(partial, None, t_from, t_to) == range_summary(rows, None, t_from, t_to)
+
+
+def test_short_range_between_two_readings_uses_the_last_one():
+    """The sweep reads a stock every ~5 min: 10:20-10:23 holds no row, but the OI is known."""
+    s = range_summary(ROWS, BASE, time(10, 20), time(10, 23))
+    assert s["as_of"].strftime("%H:%M") == "10:00" and s["call"]["totalOI"] == 150
+    assert s["call"]["net"] == s["call"]["buildUp"] == s["call"]["unwinding"] == 0
+    assert s["call"]["prevTotalOI"] == 100
+    need = buckets_needing_strikes(ROWS, time(10, 20), time(10, 23))
+    assert ROWS[1]["bucket"] in need and len(need) == 2
+    # before the first reading of the day there is nothing to show
+    assert range_summary(ROWS[1:], BASE, time(9, 15), time(9, 30)) is None
