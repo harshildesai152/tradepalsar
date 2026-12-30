@@ -3,18 +3,7 @@
 import React, { memo, useState } from "react";
 import { Icon, fmtPct, fmtSignedOI } from "./ui";
 
-const SIDES = {
-  put: {
-    name: "Put",
-    build: { tag: "Long build", note: "New long positions added" },
-    unwind: { tag: "Long unwind", note: "Long positions reduced" },
-  },
-  call: {
-    name: "Call",
-    build: { tag: "Short build", note: "New short positions added" },
-    unwind: { tag: "Short covering", note: "Short positions reduced" },
-  },
-};
+const NAMES = { put: "Put", call: "Call" };
 
 // A move of nothing reads "0" and "0%", a value that did not arrive reads "—",
 // and a % that rounds to zero carries no sign.
@@ -48,15 +37,15 @@ function Bridge({ d, max, baseLbl }) {
 }
 
 function ChangeCard({ side, d, baseLbl, scale, bridgeMax }) {
-  const m = SIDES[side];
+  const name = NAMES[side];
   const { top, bottom } = scale;
   const at = (v) => ((top - v) / (top - bottom)) * 100;
   const zero = at(0);
   const head = reading(d.netVal, d.net, d.netPct);
   const cols = [
-    { k: "build", lbl: "Build up", v: d.buildUpVal, ...reading(d.buildUpVal, `+${d.buildUp}`, d.buildUpPct), ...m.build },
-    { k: "unwind", lbl: "Unwinding", v: -d.unwindVal, ...reading(d.unwindVal, `−${d.unwind}`, d.unwindPct), ...m.unwind },
-    { k: "net", lbl: "Net change", v: d.netVal, ...head, tag: "Net change", note: "Build up minus unwinding" },
+    { k: "build", lbl: "Build up", v: d.buildUpVal, ...reading(d.buildUpVal, `+${d.buildUp}`, d.buildUpPct) },
+    { k: "unwind", lbl: "Unwinding", v: -d.unwindVal, ...reading(d.unwindVal, `−${d.unwind}`, d.unwindPct) },
+    { k: "net", lbl: "Net change", v: d.netVal, ...head },
   ];
   // Tiny moves keep a 3px bar, always measured from the zero line.
   const box = (v) => (v > 0
@@ -66,20 +55,19 @@ function ChangeCard({ side, d, baseLbl, scale, bridgeMax }) {
     <article className={`xc xc-${side}`}>
       <header className="xc-hero">
         <div>
-          <h3><i />{m.name} OI change</h3>
+          <h3><i />{name} OI change</h3>
           <p><b className="num">{head.txt}</b><Pct v={d.netVal}>{head.pct}</Pct></p>
         </div>
-        <div className="xc-total"><span>Total {m.name} OI</span><b className="num">{d.current}</b></div>
+        <div className="xc-total"><span>Total {name} OI</span><b className="num">{d.current}</b></div>
       </header>
       <div className="xc-cols" style={{ "--zero": zero / 100 }}>
         {cols.map((c) => (
-          <div key={c.k} className={`xc-col ${c.k}`} tabIndex={0} aria-label={`${m.name} ${c.lbl.toLowerCase()} ${c.txt}, ${c.pct}`}>
+          <div key={c.k} className={`xc-col ${c.k}`} role="img" aria-label={`${name} ${c.lbl.toLowerCase()} ${c.txt}, ${c.pct}`}>
             <div className="xc-lane">
               {c.v !== 0 && <i className={c.v > 0 ? "up" : "dn"} style={box(c.v)} />}
               <div className="xc-read" style={{ bottom: `${100 - at(Math.max(0, c.v))}%` }}><b className="num">{c.txt}</b><Pct v={c.v}>{c.pct}</Pct></div>
             </div>
             <span className="xc-name">{c.lbl}</span>
-            <span className="xc-tip" role="tooltip"><b>{c.tag}</b>{c.note}</span>
           </div>
         ))}
       </div>
