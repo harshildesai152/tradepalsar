@@ -171,3 +171,14 @@ Naye env vars (defaults code me hain, Render pe set karne ki zaroorat nahi):
 **Frontend files:** `oiSession.js` (time range logic), `OiControls.jsx` (timeline, expiry, date), `OiCards.jsx` (cards + charts, sector aur stock dono ke liye ek hi), `stockOi.css`, aur dono purane components. Test/dummy data generator code hata diya.
 
 **Log lines:** `stock-OI: closing OI of <date> stored for N of M stocks that had none for their next expiry`
+
+---
+
+## 10. 30 Dec 2026 — Net Position & Distribution cards ka naya design
+
+Sirf dikhne ka badlav; calculation, API aur data wahi hai.
+
+- **Bars:** Build-up = solid bright, Unwinding = outline wala khaali bar, Net = solid gehra. Value 0 ho to bar nahi banta.
+- **PCR:** donut ke neeche se hata kar apne card me, bade number ke saath. Line ka beech = 1 (PUT OI = CALL OI), scale 0 se 2.
+- **Total Bulls / Bears ka % badge:** PUT hamesha green, CALL hamesha red. Badha ya ghata arrow aur + / − se pata chalta hai (pehle colour market ke asar se aata tha).
+- **Files:** `OiCards.jsx`, `stockOi.css`, `StockOIComponent.jsx`. Sector analytics ke cards bhi yahi use karte hain.

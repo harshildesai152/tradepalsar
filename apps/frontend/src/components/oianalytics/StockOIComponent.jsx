@@ -643,7 +643,7 @@ export default function StockOI() {
             <div className="s3-trio">
               <OiChangeCard side="put" d={det.put} name={req.symbol} />
               <div className="s3-dist">
-                <div className="s3-dh"><h3>Distribution</h3><span className="s3-unit">OI (shares)</span></div>
+                <div className="s3-dh"><h3>Distribution</h3></div>
                 <OiDistribution name={req.symbol} put={{ total: det.put.total, pct: det.put.dayPct }} call={{ total: det.call.total, pct: det.call.dayPct }} pcr={data.pcr} />
               </div>
               <OiChangeCard side="call" d={det.call} name={req.symbol} />

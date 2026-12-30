@@ -88,7 +88,7 @@ function ChangeBars({ side, d, name }) {
   const S = SIDES[side], id = useId(), v = (k) => `var(--so-${side}-${k})`;
   const [ref, w, boxH] = useBox();
   const [tip, setTip] = useState(null);
-  const W = w || 380, top = 8, H = Math.max(236, (boxH || 300) - 44), bottom = top + H, padTop = 62, padBottom = 60, right = 8;
+  const W = w || 380, top = 8, H = Math.max(236, (boxH || 300) - 44), bottom = top + H, padTop = 66, padBottom = 62, right = 10;
   // No change at all (one snapshot so far, or nothing traded): the zero line stands in the middle
   const flat = !d.buildup && !d.unwinding && !d.net;
   const hi = flat ? 1 : Math.max(0, d.buildup, d.net), lo = flat ? -1 : Math.min(0, d.unwinding, d.net), span = hi - lo || 1;
@@ -96,17 +96,17 @@ function ChangeBars({ side, d, name }) {
   const step = niceStep(span / 4), ticks = [];
   if (!flat) for (let i = Math.ceil(lo / step - 1e-9); i * step <= hi + 1e-9; i++) if (i) ticks.push(i * step);
   const left = Math.max(40, 16 + 6.6 * Math.max(1, ...ticks.map((t) => fmtOI(t).length))); // labels are never cut
-  const plotW = W - left - right, col = plotW / 3, bw = Math.min(92, col * 0.54);
+  const plotW = W - left - right, col = plotW / 3, bw = Math.min(88, col * 0.56);
   const bars = [
     { key: "buildup", cap: "Build-up", v: d.buildup, tone: S.text, fill: `url(#${id}b)` },
-    { key: "unwinding", cap: "Unwinding", v: d.unwinding, tone: S.text, fill: `url(#${id}h)`, edge: v("h1") },
-    { key: "net", cap: "Net", v: d.net, tone: S.text, fill: d.net < 0 ? `url(#${id}n)` : `url(#${id}g)`, edge: d.net < 0 ? v("n1") : undefined },
+    { key: "unwinding", cap: "Unwinding", v: d.unwinding, tone: S.text, fill: `url(#${id}h)`, hollow: true },
+    { key: "net", cap: "Net", v: d.net, tone: S.text, fill: `url(#${id}g)` },
   ].map((b, i) => {
-    const h = Math.max(Math.abs(y(b.v) - y0), 7); // a tiny value stays visible
+    const h = b.v ? Math.max(Math.abs(y(b.v) - y0), 7) : 0; // a tiny value stays visible, a zero draws no bar
     return { ...b, h, up: b.key === "unwinding" ? false : b.v >= 0, cx: left + col * (i + 0.5), pct: pcOf(b.v, d.prev) };
   });
   const show = (e, b) => { const box = e.currentTarget.ownerSVGElement.getBoundingClientRect(); setTip({ b, x: e.clientX - box.left, y: e.clientY - box.top }); };
-  const fv = col < 95 ? 12 : col < 125 ? 13 : 14.5;
+  const tight = col < 64, fv = tight ? 10.5 : col < 95 ? 12.5 : col < 125 ? 14 : 16;
 
   return (
     <div className="tp2-panel">
@@ -116,45 +116,53 @@ function ChangeBars({ side, d, name }) {
           <defs>
             <linearGradient id={`${id}b`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={S.bar} /><stop offset="1" stopColor={v("n1")} /></linearGradient>
             <linearGradient id={`${id}g`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={v("d1")} /><stop offset="1" stopColor={v("d2")} /></linearGradient>
-            {[["h", "h1", 4.5], ["n", "n1", 5]].map(([k, c, sw]) => (
-              <pattern key={k} id={`${id}${k}`} width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-                <rect width="9" height="9" fill={v("h2")} /><rect width={sw} height="9" fill={v(c)} />
-              </pattern>
-            ))}
+            <linearGradient id={`${id}t`} x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={S.bar} stopOpacity="0.13" /><stop offset="1" stopColor={S.bar} stopOpacity="0.02" /></linearGradient>
+            {/* light from the left, shade on the right: gives a flat bar its body */}
+            <linearGradient id={`${id}s`}><stop offset="0" stopColor="#fff" stopOpacity="0.34" /><stop offset="0.22" stopColor="#fff" stopOpacity="0.1" /><stop offset="0.55" stopColor="#fff" stopOpacity="0" /><stop offset="1" stopColor="#000" stopOpacity="0.16" /></linearGradient>
+            <linearGradient id={`${id}h`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stopColor={`color-mix(in srgb, ${S.bar} 9%, var(--so-card))`} /><stop offset="1" stopColor={`color-mix(in srgb, ${S.bar} 30%, var(--so-card))`} />
+            </linearGradient>
           </defs>
-          <rect x={left} y={top} width={plotW} height={y0 - top} rx="8" fill={v("tint")} />
-          <rect x={left} y={y0} width={plotW} height={bottom - y0} rx="8" fill={INK} fillOpacity="0.035" />
+          <rect x={left} y={top} width={plotW} height={H} rx="10" fill="var(--so-plot)" />
+          <path d={barPath(left, top, plotW, y0 - top, 10, 0)} fill={`url(#${id}t)`} />
+          <path d={barPath(left, y0, plotW, bottom - y0, 0, 10)} fill={INK} fillOpacity="0.03" />
           {ticks.map((t) => (
             <g key={t}>
               <line x1={left} x2={left + plotW} y1={y(t)} y2={y(t)} stroke={GRID} strokeDasharray="2 5" />
-              <text x={left - 8} y={y(t) + 4} textAnchor="end" fontSize="11.5" fill={MUTE}>{fmtOI(t)}</text>
+              <text x={left - 8} y={y(t) + 4} textAnchor="end" fontSize="11.5" fontWeight="500" fill={MUTE}>{fmtOI(t)}</text>
             </g>
           ))}
           {!flat && bars.map((b, i) => {
-            const r = Math.min(9, b.h / 2);
+            const r = Math.min(12, b.h / 2), x = b.cx - bw / 2;
+            const shape = b.h ? (b.up ? barPath(x, y0 - b.h, bw, b.h, r, 0) : barPath(x, y0, bw, b.h, 0, r)) : null;
             return (
-              <g key={b.key} className="tp2-bar-g" opacity={tip && tip.b.key !== b.key ? 0.5 : 1} onMouseEnter={(e) => show(e, b)} onMouseMove={(e) => show(e, b)}>
-                <path className="tp-grow" style={{ transformOrigin: `50% ${b.up ? "100%" : "0%"}`, animationDelay: `${i * 0.08}s` }}
-                  d={b.up ? barPath(b.cx - bw / 2, y0 - b.h, bw, b.h, r, 0) : barPath(b.cx - bw / 2, y0, bw, b.h, 0, r)}
-                  fill={b.fill} stroke={b.edge || "none"} strokeWidth="1.5" />
+              <g key={b.key} className="tp2-bar-g" opacity={tip && tip.b.key !== b.key ? 0.45 : 1} onMouseEnter={(e) => show(e, b)} onMouseMove={(e) => show(e, b)}>
+                {shape && (
+                  <g className={`tp-grow${b.hollow ? "" : " tp2-bar"}`} style={{ transformOrigin: `50% ${b.up ? "100%" : "0%"}`, animationDelay: `${i * 0.08}s` }}>
+                    {/* solid = OI on the books, outline = OI that left */}
+                    {b.hollow
+                      ? <path d={barPath(x + 1.1, y0, bw - 2.2, Math.max(2, b.h - 1.1), 0, Math.max(0, r - 1.1))} fill={b.fill} stroke={S.bar} strokeWidth="2.2" strokeLinejoin="round" />
+                      : <><path d={shape} fill={b.fill} /><path d={shape} fill={`url(#${id}s)`} /></>}
+                  </g>
+                )}
                 <rect x={b.cx - col / 2} y={top} width={col} height={H} fill="transparent" />
               </g>
             );
           })}
-          <line x1={left} x2={left + plotW} y1={y0} y2={y0} stroke={ZERO} strokeWidth="1.8" />
+          <line x1={left} x2={left + plotW} y1={y0} y2={y0} stroke={ZERO} strokeWidth="2" strokeLinecap="round" />
           <text x={left - 8} y={y0 + 4} textAnchor="end" fontSize="11.5" fontWeight="700" fill={INK}>0</text>
           {!flat && bars.map((b) => {
-            const edge = b.up ? y0 - b.h : y0 + b.h, pill = b.up ? edge - 17 : edge + 17, val = b.up ? edge - 33 : edge + 44;
-            const txt = fmtPct(b.pct), pw = txt.length * 6.6 + 14;
+            const edge = b.up ? y0 - b.h : y0 + b.h, pill = b.up ? edge - 18 : edge + 18, val = b.up ? edge - 35 : edge + 47;
+            const txt = fmtPct(b.pct), pw = tight ? txt.length * 5.9 + 9 : txt.length * 7 + 16;
             return (
               <g key={b.key} pointerEvents="none">
-                <text x={b.cx} y={val} textAnchor="middle" fontSize={fv} fontWeight="800" fill={b.tone}>{b.key === "net" && b.v ? `${arrow(b.v)} ` : ""}{fmtOI(b.v, { sign: true })}</text>
-                <rect x={b.cx - pw / 2} y={pill - 9.5} width={pw} height="19" rx="9.5" fill={S.soft} />
-                <text x={b.cx} y={pill + 4} textAnchor="middle" fontSize="11" fontWeight="700" fill={b.tone}>{txt}</text>
+                <text x={b.cx} y={val} textAnchor="middle" fontSize={fv} fontWeight="800" fill={b.tone}>{b.key === "net" && b.v && col > 100 ? `${arrow(b.v)} ` : ""}{fmtOI(b.v, { sign: true })}</text>
+                <rect x={b.cx - pw / 2} y={pill - 10} width={pw} height="20" rx="10" fill={CARD} stroke={S.bar} strokeOpacity="0.4" />
+                <text x={b.cx} y={pill + 4.2} textAnchor="middle" fontSize={tight ? 10 : 12} fontWeight="700" fill={b.tone}>{txt}</text>
               </g>
             );
           })}
-          {bars.map((b) => <text key={b.key} x={b.cx} y={bottom + 22} textAnchor="middle" fontSize="12.5" fontWeight="700" fill={INK}>{b.cap}</text>)}
+          {bars.map((b) => <text key={b.key} x={b.cx} y={bottom + 22} textAnchor="middle" fontSize={col < 72 ? 10.5 : 12.5} fontWeight="700" fill={INK}>{b.cap}</text>)}
         </svg>
         {flat && <div className="tp2-empty" style={{ top: y0 - 46 }}><span>No {S.name} OI change in this range yet</span></div>}
         {tip && (
@@ -170,10 +178,14 @@ function ChangeBars({ side, d, name }) {
   );
 }
 
+function TrendIcon({ s }) {
+  const d = s > 0 ? "M3 14.5 8 9.5l3 3 6-7M12.2 5.5H17v4.8" : s < 0 ? "M3 5.5l5 5 3-3 6 7M12.2 14.5H17V9.7" : "M3.5 10h13";
+  return <svg viewBox="0 0 20 20" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>;
+}
+
 export function OiChangeCard({ side, d, name, focus, showGross }) {
-  const S = SIDES[side], h1 = `var(--so-${side}-h1)`, h2 = `var(--so-${side}-h2)`;
+  const S = SIDES[side];
   const gross = d.buildup + Math.abs(d.unwinding), build = gross > 0 ? (d.buildup / gross) * 100 : 0;
-  const ghost = { "--mka": h1, "--mkb": h2 };
   const change = `${d.pct ? `${arrow(d.pct)} ` : ""}${fmtPct(d.pct)}`;
   const cell = (label, value, dot, cls = "", style) => (
     <div className={`oic-cell${cls}`} title={typeof value === "number" ? fullOI(value) : undefined}>
@@ -182,10 +194,11 @@ export function OiChangeCard({ side, d, name, focus, showGross }) {
     </div>
   );
   return (
-    <section className="tp2-card" style={{ "--accent": S.bar, "--txt": S.text, ...(focus ? { boxShadow: `0 0 0 1px ${S.bar}` } : null) }} aria-label={`${S.name} OI change`}>
+    <section className="tp2-card" style={{ "--accent": S.bar, "--txt": S.text, "--chip": S.chip, ...(focus ? { outline: `2px solid ${S.bar}`, outlineOffset: -1 } : null) }} aria-label={`${S.name} OI change`}>
       <div className="tp2-h">
-        <h3 className="tp2-t"><i />{S.name} OI change</h3>
-        <div className="tp2-p num">{change}</div>
+        <span className="tp2-ic" aria-hidden="true"><TrendIcon s={d.pct} /></span>
+        <h3 className="tp2-t">{S.name} OI change</h3>
+        <div className="tp2-p num">{d.pct ? <i>{arrow(d.pct)}</i> : null}{fmtPct(d.pct)}</div>
       </div>
       <ChangeBars side={side} d={d} name={name} />
       {gross > 0 && (
@@ -193,17 +206,17 @@ export function OiChangeCard({ side, d, name, focus, showGross }) {
           <div className="tp2-mix num">
             <span><i className="oic-dot" style={{ "--mk": S.bar }} />Build-up <b>{build.toFixed(1)}%</b></span>
             {showGross && <span title="Gross OI activity: build-up plus unwinding">Gross <b>{fmtOI(gross)}</b></span>}
-            <span>Unwinding <b>{(100 - build).toFixed(1)}%</b><i className="oic-dot ghost" style={ghost} /></span>
+            <span>Unwinding <b>{(100 - build).toFixed(1)}%</b><i className="oic-dot hollow" style={{ "--mk": S.bar }} /></span>
           </div>
-          <div className="tp-comp-bar" style={{ marginTop: 7 }} aria-hidden="true">
-            <span style={{ width: `${build}%`, background: `linear-gradient(90deg, var(--so-${side}-n1), ${S.bar})` }} />
-            <span style={{ width: `${100 - build}%`, background: `repeating-linear-gradient(135deg, ${h1} 0 5px, ${h2} 5px 10px)` }} />
+          <div className="tp-comp-bar tp2-flow" aria-hidden="true">
+            {build > 0 && <span style={{ width: `${build}%`, background: `linear-gradient(180deg, rgba(255,255,255,.32), rgba(255,255,255,0) 55%), linear-gradient(90deg, var(--so-${side}-n1), ${S.bar})` }} />}
+            {build < 100 && <span className="hollow" style={{ width: `${100 - build}%` }} />}
           </div>
         </>
       )}
       <div className="oic-strip num">
         {cell("Build-up", d.buildup, <i className="oic-dot" style={{ "--mk": S.bar }} />)}
-        {cell("Unwinding", d.unwinding, <i className="oic-dot ghost" style={ghost} />)}
+        {cell("Unwinding", d.unwinding, <i className="oic-dot hollow" style={{ "--mk": S.bar }} />)}
         {cell("Net", d.net, null, " net")}
         {cell("Change", change, null, "", { color: S.text })}
       </div>
@@ -215,55 +228,70 @@ export function OiChangeCard({ side, d, name, focus, showGross }) {
 /* put / call = { total, pct } ; pct = change since the previous close */
 
 export function OiDistribution({ name, put, call, pcr }) {
-  const [hot, setHot] = useState(null);
+  const [hot, setHot] = useState(null), id = useId();
   const total = put.total + call.total, share = total > 0 ? put.total / total : 0;
-  const W = 340, H = 220, cx = 170, cy = 110, R = 68, SW = 32, len = 2 * Math.PI * R;
-  const gap = put.total > 0 && call.total > 0 ? 3 : 0;
+  const W = 340, H = 232, cx = W / 2, cy = H / 2, R = 78, SW = 25, len = 2 * Math.PI * R;
+  const both = put.total > 0 && call.total > 0;
   const segs = [
     { ...SIDES.put, key: "put", title: "Bulls Total OI", val: put.total, share, start: 0 },
     { ...SIDES.call, key: "call", title: "Bears Total OI", val: call.total, share: total > 0 ? 1 - share : 0, start: share },
-  ];
+  ].map((s) => {
+    // Round ends reach half a stroke past the dash, so the dash is that much shorter; if one share is too small for them both stay square
+    const round = both && len * Math.min(share, 1 - share) > SW + 8, cut = round ? SW + 5 : both ? 5 : 0;
+    return { ...s, cap: round ? "round" : "butt", dash: Math.max(1, len * s.share - cut), off: s.start * len + cut / 2 };
+  });
   const on = segs.find((s) => s.key === hot);
   const mid = fmtOI(on ? on.val : total);
-  // PUT OI up is bullish (green), CALL OI up is bearish (red)
-  const good = { put: put.pct >= 0, call: call.pct < 0 };
   return (
     <>
       <div className="oic-dist-panel">
-        <div className="tp-legend">{segs.map((s) => <span key={s.key}><i style={{ "--c": s.line }} />{s.title}</span>)}</div>
+        <div className="tp-legend">{segs.map((s) => <span key={s.key}><i style={{ "--c": s.bar }} />{s.title}</span>)}</div>
         <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${name}: PUT OI ${fmtOI(put.total)} versus CALL OI ${fmtOI(call.total)}`} onMouseLeave={() => setHot(null)}>
-          <circle cx={cx} cy={cy} r={R} fill="none" stroke="var(--so-line)" strokeWidth={SW} />
+          <defs>
+            {segs.map((s) => (
+              <linearGradient key={s.key} id={`${id}${s.key}`} gradientUnits="userSpaceOnUse" x1={cx} y1={cy - R - SW / 2} x2={cx} y2={cy + R + SW / 2}>
+                <stop offset="0" stopColor={s.bar} /><stop offset="1" stopColor={`var(--so-${s.key}-n1)`} />
+              </linearGradient>
+            ))}
+          </defs>
+          <circle cx={cx} cy={cy} r={R} fill="none" stroke="var(--so-line)" strokeOpacity="0.7" strokeWidth={SW + 6} />
+          <circle cx={cx} cy={cy} r={R - SW / 2 - 9} fill="none" stroke={MUTE} strokeOpacity="0.45" strokeWidth="4" strokeDasharray="1 5.6" />
           {segs.map((s) => s.share > 0 && (
-            <circle key={s.key} className="oic-arc" cx={cx} cy={cy} r={R} fill="none" stroke={s.line} strokeWidth={hot === s.key ? SW + 6 : SW}
-              strokeDasharray={`${Math.max(0, len * s.share - gap)} ${len}`} strokeDashoffset={-(s.start * len + gap / 2)}
-              transform={`translate(${2 * cx} 0) scale(-1 1) rotate(-90 ${cx} ${cy})`} opacity={hot && hot !== s.key ? 0.5 : 1} onMouseEnter={() => setHot(s.key)} />
+            <circle key={s.key} className="oic-arc" cx={cx} cy={cy} r={R} fill="none" stroke={`url(#${id}${s.key})`} strokeWidth={hot === s.key ? SW + 5 : SW} strokeLinecap={s.cap}
+              strokeDasharray={`${s.dash} ${len}`} strokeDashoffset={-s.off}
+              transform={`translate(${2 * cx} 0) scale(-1 1) rotate(-90 ${cx} ${cy})`} opacity={hot && hot !== s.key ? 0.45 : 1} onMouseEnter={() => setHot(s.key)} />
           ))}
           {segs.map((s) => {
             if (!(s.share > 0)) return null;
             const th = (s.start + s.share / 2) * 2 * Math.PI, sx = -Math.sin(th), sy = -Math.cos(th), dir = sx >= 0 ? 1 : -1; // mirrored: PUT is on the left
-            const r1 = R + SW / 2 + 3, r2 = r1 + 12, px = cx + r2 * sx, py = cy + r2 * sy;
+            const r1 = R + SW / 2 + 5, r2 = r1 + 9, px = cx + r2 * sx, py = cy + r2 * sy;
             return (
               <g key={s.key} pointerEvents="none">
-                <polyline fill="none" stroke={s.line} strokeOpacity="0.7" points={`${cx + r1 * sx},${cy + r1 * sy} ${px},${py} ${px + dir * 12},${py}`} />
-                <text x={px + dir * 17} y={py + 4} fontSize="12" fontWeight="600" fill={INK} textAnchor={dir > 0 ? "start" : "end"}>{(s.share * 100).toFixed(2)}%</text>
+                <polyline fill="none" stroke={s.bar} strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" points={`${cx + r1 * sx},${cy + r1 * sy} ${px},${py} ${px + dir * 10},${py}`} />
+                <text x={px + dir * 14} y={py + 5} fontSize="14.5" fontWeight="800" fill={INK} textAnchor={dir > 0 ? "start" : "end"}>{(s.share * 100).toFixed(2)}%</text>
               </g>
             );
           })}
-          <text x={cx} y={cy - 6} textAnchor="middle" fontSize="11.5" fill={MUTE}>{on ? on.title : "Total OI"}</text>
-          <text x={cx} y={cy + 16} textAnchor="middle" fontSize={mid.length > 9 ? 14 : 17} fontWeight="800" fill={on ? on.text : INK}><title>{fullOI(on ? on.val : total)}</title>{mid}</text>
+          <text x={cx} y={cy - 9} textAnchor="middle" fontSize="12" fontWeight="600" fill={MUTE}>{on ? on.title : "Total OI"}</text>
+          <text x={cx} y={cy + 16} textAnchor="middle" fontSize={mid.length > 9 ? 17 : 22} fontWeight="800" letterSpacing="-0.4" fill={on ? on.text : INK}><title>{fullOI(on ? on.val : total)}</title>{mid}</text>
         </svg>
-        {pcr != null && <div className="oic-lbl num">PCR {pcr.toFixed(2)}</div>}
       </div>
       <div className="oic-tots num">
         {[["put", "Total Bulls OI", put], ["call", "Total Bears OI", call]].map(([k, title, s]) => (
-          <div key={k}>
+          <div key={k} className={k}>
             <h3 style={{ color: SIDES[k].text }}>{title}</h3>
             <small>{SIDES[k].name} OI</small>
-            <span className={`oic-pill ${k}`} title={fullOI(s.total)}>{fmtOI(s.total)}</span>
-            {s.pct != null && <span className="oic-chg" style={{ background: good[k] ? SIDES.put.chip : SIDES.call.chip }}>{arrow(s.pct)} {fmtPct(s.pct, 2)}</span>}
+            <b className="oic-tot-v" style={{ color: SIDES[k].text }} title={fullOI(s.total)}>{fmtOI(s.total)}</b>
+            {s.pct != null && <span className="oic-chg" style={{ background: SIDES[k].chip }}>{arrow(s.pct)} {fmtPct(s.pct, 2)}</span>}
           </div>
         ))}
       </div>
+      {pcr != null && (
+        <div className="oic-pcr num">
+          <div><span>PCR</span><b>{pcr.toFixed(2)}</b></div>
+          <p aria-hidden="true"><i style={{ left: `${(Math.min(pcr, 2) / 2) * 100}%` }} /></p>
+        </div>
+      )}
     </>
   );
 }
