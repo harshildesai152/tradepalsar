@@ -2562,15 +2562,36 @@ function verdict(s) {
   return ["Normal", "mute", "Nothing unusual"];
 }
 
+/* The change axis fits the usual moves. A stock far beyond the rest (a crash, a results day) would press all the others
+   into one thin strip, so past 8% it gets its own row at the edge, with its real change: up to 3 rows a side. */
+function splitFar(pts) {
+  const size = (p) => Math.abs(p.change), list = [...pts].sort((a, b) => size(b) - size(a)), rows = { up: 0, dn: 0 };
+  let n = 0;
+  while (n < Math.floor(pts.length / 2) && size(list[n]) > 8 && rows[dir(list[n].change)] < 3) rows[dir(list[n++].change)]++;
+  const Y = Math.max(2, Math.ceil(Math.max(...list.slice(n).map(size), 1) + 0.3));
+  return { Y, far: list.slice(0, n).filter((p) => size(p) > Y) };
+}
+// axis labels in order of importance: one that would touch a more important one is left out
+const fitLabels = (list, room) => list.reduce((a, t) => (a.every((o) => Math.abs(o.at - t.at) >= (o.len + t.len) / 2 + room) ? [...a, t] : a), []).map((t) => t.v);
+
 function Scatter({ pts, act, setAct, onPick }) {
   const ref = useRef(null);
   const w = useWidth(ref);
   const hov = act;
-  const H = 340, ml = 50, mr = 14, mt = 14, mb = 42;
-  const X = 3.6, Y = Math.max(2, Math.ceil(Math.max(...pts.map((p) => Math.abs(p.change)), 1) + 0.3));
+  const H = 340, ml = 50, mr = 14, mt = 28, mb = 42;      // the zone names stand above the plot, clear of the dots
+  const X = 3.6, { Y, far } = splitFar(pts);
   const plotW = Math.max(w - ml - mr, 120);
   const sx = (v) => ml + (v / X) * plotW;
-  const sy = (v) => mt + ((Y - v) / (2 * Y)) * (H - mt - mb);
+  // the rows of the far stocks, the farthest one at the very edge; y0 to y1 is left for the axis
+  const ROW = 18, up = far.filter((p) => p.change >= 0), dn = far.filter((p) => p.change < 0);
+  const strip = (list) => (list.length ? list.length * ROW + 8 : 0);
+  const y0 = mt + strip(up), y1 = H - mb - strip(dn);
+  const sy = (v) => y0 + ((Y - v) / (2 * Y)) * (y1 - y0);
+  const yOf = (p) => (up.includes(p) ? mt + ROW * (up.indexOf(p) + 0.5) : dn.includes(p) ? H - mb - ROW * (dn.indexOf(p) + 0.5) : sy(p.change));
+  const xOf = (p) => sx(Math.min(p.vol, X - 0.11));
+  const over = pts.some((p) => p.vol >= X);
+  const yLab = fitLabels([Y, -Y, 1, -1, 0].map((v) => ({ v, at: sy(v), len: 8 })), 3);
+  const xLab = fitLabels([0.8, 1.5, ...(over ? [X] : []), 0, 2, 1, 3].map((v) => (v === X ? { v, at: sx(X - 0.025) - 16, len: 32 } : { v, at: sx(v), len: `${v}×`.length * 6.3 })), 4);
   const h = hov ? pts.find((p) => p.symbol === hov) : null;
   return (
     <div ref={ref} className="t-chart" style={{ position: "relative" }}>
@@ -2583,26 +2604,40 @@ function Scatter({ pts, act, setAct, onPick }) {
           {[-Y, -1, 0, 1, Y].filter((v, i, a) => a.indexOf(v) === i).map((v) => (
             <g key={v}>
               <line x1={ml} x2={w - mr} y1={sy(v)} y2={sy(v)} stroke={v === 0 ? "var(--axis)" : "var(--grid)"} strokeDasharray={v === 0 ? "" : "2 5"} />
-              <text x={ml - 8} y={sy(v)} textAnchor="end" dominantBaseline="middle" className="t-svg-n">{sign(v)}{Math.abs(v)}%</text>
+              {yLab.includes(v) && <text x={ml - 8} y={sy(v)} textAnchor="end" dominantBaseline="middle" className="t-svg-n">{sign(v)}{Math.abs(v)}%</text>}
             </g>
           ))}
           {[0, 0.8, 1, 1.5, 2, 3].map((v) => (
             <g key={v}>
               {(v === 0.8 || v === 1.5) && <line x1={sx(v)} x2={sx(v)} y1={mt} y2={H - mb} stroke="var(--axis)" strokeDasharray="3 4" />}
-              <text x={sx(v)} y={H - mb + 16} textAnchor="middle" className="t-svg-n">{v}×</text>
+              {xLab.includes(v) && <text x={sx(v)} y={H - mb + 16} textAnchor="middle" className="t-svg-n">{v}×</text>}
             </g>
           ))}
-          {pts.some((p) => p.vol >= X) && (
+          {over && (
             <g>
               <line x1={sx(X - 0.22)} x2={sx(X - 0.22)} y1={mt} y2={H - mb} stroke="var(--axis)" strokeDasharray="2 4" />
               <text x={sx(X - 0.025)} y={H - mb + 16} textAnchor="end" className="t-svg-n">{X}×+</text>
             </g>
           )}
-          <text x={sx(0.4)} y={mt + 14} textAnchor="middle" className="t-svg-z" fill="var(--warn)">Weak volume</text>
-          <text x={sx((1.5 + X) / 2)} y={mt + 14} textAnchor="middle" className="t-svg-z" fill="var(--up)">Confirmed</text>
+          <text x={sx(0.4)} y={17} textAnchor="middle" className="t-svg-z" fill="var(--warn)">{sx(0.8) - ml < 86 ? "Weak" : "Weak volume"}</text>
+          <text x={sx((1.5 + X) / 2)} y={17} textAnchor="middle" className="t-svg-z" fill="var(--up)">Confirmed</text>
+          {[[up, y0 - 5], [dn, y1 + 3]].map(([list, y]) => list.length > 0 && (
+            <g key={y}>
+              <path d={`M${ml} ${y}${"l3 3l3 -3".repeat(Math.floor(plotW / 6))}`} fill="none" stroke="var(--axis)" strokeWidth="1" />
+              {list.map((p) => {
+                const right = xOf(p) < ml + plotW / 2;
+                return (
+                  <g key={p.symbol}>
+                    <text x={ml - 8} y={yOf(p)} textAnchor="end" dominantBaseline="middle" className={`t-svg-n t-svg-far is-${dir(p.change)}`}>{pct(p.change, 1)}</text>
+                    <text x={xOf(p) + (right ? 11 : -11)} y={yOf(p)} textAnchor={right ? "start" : "end"} dominantBaseline="middle" className="t-svg-f">{p.symbol}</text>
+                  </g>
+                );
+              })}
+            </g>
+          ))}
           <text x={ml + plotW / 2} y={H - 4} textAnchor="middle" className="t-svg-l">Volume compared with a normal day</text>
           {pts.map((p) => (
-            <circle key={p.symbol} cx={sx(Math.min(p.vol, X - 0.11))} cy={sy(p.change)} r={hov === p.symbol ? 7 : 5}
+            <circle key={p.symbol} cx={xOf(p)} cy={yOf(p)} r={hov === p.symbol ? 7 : 5}
               fill={p.change >= 0 ? "var(--up)" : "var(--dn)"} opacity={hov && hov !== p.symbol ? 0.35 : 0.85} stroke="var(--panel)" strokeWidth="1.5"
               aria-hidden="true" style={{ cursor: "pointer" }}
               onMouseEnter={() => setAct(p.symbol)} onMouseLeave={() => setAct(null)}
@@ -2611,7 +2646,7 @@ function Scatter({ pts, act, setAct, onPick }) {
         </svg>
       )}
       {h && (
-        <div className="t-tip" style={{ left: clamp(sx(Math.min(h.vol, X)), 90, Math.max(w - 90, 90)), top: Math.max(sy(h.change) - 76, 4) }}>
+        <div className="t-tip" style={{ left: clamp(xOf(h), 90, Math.max(w - 90, 90)), width: "max-content", ...(yOf(h) < 114 ? { top: yOf(h) + 13 } : { top: yOf(h) - 13, transform: "translate(-50%,-100%)" }) }}>
           <b><Named symbol={h.symbol} size="sm" /></b>
           <span>{h.sector}</span>
           <span className={`t-n is-${dir(h.change)}`}>{pct(h.change)}</span>
@@ -2747,7 +2782,7 @@ function Volume() {
           </div>
         ))}
       </div>
-      <Learn>Volume is how much traded compared with a normal day. A move of 1% or more on 1.5 times normal volume or higher shows real participation. The same move on under 0.8 times can fade quickly, so treat it with care. Select a dot or a row to make that stock's sector your focus. Hover a row to find its dot.</Learn>
+      <Learn>Volume is how much traded compared with a normal day. A move of 1% or more on 1.5 times normal volume or higher shows real participation. The same move on under 0.8 times can fade quickly, so treat it with care. Select a dot or a row to make that stock's sector your focus. Hover a row to find its dot. A stock that moves far more than the others gets its own row at the edge of the chart, with its real change.</Learn>
     </>
   );
 }
@@ -3467,6 +3502,8 @@ const CSS = `
 .t-svg-n{font:500 10.5px 'JetBrains Mono',monospace;fill:var(--muted)}
 .t-svg-v{font:700 11px 'JetBrains Mono',monospace}
 .t-svg-l{font:500 11.5px 'Sora',sans-serif;fill:var(--muted)}
+.t-svg-far{font-weight:700}.t-svg-far.is-up{fill:var(--up)}.t-svg-far.is-dn{fill:var(--dn)}
+.t-svg-f{font:700 11px 'Sora',sans-serif;fill:var(--ink);stroke:var(--panel);stroke-width:3px;stroke-linejoin:round;paint-order:stroke;pointer-events:none}
 .t-svg-d{font:500 11.5px 'Sora',sans-serif;fill:var(--ink)}
 .t-svg-z{font:700 12px 'Sora',sans-serif}
 .t-gauge{width:100%;max-width:260px}.t-gauge-v{font:700 28px 'JetBrains Mono',monospace}
