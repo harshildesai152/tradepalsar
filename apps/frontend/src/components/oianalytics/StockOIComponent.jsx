@@ -339,7 +339,7 @@ export default function StockOI() {
   let notice = null;
   if (status === "ok" && viewLive && dataEnd != null) {
     if (points.length <= 1) notice = `Only one OI reading is stored so far (${t12(dataEnd)} IST). Changes and charts fill in from the next one${um?.focus ? " (about 1 minute)" : ""}.`;
-    else if (lagMin > (um?.focus ? 8 : 3 * (um?.sweepMinutes || 5))) notice = `The newest OI reading of ${req.symbol} is from ${t12(dataEnd)} IST (${lagMin} min ago). The data feed is running behind; this page updates by itself when new data arrives.`;
+    else if (istMinutes() <= FINAL_BY_MIN && lagMin > (um?.focus ? 8 : 3 * (um?.sweepMinutes || 5))) notice = `The newest OI reading of ${req.symbol} is from ${t12(dataEnd)} IST (${lagMin} min ago). The data feed is running behind; this page updates by itself when new data arrives.`;
   }
   const past = range.to < sessionEnd(viewLive, dataEnd); // an earlier time was picked: not live, even on a trading day
   const asOf = data?.asOf ? `${t12(minuteOf(data.asOf))} IST` : "n/a";
