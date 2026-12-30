@@ -1,7 +1,7 @@
 "use client";
 
 import React, { memo, useState } from "react";
-import { Icon, fmtOI, polar } from "./ui";
+import { fmtOI, polar } from "./ui";
 
 function CallPutDonut({ t }) {
   const [hov, setHov] = useState(null);
@@ -178,14 +178,12 @@ export const MarketSnapshot = memo(function MarketSnapshot({ totals }) {
       <div className="div-card">
         <div className="snap-h">
           <b>Call vs Put OI</b>
-          <span className="muted"><Icon name="info" size={15} /></span>
         </div>
         <CallPutDonut t={t} />
       </div>
       <div className="div-card">
         <div className="snap-h">
           <b>Market Sentiment</b>
-          <span className="muted"><Icon name="info" size={15} /></span>
         </div>
         <SentimentDials pcr={Number(t.pcr) || 0} prevPcr={t.prev_pcr == null ? NaN : Number(t.prev_pcr)}
           delta={t.pcr_change == null ? NaN : Number(t.pcr_change)} />
