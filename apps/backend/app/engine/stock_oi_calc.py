@@ -152,6 +152,23 @@ def _t(row: dict) -> time:
     return row["bucket"].astimezone(IST).time()
 
 
+PRICE_HOLD = timedelta(minutes=20)
+
+
+def last_price(rows: list[dict], key: str) -> float:
+    """The price ("spot" or "fut") at the last of `rows`; 0.0 when it is unknown.
+
+    A minute rebuilt from the exchange's OI history has no price when nothing traded in
+    it: the shares stop at 15:30, their options go on until 15:45. The last price still
+    stands then, so the newest one of the 20 minutes before is taken."""
+    for r in reversed(rows):
+        if rows[-1]["bucket"] - r["bucket"] > PRICE_HOLD:
+            break
+        if (r.get(key) or 0) > 0:
+            return float(r[key])
+    return 0.0
+
+
 def previous_close(rows: list[dict], key: str) -> float | None:
     """Previous-session close of the stock ("spot_prev") or its future ("fut_prev").
 

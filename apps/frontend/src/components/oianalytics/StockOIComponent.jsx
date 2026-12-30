@@ -7,7 +7,7 @@ import { latestTradingDate } from "@/lib/market";
 import { OiChangeCard, OiDistribution, OiMovement, SIDES, fmtPct, pcOf } from "./OiCards";
 import OiOverview, { seriesNote } from "./OiOverview";
 import { OiExpiryPicker, OiTimeline, expiryItem } from "./OiControls";
-import { CLOSE_MIN, FINAL_BY_MIN, FULL, OPEN_MIN, hhmm, istISO, istMinutes, minuteOf, resolveRange, sessionEnd, t12, toMin } from "./oiSession";
+import { CLOSE_MIN, FINAL_BY_MIN, FULL, OPEN_MIN, hhmm, istISO, istMinutes, minuteOf, newestPrice, resolveRange, sessionEnd, t12, toMin } from "./oiSession";
 import "./stockOi.css";
 
 /* ==========================================================================
@@ -323,7 +323,7 @@ export default function StockOI() {
 
   // Day move of the stock price against the previous close, from the same readings as the overview
   const prev = series.series?.prevClose ?? null;
-  const dayChg = lastPt?.price != null && prev.price > 0 ? (lastPt.price / prev.price - 1) * 100 : null;
+  const lastPx = newestPrice(series.series?.points, "price"), dayChg = lastPx != null && prev?.price > 0 ? (lastPx / prev.price - 1) * 100 : null;
   const det = useMemo(() => {
     if (!data) return null;
     // the previous-day OI also comes with the series; used when the cards' answer has none

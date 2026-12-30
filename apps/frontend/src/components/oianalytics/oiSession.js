@@ -52,3 +52,10 @@ export function resolveRange(sel, live, dataEnd) {
   const from = Math.max(OPEN_MIN, Math.min(sel.from, end - 1));
   return { from, to: Math.max(from + 1, sel.to == null ? end : Math.min(sel.to, end)) };
 }
+
+// The price at the newest reading (k: "price" or "fut"). A minute without a trade has none, as after 15:30 when the
+// shares have stopped but their options go on: then the last price stands, at most 20 minutes old.
+export function newestPrice(rows, k) {
+  const last = rows?.[rows.length - 1];
+  return last ? last[k] ?? rows.findLast((r) => r[k] != null && last.m - r.m <= 20)?.[k] ?? null : null;
+}

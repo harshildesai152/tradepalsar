@@ -1493,6 +1493,8 @@ class AngelOneDataSource:
         """
         from datetime import datetime as _dt
 
+        from app.services.stock_oi_ingest import CLOSE_MINUTE, OPEN_MINUTE
+
         await self._ensure_stock_option_index()
         if not self._instruments:
             await self.load_instruments()
@@ -1504,7 +1506,7 @@ class AngelOneDataSource:
             expiry = _dt.strptime(str(chain.get("expiry", "")).upper(), "%d%b%Y").date()
         except (ValueError, TypeError):
             expiry = None
-        to_minute = max(9 * 60 + 15, min(int(to_minute), 15 * 60 + 30))
+        to_minute = max(OPEN_MINUTE, min(int(to_minute), CLOSE_MINUTE))
         frm = f"{day.isoformat()} 09:15"
         to = f"{day.isoformat()} {to_minute // 60:02d}:{to_minute % 60:02d}"
 

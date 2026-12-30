@@ -32,6 +32,7 @@ from app.engine.stock_oi_calc import (
     SESSION_CLOSE,
     SESSION_OPEN,
     buckets_needing_strikes,
+    last_price,
     previous_close,
     range_summary,
     resolve_baseline,
@@ -243,7 +244,7 @@ async def get_stock_oi(
             "call": empty_side, "put": empty_side, "pcr": None,
             "snapshots": len(rows), "updateMode": update_mode,
         }
-    last = [r for r in rows if r["bucket"] <= summ["as_of"]][-1]
+    upto = [r for r in rows if r["bucket"] <= summ["as_of"]]
     return {
         "selectedStock": sym,
         "tradeDate": trade_date.isoformat(),  # may differ from ?date= after the no-data fallback
@@ -255,9 +256,9 @@ async def get_stock_oi(
         "call": summ["call"],
         "put": summ["put"],
         "pcr": summ["pcr"],
-        "spot": last.get("spot") or None,
+        "spot": last_price(upto, "spot") or None,
         "spotPrevClose": previous_close(rows, "spot_prev"),
-        "fut": last.get("fut") or None,
+        "fut": last_price(upto, "fut") or None,
         "futPrevClose": previous_close(rows, "fut_prev"),
         "snapshots": len(rows),
         "updateMode": update_mode,

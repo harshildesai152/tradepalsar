@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { SIDES, arrow, fmtOI, fmtPct, fullOI, gapPath, useBox } from "./OiCards";
-import { OPEN_MIN, hhmm, toMin } from "./oiSession";
+import { OPEN_MIN, hhmm, newestPrice, toMin } from "./oiSession";
 
 /* ==========================================================================
    STOCK OI OVERVIEW: the whole session of one stock on one time axis.
@@ -111,7 +111,7 @@ function Session({ s }) {
   const [off, setOff] = useState({});  // lines the user switched off
   const rows = s.points, prev = s.prevClose, last = rows[rows.length - 1];
   const hasFut = rows.some((r) => r.fut != null);
-  const price = (k) => last[k] ?? rows.findLast((r) => r[k] != null && last.m - r.m <= 10)?.[k] ?? null; // newest price, at most 10 minutes old
+  const price = (k) => newestPrice(rows, k);
   const sector = s.sector, hasSec = Boolean(sector) && rows.some((r) => r.sec != null);
   // Without a stored previous close the change is measured from the day's first reading, and the OI cards say so.
   const oiNote = (k) => (s.baselineSource === "first_snapshot" || prev[k] == null ? "Since first reading" : null);

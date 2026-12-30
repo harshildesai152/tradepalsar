@@ -21,6 +21,7 @@ from app.core.sector_map import sector_names
 from app.engine.stock_oi_calc import (
     IST,
     SESSION_OPEN,
+    last_price,
     previous_close,
     resolve_baseline,
     side_total,
@@ -123,7 +124,8 @@ def build_metrics(
         window = [r for r in upto if t_from <= _ist_t(r["bucket"])]
         end_row = upto[-1]
         w = 1.0  # OI is summed in shares; price only weights the sector price change below
-        px = end_row.get("spot") or end_row.get("fut") or 0.0
+        spot = last_price(upto, "spot")
+        px = spot or last_price(upto, "fut")
         prev, source = resolve_baseline(bases.get(sym), srows)
         start_row = None
         if t_from <= SESSION_OPEN:
@@ -149,12 +151,11 @@ def build_metrics(
             S[f"{key}Unwinding"] += w * u
             S[f"{key}Cur"] += w * (p_tot + b + u)
 
-        spot = end_row.get("spot") or 0.0
         # The price move must cover the SAME window as the OI change, or the bias
         # compares a 15-minute OI move against a whole day of price. Mid-session
         # ranges price off the last snapshot before the range; a range that starts
         # at (or before) the open prices off the previous close, as it always did.
-        spot_base = (start_row.get("spot") or 0.0) if start_row is not None else (previous_close(srows, "spot_prev") or 0.0)
+        spot_base = last_price(before, "spot") if start_row is not None else (previous_close(srows, "spot_prev") or 0.0)
         if px <= 0:
             excluded.append(sym)  # OI still counted; no price for the sector price change
         if spot > 0 and spot_base > 0:
