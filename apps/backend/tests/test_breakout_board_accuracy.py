@@ -253,7 +253,8 @@ def test_board_status_reports_delay_only_while_trading():
     live = payloads.board_status(o, at(10, 31, 30))
     assert (live["phase"], live["delay_s"], live["judged"], live["tracked"]) == ("open", 150, 0, 1)
     assert live["as_of"] == "2026-12-23T10:29:00+05:30"
-    assert payloads.board_status(o, at(15, 20))["phase"] == "auction"
+    assert payloads.board_status(o, at(15, 20))["phase"] == "open"
+    assert payloads.board_status(o, at(15, 35))["phase"] == "auction"
     closed = payloads.board_status(o, at(17, 0))
     assert (closed["phase"], closed["delay_s"]) == ("closed", None)
     saturday = payloads.board_status(o, at(11, 0, day=date(2026, 12, 26)))

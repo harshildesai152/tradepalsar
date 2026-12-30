@@ -96,8 +96,8 @@ def test_live_snapshot_continues_the_series_and_keeps_membership():
 def test_session_phases_follow_the_closing_auction():
     from app.engine.sector_flux import session_phase
 
-    got = [session_phase(_t(h, m)) for h, m in ((9, 14), (9, 15), (15, 14), (15, 15), (15, 34), (15, 35))]
-    assert got == ["pre", "open", "open", "auction", "auction", "closed"]
+    got = [session_phase(_t(h, m)) for h, m in ((9, 14), (9, 15), (15, 15), (15, 29), (15, 30), (15, 44), (15, 45))]
+    assert got == ["pre", "open", "open", "open", "auction", "auction", "closed"]
 
 
 def test_closing_price_is_the_auction_price_unless_it_is_broken():
@@ -180,8 +180,9 @@ def flux_app(tmp_path, monkeypatch):
     asyncio.run(seed())
     monkeypatch.setattr(dash, "get_sessionmaker", lambda: sm)
     monkeypatch.setattr(repository, "get_sessionmaker", lambda: sm)
-    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED"):
+    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED", "_SF_CLOSE"):
         monkeypatch.setattr(dash, name, {})
+    monkeypatch.setattr(dash, "_SF_CLOSE_LOGGED", set())
     monkeypatch.setattr(dash, "_SF_LOCK", None)
     monkeypatch.setattr(dash, "_SF_REFRESH", None)
 
@@ -208,7 +209,7 @@ def flux_app(tmp_path, monkeypatch):
 
 
 def _restart(f):
-    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED"):
+    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED", "_SF_CLOSE"):
         getattr(f.dash, name).clear()
 
 
@@ -248,8 +249,80 @@ def test_a_quote_after_the_auction_never_becomes_the_base(flux_app):
     flux_app.clock["now"] = _t(15, 36)
     flux_app.quotes["AAA"]["close"] = 104.0       # the field now holds today's close
     live = flux_app.client.get("/api/sector-flux/live").json()
-    assert live["live"] and live["slot"] == 75 and live["phase"] == "closed"
+    assert live["live"] and live["slot"] == 75 and live["phase"] == "auction"
     assert live["stocks"]["AAA"]["change"] == 4.0          # vs 100.0, yesterday's auction price
+
+
+def test_the_official_close_is_the_days_last_reading():
+    """The auction's price replaces the last trade before it: in the 15:30 slot only."""
+    rows = [("AAA", _t(9, 15), 100, 101, 5), ("AAA", _t(15, 29), 110, 110, 5), ("AAA", _t(15, 31), 110, 110, 0),
+            ("BBB", _t(9, 15), 200, 202, 5), ("BBB", _t(15, 29), 204, 204, 5),
+            ("CCC", _t(15, 29), 50, 50, 5)]
+    prev, sec = {"AAA": 100.0, "BBB": 200.0, "CCC": 50.0}, {"AAA": "IT", "BBB": "IT", "CCC": "AUTO"}
+    old = build_sector_flux(rows, prev, sec)
+    new = build_sector_flux(rows, prev, sec, day_close={"AAA": 111.0, "BBB": 203.0, "CCC": 80.0, "ZZZ": 1.0})
+    get = lambda out, s: next(x for lst in out["stocks"].values() for x in lst if x["symbol"] == s)  # noqa: E731
+    it = lambda out: next(s for s in out["sectors"] if s["name"] == "IT")["series"]  # noqa: E731
+    assert get(new, "AAA")["ltp"][-1] == 111.0 and get(new, "AAA")["change"][-1] == 11.0
+    assert get(new, "BBB")["ltp"][-1] == 203.0 and get(new, "BBB")["change"][-1] == 1.5
+    assert get(new, "CCC")["ltp"][-1] == 50.0                  # 60% away: a broken price, not a close
+    assert it(old)[-1] == 6.0 and it(new)[-1] == 6.25
+    assert it(old)[:75] == it(new)[:75] and get(old, "AAA")["volume"] == get(new, "AAA")["volume"]
+
+
+class _Broker:
+    """fetch_contract_quotes with a last trade of our choosing."""
+    def __init__(self, ltp, at):
+        self.ltp, self.at, self.calls = ltp, at, 0
+
+    async def fetch_contract_quotes(self, refs):
+        self.calls += 1
+        return {r: {"ltp": self.ltp, "at": self.at} for r in refs}
+
+
+def test_the_close_is_taken_after_the_auction_and_reaches_the_page(flux_app, caplog):
+    import asyncio
+    import logging
+
+    from app.services.day_close import DayClose
+
+    stocks = [SimpleNamespace(symbol="AAA", token="11")]
+    taker, step = DayClose(), lambda b, h, m: asyncio.run(taker.step(b, stocks, _t(h, m)))
+    flux_app.client.get("/api/sector-flux")                          # in market hours: the base is saved
+    flux_app.clock["now"] = _t(15, 47)
+    flux_app.dash._SF_RESP.clear()
+    before = flux_app.client.get("/api/sector-flux").json()
+    assert before["phase"] == "closed" and before["stocks"]["IT"][0]["ltp"][-1] == 103
+
+    early = _Broker(103.5, _t(15, 29))
+    assert step(early, 15, 40) is None and early.calls == 0          # the auction is still on
+    assert step(early, 15, 46) is None and early.calls == 1          # last trade is from before it: not a close
+    assert step(early, 15, 48) is None and early.calls == 1          # and not asked again every minute
+    broker = _Broker(104.0, _t(15, 41))
+    closes = step(broker, 15, 51)
+    assert closes == {"AAA": 104.0}
+    assert step(broker, 15, 55) is None and step(broker, 16, 5) == {"AAA": 104.0} and broker.calls == 2
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(flux_app.dash.show_day_close(flux_app.app, _t(15, 51).date(), closes))
+    st = flux_app.client.get("/api/sector-flux").json()["stocks"]["IT"][0]
+    assert st["ltp"][-1] == 104.0 and st["prev_close"] == 100.4 and st["change"][-1] == 3.59
+    assert "changed 1 of 1 stocks" in caplog.text and "IT +2.59 > +3.59" in caplog.text
+
+    _restart(flux_app)                                               # kept over a restart
+    flux_app.clock["now"] = _t(20, 0)
+    assert flux_app.client.get("/api/sector-flux").json()["stocks"]["IT"][0]["ltp"][-1] == 104.0
+
+
+def test_no_close_is_asked_on_a_holiday():
+    import asyncio
+
+    from app.services.day_close import DayClose
+
+    broker = _Broker(1.0, None)
+    sunday = datetime(2026, 12, 6, 16, 0, tzinfo=IST)
+    assert asyncio.run(DayClose().step(broker, [SimpleNamespace(symbol="AAA", token="1")], sunday)) is None
+    assert broker.calls == 0
 
 
 def test_starting_server_says_so_instead_of_an_empty_board(flux_app):

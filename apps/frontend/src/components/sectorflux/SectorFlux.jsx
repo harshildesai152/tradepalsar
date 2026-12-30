@@ -4257,7 +4257,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, f
     : closed ? ["Post-close", "var(--dn)", "The session has closed"]
     : feed && feed.offline ? ["Reconnecting", "var(--warn)", "The server did not answer; showing the last data received"]
     : feed && feed.delayed ? ["Delayed", "var(--warn)", `Newest price: ${clockIST(feed.asOf)}`]
-    : phase === "auction" ? ["Closing auction", "var(--warn)", "Regular trading in F&O stocks ends at 15:15, so prices pause. The auction sets the closing price by 15:35."]
+    : phase === "auction" ? ["Closing auction", "var(--warn)", "Regular trading ends at 15:30, so prices pause. The closing auction sets the official closing price, shown here a few minutes after 15:45."]
     : ["Live", "var(--up)", feed && feed.asOf ? `Newest price: ${clockIST(feed.asOf)}` : "Following the newest reading"];
 
   return (

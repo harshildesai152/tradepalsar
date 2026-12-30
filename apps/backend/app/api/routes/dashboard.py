@@ -704,6 +704,8 @@ _SF_LAST: dict[str, object] = {}
 _SF_DAY: dict[object, tuple] = {}
 _SF_OFFICIAL: dict[object, dict[str, float]] = {}
 _SF_OFFICIAL_SAVED: dict[object, dict[str, float]] = {}
+_SF_CLOSE: dict[object, dict[str, float]] = {}   # per trade_date: the official closing prices
+_SF_CLOSE_LOGGED: set = set()
 _SF_LOCK = None         # asyncio.Lock, created on first use (inside the running loop)
 _SF_REFRESH = None      # the running background refresh, if any
 _SF_FULL_SECONDS = 600.0
@@ -867,10 +869,61 @@ async def _sf_day(db, trade_date) -> tuple:
                 .group_by(Candle1m.start)
             )
         ).all())
+        from app.engine.sector_flux import MAX_CLOSE_GAP
+
+        for sym, px in (await _sf_close(prev_date)).items():
+            if sym in closes and abs(px / closes[sym] - 1) <= MAX_CLOSE_GAP:
+                closes[sym] = px
     _SF_DAY[trade_date] = (closes, avg_volume, curve)
     for k in sorted(_SF_DAY)[:-3]:     # keep the last few sessions only
         _SF_DAY.pop(k, None)
     return _SF_DAY[trade_date]
+
+
+async def _sf_close(trade_date) -> dict[str, float]:
+    """The official closing prices of a finished session; {} when they are not known (yet)."""
+    from app.services import day_close
+
+    closes = _SF_CLOSE.get(trade_date)
+    if closes is None:
+        try:
+            closes = await day_close.load(trade_date)
+        except Exception:
+            logging.getLogger(__name__).exception("sector-flux: official closes unreadable")
+            closes = {}
+        if closes:                                 # none yet: looked up again on the next build
+            _sf_keep_close(trade_date, closes)
+    return closes
+
+
+def _sf_keep_close(trade_date, closes: dict[str, float]) -> None:
+    _SF_CLOSE[trade_date] = closes
+    for k in sorted(_SF_CLOSE)[:-3]:
+        _SF_CLOSE.pop(k, None)
+
+
+async def show_day_close(app, trade_date, closes: dict[str, float]) -> None:
+    """The closing auction's prices are in: rebuild the page's answer with them."""
+    from types import SimpleNamespace
+
+    _sf_keep_close(trade_date, closes)
+    _SF_RESP.pop("latest", None)
+    await _sector_flux_entry(SimpleNamespace(app=app), None)
+
+
+def _sf_log_close(trade_date, before: dict, after: dict) -> None:
+    """One line per session: what the official close changed against our last candle."""
+    def last(out):
+        return {st["symbol"]: st["ltp"][-1] for lst in out["stocks"].values() for st in lst}
+
+    old, new = last(before), last(after)
+    was = {s["name"]: s["series"][-1] for s in before["sectors"]}
+    moved = sorted((s for s in new if old.get(s) and new[s] != old[s]), key=lambda s: -abs(new[s] / old[s] - 1))
+    logging.getLogger(__name__).info(
+        "sector-flux: official close %s changed %d of %d stocks | sector %% before > after: %s | most moved: %s",
+        trade_date, len(moved), len(new),
+        ", ".join(f"{s['name']} {was.get(s['name'], 0):+.2f} > {s['series'][-1]:+.2f}" for s in after["sectors"]),
+        ", ".join(f"{s} {old[s]} > {new[s]}" for s in moved[:8]) or "none")
 
 
 def _sf_quotes(request: Request) -> dict:
@@ -915,10 +968,27 @@ async def _sf_official(request: Request, trade_date, now: datetime, symbols) -> 
             try:
                 await repository.set_system_setting(key, json.dumps(official))
                 await repository.prune_system_settings("sfprev:", days=8)
+                first = not _SF_OFFICIAL_SAVED.get(trade_date)
                 _SF_OFFICIAL_SAVED[trade_date] = dict(official)
+                if first:
+                    await _sf_check_close(trade_date, official)
             except Exception:
                 log.exception("sector-flux: previous closes not saved")
     return official
+
+
+async def _sf_check_close(trade_date, official: dict[str, float]) -> None:
+    """The exchange's previous close is the final word on the closes we took last evening."""
+    from app.core.timeframes import last_trading_day
+
+    prev = last_trading_day(trade_date - timedelta(days=1))
+    ours = await _sf_close(prev)
+    both = [s for s in ours if s in official]
+    off = [s for s in both if abs(ours[s] / official[s] - 1) > 0.0005]
+    if both:
+        logging.getLogger(__name__).info(
+            "sector-flux: our close of %s equals the exchange's on %d of %d stocks%s", prev, len(both) - len(off),
+            len(both), "".join(f"; {s} {ours[s]} vs {official[s]}" for s in off[:5]))
 
 
 def _sf_benchmark(orch) -> dict | None:
@@ -977,6 +1047,8 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
                 _SF_GRID.update({"trade_date": trade_date, "grid": grid, "full_at": _mono.monotonic()})
         prev_close, avg_volume, curve = await _sf_day(db, trade_date)
     official = await _sf_official(request, trade_date, now, sector_of)
+    over = trade_date < today or session_phase(now) == "closed"
+    day_close = await _sf_close(trade_date) if over else {}
 
     phase = session_phase(now) if trade_date == today else "closed"
     benchmark = _sf_benchmark(orch) if trade_date == shown else None
@@ -986,7 +1058,10 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
         # pure CPU: kept off the event loop, JSON and gzip included
         if trade_date == today:
             _sf_top_up(orch, grid, trade_date)
-        out = build_sector_flux(grid, prev_close, sector_of, names, avg_volume, official, curve)
+        out = build_sector_flux(grid, prev_close, sector_of, names, avg_volume, official, curve, day_close)
+        if day_close and trade_date not in _SF_CLOSE_LOGGED:
+            _SF_CLOSE_LOGGED.add(trade_date)
+            _sf_log_close(trade_date, build_sector_flux(grid, prev_close, sector_of, official=official), out)
         body = {
             "trade_date": trade_date.isoformat(),
             "market_closed": phase == "closed",

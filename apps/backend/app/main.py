@@ -2059,6 +2059,13 @@ async def _consume_feed(app: FastAPI) -> None:
 
         app.state.tasks.append(asyncio.create_task(flush_candles()))
 
+        # Sector Scope & Stocks: the closing auction's prices, once it is over.
+        from app.api.routes.dashboard import show_day_close
+        from app.services.day_close import worker as _day_close_worker
+
+        app.state.tasks.append(asyncio.create_task(
+            _day_close_worker(app, lambda day, closes: show_day_close(app, day, closes))))
+
     # Supervised consume loop: a crash in the stream (or a clean end in live
     # mode) must NOT kill this task permanently -- that would leave the app up
     # but serving frozen state forever. Restart with a short delay. Replay is

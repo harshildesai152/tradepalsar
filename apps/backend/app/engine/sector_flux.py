@@ -29,9 +29,10 @@ Sector change = plain average of its stocks' changes at that slot (Part 1:
 Volume ratio  = volume so far / the volume normally done by this time of day
                 (average full-day volume x the market's usual volume curve).
 
-Session (F&O stocks, since 3 Aug 2026): continuous trading 09:15-15:15, then the
-closing auction 15:15-15:35, which sets the official closing price. That price
-prints after 15:30 and lands in the last slot.
+Session (F&O stocks, since 7 Dec 2026): continuous trading 09:15-15:30, then the
+closing auction (orders 15:30-15:40, matched by 15:45), which sets the official
+closing price. The candles end at 15:40, before it: ``day_close`` brings it into the
+last slot (see ``app/services/day_close.py``).
 
 Pure functions only: the route loads the rows, this module does the maths.
 """
@@ -55,9 +56,10 @@ TIMES = [f"{(OPEN_MIN + i * SLOT_MIN) // 60:02d}:{(OPEN_MIN + i * SLOT_MIN) % 60
 
 _IST_OFFSET_MIN = 330          # IST is a fixed UTC+05:30 (no daylight saving)
 
-AUCTION_START = 15 * 60 + 15   # continuous trading in F&O stocks ends, closing auction begins
-AUCTION_END = 15 * 60 + 35     # the closing price is out
-LIVE_END = 15 * 60 + 40        # last minute prices are still accepted (late prints)
+AUCTION_START = 15 * 60 + 30   # continuous trading in F&O stocks ends, closing auction begins
+AUCTION_END = 15 * 60 + 45     # the closing price is out
+LIVE_END = 15 * 60 + 40        # last minute of the candles
+MAX_CLOSE_GAP = 0.05           # an official close further than this from the day's last price is not trusted
 AUCTION_BAND = 0.03            # the auction price is limited to +-3% of its reference price
 MINUTES = LIVE_END - OPEN_MIN + 1
 
@@ -188,6 +190,7 @@ def build_sector_flux(
     avg_volume: dict[str, float] | None = None,
     official: dict[str, float] | None = None,
     curve: list[float] | None = None,
+    day_close: dict[str, float] | None = None,
 ) -> dict:
     """Fold 1-minute candles into the 5-minute grid.
 
@@ -198,11 +201,14 @@ def build_sector_flux(
     names      {symbol: company name} (optional)
     avg_volume {symbol: average full-day volume of recent sessions} (optional)
     curve      ``volume_curve`` of recent sessions (optional; without it no ratio)
+    day_close  {symbol: this session's official closing price} once it is over (optional):
+               the 15:30 reading of the day
 
     Returns {"times", "latest_slot", "sectors": [...], "stocks": {sector: [...]}}.
     Every array runs from slot 0 to ``latest_slot`` inclusive.
     """
     names, avg_volume, official = names or {}, avg_volume or {}, official or {}
+    day_close = day_close or {}
     if isinstance(rows, DayGrid):
         grid = rows
     else:
@@ -230,6 +236,9 @@ def build_sector_flux(
                 o = opens[m]
                 day_open = o if o > 0 and abs(o / mid - 1) <= MAX_POINT_DEV else c
         if slots:
+            end = day_close.get(symbol)
+            if end and end > 0 and abs(end / slots[max(slots)] - 1) <= MAX_CLOSE_GAP:
+                slots[SLOTS - 1] = end
             folded[symbol] = (slots, vols, day_open)
 
     if not folded:
