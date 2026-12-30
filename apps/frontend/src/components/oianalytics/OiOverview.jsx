@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { SIDES, arrow, fmtOI, fmtPct, fullOI, gapPath, useBox } from "./OiCards";
 import { OPEN_MIN, hhmm, newestPrice, toMin } from "./oiSession";
 
 /* ==========================================================================
    STOCK OI OVERVIEW: the whole session of one stock on one time axis.
      1. Cards: stock price, futures, the stock's sector, PUT OI and CALL OI against the previous close
-     2. Two charts under each other, the price (with futures and sector) and the OI: plain lines on a plain
-        background with the 0% line only, a dot and a dashed line at the newest reading, the names below. The pointer moves in both
+     2. Two charts under each other in the full width, the price (with futures and sector) and the OI: plain lines on a
+        plain background with the 0% line only, a dot and a dashed line at the newest reading, the names next to the title.
+        The pointer moves in both. Their height follows the window, so that both fit one screen
      3. How long the day spent in each phase; the phase of a moment stands in the tooltip of the charts
    Everything is % change from the previous close. The phases are calculated by the backend
    (engine/stock_oi_phase.py), and so is the sector: the average change of its F&O stocks (engine/sector_day.py);
@@ -80,6 +81,16 @@ function chartRows(rows) {
   return out[out.length - 1] === last ? out : [...out, last];
 }
 
+/* Height of each chart, so that both fit one screen: the window less the page header (73) and what stands around the
+   charts (197). A tall window has room for the cards above them as well (194). A phone has bars at the top and the bottom. */
+const onResize = (f) => { window.addEventListener("resize", f); return () => window.removeEventListener("resize", f); };
+const useWindowHeight = () => useSyncExternalStore(onResize, () => document.documentElement.clientHeight, () => 800);
+function chartHeight(vh, narrow) {
+  const charts = (vh - 73 - 197) / 2;
+  if (narrow) return Math.round(Math.min(175, Math.max(130, charts - 60)));
+  return Math.round(Math.min(340, Math.max(150, Math.min(charts, 240), charts - 97)));
+}
+
 export default function OiOverview({ st }) {
   return st.series?.points.length ? <Session s={st.series} /> : <div className="oic-note">{seriesNote(st.status)}</div>;
 }
@@ -94,6 +105,8 @@ function Card({ k, title, icon = LINES[k].icon, chg, value, full, children }) {
     </section>
   );
 }
+/* A change in the tooltip: the arrow says which way, the colour is that of the cards */
+const Chg = ({ v, side }) => { const up = v == null ? 0 : Math.sign(Number(v.toFixed(2))); return <em className={up ? side || toneOf(up) : "flat"}>{up ? `${arrow(up)} ` : ""}{fmtPct(v, 2)}</em>; };
 const toneOf = (up) => (up < 0 ? "call" : up > 0 ? "put" : "flat");
 
 /* One figure and its change against `was`, the previous close (for OI without one: the first reading of the day) */
@@ -106,7 +119,7 @@ const Metric = ({ now, was, note, ...card }) => {
 const SectorCard = ({ s }) => <Card k="sec" title="Sector" chg={s.change} value={s.name} />;
 
 function Session({ s }) {
-  const [ref, mw] = useBox();
+  const [ref, mw] = useBox(), vh = useWindowHeight();
   const [at, setAt] = useState(null);  // reading under the pointer: { i, x, id of the chart }
   const [off, setOff] = useState({});  // lines the user switched off
   const rows = s.points, prev = s.prevClose, last = rows[rows.length - 1];
@@ -118,20 +131,21 @@ function Session({ s }) {
   const base = Object.fromEntries(Object.keys(LINES).map((k) => [k, prev[k] ?? rows.find((r) => r[k] != null)?.[k]]));
   const pct = (r, k) => (k === "sec" ? r.sec : r[k] != null && base[k] > 0 ? (r[k] / base[k] - 1) * 100 : null);
 
-  /* ----- geometry: both charts have the same width and time axis ----- */
+  /* ----- geometry: both charts have the same size and time axis ----- */
   const dots = chartRows(rows);
   const known = (k) => dots.filter((r) => pct(r, k) != null), endOf = (k) => known(k).pop(); // a missing price does not cut the line
-  const W = mw || 900, narrow = W < 640, left = narrow ? 42 : 52, right = 18, pw = W - left - right, TOP = 10;
+  const W = mw || 900, narrow = W < 640, h = chartHeight(vh, narrow);
+  const left = narrow ? 42 : 52, right = 18, pw = W - left - right, TOP = 10;
   const x0 = OPEN_MIN, x1 = Math.max(last.m, OPEN_MIN + 15), xs = (m) => left + ((m - x0) / (x1 - x0)) * pw;
   const charts = [
-    { id: "price", title: "Price through the day", keys: ["price", hasFut && "fut", hasSec && "sec"].filter(Boolean), h: narrow ? 160 : 220, n: 4 },
-    { id: "oi", title: "OI through the day", keys: ["put", "call"], h: narrow ? 180 : 250, n: 5 },
+    { id: "price", title: "Price through the day", keys: ["price", hasFut && "fut", hasSec && "sec"].filter(Boolean), n: 4 },
+    { id: "oi", title: "OI through the day", keys: ["put", "call"], n: 5 },
   ];
   charts.forEach((c) => {
     c.on = c.keys.filter((k) => !off[k]);
     const v = [0, ...rows.flatMap((r) => c.on.map((k) => pct(r, k)).filter((q) => q != null))];
     c.ax = niceAxis(Math.min(...v), Math.max(...v), c.n);
-    c.y = (q) => TOP + ((c.ax.hi - q) / (c.ax.hi - c.ax.lo)) * c.h;
+    c.y = (q) => TOP + ((c.ax.hi - q) / (c.ax.hi - c.ax.lo)) * h;
     c.yOf = (r, k) => { const q = pct(r, k); return q == null ? null : c.y(q); };
   });
   // a time every 15 minutes, or as many as fit
@@ -154,6 +168,8 @@ function Session({ s }) {
   };
   const hr = at && dots[Math.min(at.i, dots.length - 1)];
   const hb = hr && (blocks.find((b) => hr.m > b.a && hr.m <= b.b) || (hr.m === blocks[0]?.a ? blocks[0] : null));
+  // A minute without a trade keeps the last price for 20 minutes, as on the cards; the tooltip then says from when it is
+  const seen = (k) => (hr[k] == null && (k === "price" || k === "fut") && rows.findLast((r) => r[k] != null && r.m < hr.m && hr.m - r.m <= 20)) || hr;
   const toggle = (k) => { const c = charts.find((q) => q.keys.includes(k)); setOff((o) => (o[k] ? { ...o, [k]: false } : c.on.length > 1 ? { ...o, [k]: true } : o)); }; // one line of a chart always stays
 
   const nameOf = (k) => (k === "sec" ? `${sector.name} sector` : LINES[k].label);
@@ -174,46 +190,56 @@ function Session({ s }) {
         <div ref={ref} onPointerLeave={() => setAt(null)}>
           {charts.map((c) => (
             <figure className="s4-chart" key={c.id}>
-              <h4>{c.title}</h4>
+              <figcaption>
+                <h4>{c.title}</h4>
+                <div role="group" aria-label="Show or hide a line">
+                  {c.keys.map((k) => (
+                    <button type="button" key={k} aria-pressed={!off[k]} onClick={() => toggle(k)} style={{ "--k": LINES[k].color }} title={off[k] ? "Show this line" : "Hide this line"}><i />{nameOf(k)}</button>
+                  ))}
+                </div>
+              </figcaption>
               <div className="s4-plot">
-                <svg width={W} height={TOP + c.h + 28} role="img" aria-label={`${c.title}, change in % from 09:15 to ${hhmm(last.m)}: ${c.on.map(nameOf).join(", ")}`}>
-                  {hb && <rect x={xs(hb.a)} y={TOP} width={xs(hb.b) - xs(hb.a)} height={c.h} fill="var(--so-ink)" fillOpacity="0.045" />}
-                  {times.map((m) => <text key={m} x={xs(m)} y={TOP + c.h + 20} textAnchor="middle" className="s4-tick">{hhmm(m)}</text>)}
+                <svg width={W} height={TOP + h + 24} role="img" aria-label={`${c.title}, change in % from 09:15 to ${hhmm(last.m)}: ${c.on.map(nameOf).join(", ")}`}>
+                  {hb && <rect x={xs(hb.a)} y={TOP} width={xs(hb.b) - xs(hb.a)} height={h} fill="var(--so-ink)" fillOpacity="0.045" />}
+                  {times.map((m) => <text key={m} x={xs(m)} y={TOP + h + 20} textAnchor="middle" className="s4-tick">{hhmm(m)}</text>)}
                   {Array.from({ length: c.ax.n + 1 }, (_, i) => c.ax.lo + i * c.ax.step).map((v) => (
                     <text key={v} x={left - 9} y={c.y(v) + 4} textAnchor="end" className="s4-tick">{Math.abs(v) < 1e-9 ? "0%" : `${v > 0 ? "+" : ""}${Number(v.toFixed(2))}%`}</text>
                   ))}
                   <line x1={left} x2={left + pw} y1={c.y(0)} y2={c.y(0)} className="s4-zero" />
-                  <line x1={xs(last.m)} x2={xs(last.m)} y1={TOP} y2={TOP + c.h} className="s4-now" />
+                  <line x1={xs(last.m)} x2={xs(last.m)} y1={TOP} y2={TOP + h} className="s4-now" />
                   {[...c.on].reverse().map((k) => (
                     <path key={k} d={gapPath(known(k), xs, (r) => c.yOf(r, k))} fill="none" stroke={LINES[k].color} strokeWidth={k === "fut" || k === "sec" ? 2 : 2.4} strokeLinejoin="round" strokeLinecap="round" />
                   ))}
                   {[...c.on].reverse().map((k) => endOf(k) && <circle key={k} cx={xs(endOf(k).m)} cy={c.yOf(endOf(k), k)} r={narrow ? 3.4 : 4} fill={LINES[k].color} />)}
                   {hr && (
                     <g pointerEvents="none">
-                      <line x1={xs(hr.m)} x2={xs(hr.m)} y1={TOP} y2={TOP + c.h} stroke="var(--so-mute)" strokeOpacity="0.7" />
+                      <line x1={xs(hr.m)} x2={xs(hr.m)} y1={TOP} y2={TOP + h} stroke="var(--so-mute)" strokeOpacity="0.7" />
                       {c.on.map((k) => pct(hr, k) != null && <circle key={k} cx={xs(hr.m)} cy={c.yOf(hr, k)} r="4.5" fill={LINES[k].color} stroke="var(--so-card)" strokeWidth="2" />)}
                     </g>
                   )}
-                  <rect x={left} y={0} width={pw + right} height={TOP + c.h} fill="transparent" style={{ touchAction: "pan-y" }} onPointerMove={(e) => move(e, c.id)} onPointerDown={(e) => move(e, c.id)} />
+                  <rect x={left} y={0} width={pw + right} height={TOP + h} fill="transparent" style={{ touchAction: "pan-y" }} onPointerMove={(e) => move(e, c.id)} onPointerDown={(e) => move(e, c.id)} />
                 </svg>
 
                 {hr && at.id === c.id && (
                   <div className="oic-tooltip s4-tip num" style={narrow // on a phone below the chart, so that it covers neither the lines nor the finger
-                    ? { left: 0, right: 0, width: "auto", top: TOP + c.h + 26 }
-                    : { left: at.x, top: 0, transform: `translateX(${at.x > W * 0.55 ? "calc(-100% - 18px)" : "18px"})` }}>
+                    ? { left: 0, right: 0, width: "auto", top: TOP + h + 26 }
+                    : { left: at.x, top: 0, transform: `translateX(${at.x > W / 2 ? "calc(-100% - 16px)" : "16px"})` }}>
                     <div className="s4-tt"><b>{hhmm(hr.m)}</b>{hb && <Badge k={hb.phase} />}</div>
-                    {charts.flatMap((q) => q.keys).filter((k) => hr[k] != null).map((k) => (
-                      <div className="s4-g" key={k}><i style={{ background: LINES[k].color }} /><span>{nameOf(k)}</span><b>{k === "sec" ? "" : k === "price" || k === "fut" ? fmtPx(hr[k]) : fmtOI(hr[k])}</b><em style={{ color: LINES[k].color }}>{fmtPct(pct(hr, k), 2)}</em></div>
-                    ))}
-                    {hb && <p>From {hb.from} to {hb.to}: price <b>{fmtPct(hb.price, 2)}</b>, Call OI <b>{fmtPct(hb.call, 2)}</b>, Put OI <b>{fmtPct(hb.put, 2)}</b></p>}
+                    {charts.flatMap((q) => q.keys).map((k) => {
+                      const r = seen(k), oi = k === "put" || k === "call";
+                      return (
+                        <div className="s4-g" key={k}>
+                          <i style={{ background: LINES[k].color }} />
+                          <span>{nameOf(k)}</span>
+                          <b>{k === "sec" ? "" : r[k] == null ? "n/a" : oi ? fmtOI(r[k]) : fmtPx(r[k])}</b>
+                          <Chg v={pct(r, k)} side={oi ? k : null} />
+                        </div>
+                      );
+                    })}
+                    {["price", hasFut && "fut"].filter((k) => k && seen(k) !== hr).map((k) => <p key={k}>{nameOf(k)} as of {hhmm(seen(k).m)}</p>)}
                   </div>
                 )}
               </div>
-              <figcaption role="group" aria-label="Show or hide a line">
-                {c.keys.map((k) => (
-                  <button type="button" key={k} aria-pressed={!off[k]} onClick={() => toggle(k)} style={{ "--k": LINES[k].color }} title={off[k] ? "Show this line" : "Hide this line"}><i />{nameOf(k)}</button>
-                ))}
-              </figcaption>
             </figure>
           ))}
         </div>

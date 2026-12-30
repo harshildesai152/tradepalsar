@@ -444,28 +444,30 @@
 .s4-main, .s4-time { margin-top: 14px; padding: 14px; border: 1px solid var(--so-line); border-radius: 18px; background: var(--so-card); box-shadow: var(--so-lift); }
 .s4 .s4-chart h4, .s4 .s4-time h4 { font-size: 16px; }
 .s4-chart { margin: 0; }
-.s4-chart + .s4-chart { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--so-line); }
-.s4-chart h4 { margin-bottom: 8px; }
+.s4-chart + .s4-chart { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--so-line); }
 .s4-plot { position: relative; }
 .s4-plot svg { display: block; }
 .s4-zero { stroke: var(--so-neutral); stroke-opacity: .8; shape-rendering: crispEdges; }
 .s4-now { stroke: var(--so-neutral); stroke-dasharray: 2.5 3.5; }
 .s4-tick { font-size: 11.5px; font-weight: 500; fill: var(--so-mute); }
-.s4-chart figcaption { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 4px; }
+.s4-chart figcaption { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 20px; margin-bottom: 2px; }
+.s4-chart figcaption div { display: flex; flex-wrap: wrap; gap: 0 18px; }
 .s4-chart button { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0; border: 0; background: none; color: var(--so-ink); font-size: 13px; font-weight: 500; cursor: pointer; }
 .s4-chart button i { width: 14px; height: 3px; border-radius: 2px; background: var(--k); }
 .s4-chart button:hover { color: var(--so-blue); }
 .s4-chart button[aria-pressed="false"] { color: var(--so-mute); text-decoration: line-through; }
 .s4-chart button[aria-pressed="false"] i { opacity: .35; }
-.s4-tip { width: 268px; padding: 12px 14px; }
-.s4-tt { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
+.s4-tip { width: 286px; padding: 11px 14px 12px; }
+.s4-tt { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .oic-tooltip .s4-tt b { font-size: 16px; }
-.s4-g { display: grid; grid-template-columns: auto 1fr auto 60px; align-items: center; gap: 8px; padding: 2.5px 0; }
+.s4-g { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto 70px; align-items: center; gap: 8px; line-height: 23px; white-space: nowrap; }
 .s4-g i { width: 9px; height: 9px; border-radius: 50%; }
-.s4-g b { text-align: right; }
-.s4-g em { font-style: normal; font-weight: 700; text-align: right; white-space: nowrap; }
-.s4-tip p { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--so-line); font-size: 12px; line-height: 1.55; }
-.s4-tip p b { font-size: 12px; white-space: nowrap; }
+.s4-g span { color: var(--so-ink); }
+.s4-tip > p { margin: 0 0 0 17px; font-size: 11.5px; line-height: 17px; }
+.s4-g b, .s4-g em { text-align: right; }
+.s4-tip em { font-style: normal; font-weight: 700; color: var(--so-mute); }
+.s4-tip em.put { color: var(--so-put-text); }
+.s4-tip em.call { color: var(--so-call-text); }
 
 /* time in each phase */
 .s4-time header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 20px; }
@@ -527,7 +529,7 @@
   .s4-side { font-size: 12px; line-height: 14px; }
   .n5 .sec .s4-pct { order: 0; }
   .s4-main, .s4-time { padding: 11px; border-radius: 15px; }
-  .s4-chart figcaption { gap: 0 14px; }
+  .s4-chart figcaption div { gap: 0 14px; }
   .s4-chart button { font-size: 12.5px; }
   .s4-leg { grid-template-columns: minmax(0, 1fr); gap: 12px; }
 }
