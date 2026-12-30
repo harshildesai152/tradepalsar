@@ -111,7 +111,7 @@
 .oic-chk[aria-checked="true"] svg { opacity: 1; }
 .oic-chk:disabled { opacity: .5; cursor: not-allowed; }
 
-.oic-tl { padding: 32px 18px 14px; margin-bottom: 14px; }
+.oic-tl { padding: 32px 18px 14px; margin-bottom: 14px; container: oictl / inline-size; }
 .oic-tl-row { display: flex; align-items: flex-start; gap: 22px; }
 .oic-time { flex: none; min-width: 78px; padding: 6px 10px; border-radius: 9px; background: var(--so-raise); border: 1px solid var(--so-line); font-size: 13px; font-weight: 700; line-height: 18px; text-align: center; white-space: nowrap; }
 .oic-time.end { min-width: 122px; } /* the same with and without "latest": the track keeps its length */
@@ -143,6 +143,18 @@
 .oic-back span { margin-left: -2px; }
 .oic-back i, .oic-time .live::before { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; animation: s3p 1.4s ease-in-out infinite; }
 .oic-time .live::before { content: ""; width: 6px; height: 6px; margin-right: 4px; vertical-align: 1px; }
+/* no room for one row: two rows of four, so the way back to live is never cut off */
+@container oictl (max-width: 800px) {
+  .oic-quick { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }
+  .oic-quick button { padding: 0 6px; }
+  .oic-quick button:nth-child(4n+1) { border-left: 0; }
+  .oic-quick button:nth-child(n+5) { border-top: 1px solid var(--so-line); }
+}
+@container oictl (max-width: 460px) {
+  .oic-quick button { height: 36px; padding: 0 2px; font-size: 11.5px; }
+  .oic-back span { display: none; }
+}
+@container oictl (max-width: 330px) { .oic-quick button { padding: 0; font-size: 10.5px; } }
 .oic-tl[aria-busy="true"] .oic-fill { animation: oicbusy 1s ease-in-out infinite; }
 @keyframes oicbusy { 50% { opacity: .45; } }
 .oic-banner { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: var(--so-warn-bg); border: 1px solid var(--so-warn-line); color: var(--so-warn-ink); font-size: 13px; line-height: 1.45; }
@@ -157,11 +169,6 @@
   .oic-tl-row { flex-wrap: wrap; justify-content: space-between; gap: 32px 10px; }
   .oic-track { order: 3; flex: 1 1 100%; margin: 0 10px; }
   .oic-tick:nth-of-type(odd) span { display: none; }
-  .oic-quick { display: grid; grid-template-columns: repeat(4, 1fr); width: 100%; }
-  .oic-quick button { height: 36px; padding: 0 2px; font-size: 11.5px; }
-  .oic-quick button:nth-child(4n+1) { border-left: 0; }
-  .oic-back span { display: none; }
-  .oic-quick button:nth-child(n+5) { border-top: 1px solid var(--so-line); }
 }
 
 /* ---------- Sectorial OI --------------------------------------------------- */
