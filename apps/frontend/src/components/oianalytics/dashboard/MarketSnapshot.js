@@ -18,7 +18,6 @@ function CallPutDonut({ t }) {
   };
   let acc = 0;
   const pctTotal = segs[0].pct + segs[1].pct || 100;
-  const pcr = Number(t.pcr || 0).toFixed(2);
   return (
     <div className="cp">
       <svg viewBox={`0 0 ${S} ${S}`} className="cp-donut" role="img"
@@ -44,11 +43,12 @@ function CallPutDonut({ t }) {
               onMouseEnter={() => setHov(i)} onMouseLeave={() => setHov(null)} onFocus={() => setHov(i)} onBlur={() => setHov(null)} />
           );
         })}
-        <text x={c} y={c - 16} textAnchor="middle" className="cp-c-l">{hov === null ? "Total OI" : segs[hov].name}</text>
-        <text x={c} y={c + 12} textAnchor="middle" className="cp-c-v num">{hov === null ? fmtOI(t.total_oi) : fmtOI(segs[hov].raw)}</text>
-        <text x={c} y={c + 33} textAnchor="middle" className={`cp-c-s num ${hov === null ? "" : segs[hov].cls}`}>
-          {hov === null ? `PCR ${pcr}` : `${segs[hov].pct}% of total`}
-        </text>
+        {/* two lines at rest sit in the middle; the share joins them on hover */}
+        <g className={`cp-c ${hov === null ? "rest" : ""}`}>
+          <text x={c} y={c - 16} textAnchor="middle" className="cp-c-l">{hov === null ? "Total OI" : segs[hov].name}</text>
+          <text x={c} y={c + 12} textAnchor="middle" className="cp-c-v num">{hov === null ? fmtOI(t.total_oi) : fmtOI(segs[hov].raw)}</text>
+          {hov !== null && <text x={c} y={c + 33} textAnchor="middle" className={`cp-c-s num ${segs[hov].cls}`}>{segs[hov].pct}% of total</text>}
+        </g>
       </svg>
       <div className="cp-rows">
         {[segs[1], segs[0]].map((s) => {

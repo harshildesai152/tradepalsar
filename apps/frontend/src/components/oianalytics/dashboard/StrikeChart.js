@@ -98,7 +98,6 @@ export const StrikeChart = memo(function StrikeChart({
   const y0 = y(0);
   const fmtL = axisFmt(top);
   const xOfIndex = (i) => PAD.l + i * band + band / 2;
-  const indexOfStrike = (k) => strikes.findIndex((s) => s.k === k);
 
   const sp = Number(spot) || 0;
   const showSpot = sp > 0;
@@ -112,15 +111,13 @@ export const StrikeChart = memo(function StrikeChart({
   const spotLblW = symbol.length * 6.4 + 70;
   const spotLblX = Math.min(PAD.l + iw - spotLblW / 2, Math.max(PAD.l + spotLblW / 2, spotX));
 
-  const atmI = indexOfStrike(atm);
-
-  // Highlight columns are weighted to the foot of the plot -- a flat full-height
-  // tint read as an empty slab floating over the bars. The outline only appears
-  // once a band is wide enough to carry it (at "Show All" it would be all edge).
-  const column = (i, kind) => (i < 0 ? null : (
-    <rect className={`sc-col ${kind}${band >= 12 ? "" : " bare"}`}
+  // The column under the pointer is weighted to the foot of the plot -- a flat
+  // full-height tint read as an empty slab floating over the bars. The outline only
+  // appears once a band is wide enough to carry it (at "Show All" it would be all edge).
+  const column = (i) => (i < 0 ? null : (
+    <rect className={`sc-col hov${band >= 12 ? "" : " bare"}`}
       x={PAD.l + i * band + 0.5} y={PAD.t} width={Math.max(1, band - 1)} height={IH}
-      fill={`url(#oiCol${kind === "atm" ? "Atm" : "Hov"})`} rx={Math.min(7, band / 2)} />
+      fill="url(#oiColHov)" rx={Math.min(7, band / 2)} />
   ));
 
   return (
@@ -130,7 +127,6 @@ export const StrikeChart = memo(function StrikeChart({
         <div className="legend">
           <span><i className="lg-put" />PUT OI</span>
           <span><i className="lg-call" />CALL OI</span>
-          <span><i className="lg-atm" />ATM</span>
         </div>
       </div>
 
@@ -149,16 +145,12 @@ export const StrikeChart = memo(function StrikeChart({
               <stop offset="0" className="g-call-0" /><stop offset=".11" className="g-call-1" />
               <stop offset=".6" className="g-call-1" /><stop offset="1" className="g-call-2" />
             </linearGradient>
-            <linearGradient id="oiColAtm" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" className="g-atm-0" /><stop offset=".45" className="g-atm-1" /><stop offset="1" className="g-atm-2" />
-            </linearGradient>
             <linearGradient id="oiColHov" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" className="g-hov-0" /><stop offset="1" className="g-hov-1" />
             </linearGradient>
           </defs>
 
-          {column(atmI, "atm")}
-          {hover !== null && hover !== atmI && column(hover, "hov")}
+          {hover !== null && column(hover)}
 
           {ticks.map((t) => (
             <g key={t}>
