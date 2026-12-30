@@ -59,7 +59,6 @@ function flowView(d, index, expiry, options) {
   return {
     // null = previous day close; else the window start clock ("10:00 AM")
     baseLbl: inWindow ? clockLabel(d.start_time) : null,
-    windowLbl: inWindow ? `${clockLabel(d.start_time)} – ${clockLabel(endClock(d))}` : null,
     label: expiry === "all"
       ? `${index} ALL EXPIRIES`
       : `${index} ${(picked?.label || expiry).toUpperCase()}`,

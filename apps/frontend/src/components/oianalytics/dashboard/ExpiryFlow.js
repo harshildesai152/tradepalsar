@@ -217,12 +217,9 @@ export const ExpiryFlow = memo(function ExpiryFlow({ ex }) {
           <b className="xflow-t">{ex.label}</b>
           <span className="tag">{ex.tag || "EXPIRY"}</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <span className="muted" style={{ fontSize: 12.5 }}>{ex.windowLbl ? `OI change ${ex.windowLbl}` : "OI change vs previous day"}</span>
-          <div className="seg" role="tablist" aria-label="View">
-            <button type="button" role="tab" aria-selected={view === "chart"} className={view === "chart" ? "on" : ""} onClick={() => setView("chart")}>Chart</button>
-            <button type="button" role="tab" aria-selected={view === "table"} className={view === "table" ? "on" : ""} onClick={() => setView("table")}>Table</button>
-          </div>
+        <div className="seg" role="tablist" aria-label="View">
+          <button type="button" role="tab" aria-selected={view === "chart"} className={view === "chart" ? "on" : ""} onClick={() => setView("chart")}>Chart</button>
+          <button type="button" role="tab" aria-selected={view === "table"} className={view === "table" ? "on" : ""} onClick={() => setView("table")}>Table</button>
         </div>
       </div>
       {!ex.baselineKnown && (
