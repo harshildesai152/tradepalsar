@@ -142,50 +142,65 @@ function NetSplitCard({ put, call, net }) {
   );
 }
 
+// One drawn set, so every sign has the same weight and size.
+const SIGNS = {
+  start: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
+  plus: <path d="M12 5.5v13M5.5 12h13" />,
+  minus: <path d="M5.5 12h13" />,
+  equal: <path d="M6 9h12M6 15h12" />,
+  delta: <path d="M12 5.5l7.2 13H4.8z" />,
+};
+const Sign = ({ of }) => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">{SIGNS[of]}</svg>;
+
+// The same numbers face to face: put on the left, call on the right, the metric
+// between them. Every bar is on one scale, so any two of them can be compared.
 function FlowTable({ ex }) {
   const { put, call } = ex;
+  const from = ex.baseLbl;
+  const total = (v, txt) => ({ v, txt: reading(v, txt).txt });
+  const move = (v, txt, pct) => ({ v, ...reading(v, txt, pct) });
   const rows = [
-    { key: "prev", op: "", label: ex.baseLbl ? "Start total" : "Prev total", sub: ex.baseLbl ? `OI at ${ex.baseLbl}` : "Previous day close", v: (d) => d.prev, n: (d) => d.prevVal },
-    { key: "build", op: "+", label: "Build up", sub: "Positions added", v: (d) => `+${d.buildUp}`, p: (d) => d.buildUpPct, n: (d) => d.buildUpVal },
-    { key: "unwind", op: "−", label: "Unwinding", sub: "Positions removed", v: (d) => `−${d.unwind}`, p: (d) => d.unwindPct, n: (d) => d.unwindVal },
-    { key: "current", op: "=", label: "Current total", sub: ex.baseLbl ? "Start + net change" : "Prev + net change", v: (d) => d.current, n: (d) => d.currentVal },
-    { key: "net", op: "Δ", label: "Net change", sub: "Build up − unwinding", v: (d) => d.net, p: (d) => d.netPct, n: (d) => Math.abs(d.netVal) },
+    { k: "prev", op: "start", label: from ? "Start total" : "Prev total", sub: from ? `OI at ${from}` : "Previous day close", of: (d) => total(d.prevVal, d.prev) },
+    { k: "build", op: "plus", label: "Build up", sub: "Positions added", of: (d) => move(d.buildUpVal, `+${d.buildUp}`, d.buildUpPct) },
+    { k: "unwind", op: "minus", label: "Unwinding", sub: "Positions removed", of: (d) => move(d.unwindVal, `−${d.unwind}`, d.unwindPct) },
+    { k: "now", op: "equal", label: "Total OI", sub: from ? "Start + net change" : "Prev + net change", of: (d) => total(d.currentVal, d.current) },
+    { k: "net", op: "delta", label: "Net change", sub: "Build up + unwinding", of: (d) => move(d.netVal, d.net, d.netPct) },
   ];
+  const size = (v) => (Number.isFinite(v) ? Math.abs(v) : 0);
+  const max = Math.max(...rows.flatMap((r) => [size(r.of(put).v), size(r.of(call).v)]));
   const cell = (r, d, side) => {
-    const max = Math.max(r.n(put), r.n(call)) || 1;
-    const w = Math.max(r.key === "unwind" ? 3 : 1, (r.n(d) / max) * 100);
+    const c = r.of(d);
     return (
-      <div className={`ft-cell ${side}`} role="cell">
-        <div className="ft-val">
-          <b className="num">{r.v(d)}</b>
-          {r.p && <span className={`ft-pct num ${r.key === "unwind" ? "mute" : ""}`}>{r.p(d)}</span>}
-        </div>
-        <div className="ft-bar"><span className={r.key} style={{ width: `${w}%` }} /></div>
+      <div className={`xt-cell ${side}`} role="cell">
+        <b className="num">{c.txt}</b>
+        {c.pct && <Pct v={c.v}>{c.pct}</Pct>}
+        <div className="xt-bar">{size(c.v) > 0 && <i style={{ width: `max(3px, ${(size(c.v) / max) * 100}%)` }} />}</div>
       </div>
     );
   };
   return (
-    <div className="ft-wrap" role="table" aria-label={`${ex.label} OI change table`}>
-      <div className="ft-row ft-head" role="row">
-        <div role="columnheader">Metric</div>
-        <div role="columnheader" className="ft-h put"><i />Put OI</div>
-        <div role="columnheader" className="ft-h call"><i />Call OI</div>
-      </div>
-      {rows.map((r) => (
-        <div key={r.key} className={`ft-row ft-${r.key}`} role="row">
-          <div className="ft-metric" role="rowheader">
-            <span className="ft-op num">{r.op}</span>
-            <div><b>{r.label}</b><small>{r.sub}</small></div>
-          </div>
-          {cell(r, put, "put")}
-          {cell(r, call, "call")}
+    <div className="xt">
+      <div className="xt-in" role="table" aria-label={`${ex.label} OI change table`}>
+        <div className="xt-row head" role="row">
+          <div className="xt-cell put" role="columnheader"><span><i />Put OI</span></div>
+          <div className="xt-mid" role="columnheader">Metric</div>
+          <div className="xt-cell call" role="columnheader"><span><i />Call OI</span></div>
         </div>
-      ))}
+        {rows.map((r) => (
+          <div key={r.k} className={`xt-row ${r.k}`} role="row">
+            {cell(r, put, "put")}
+            <div className="xt-mid" role="rowheader">
+              <span className="xt-op" aria-hidden="true"><Sign of={r.op} /></span>
+              <div><b>{r.label}</b><small>{r.sub}</small></div>
+            </div>
+            {cell(r, call, "call")}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
 
-/** OI change vs previous day: put / call cards, net split, table view. */
 export const ExpiryFlow = memo(function ExpiryFlow({ ex }) {
   const [view, setView] = useState("chart");
   // Both cards share one scale, so a taller bar is always the bigger move.
