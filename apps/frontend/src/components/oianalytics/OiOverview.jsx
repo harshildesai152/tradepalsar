@@ -65,13 +65,19 @@ function niceAxis(lo, hi, n) {
 }
 
 /* The charts draw one reading per 3 minutes, which keeps a whole day calm to read; in the first hour every one.
-   Each point is a stored reading, nothing is averaged, and the newest one is always there. */
+   Each point is a stored reading, nothing is averaged, and the newest one is always there. Now and then a reading
+   comes without a price: of the 3 minutes the first one with the fewest missing values is taken. */
 const STEP_MIN = 3;
+const holes = (r) => (r.price == null) + (r.fut == null) + (r.sec == null);
 function chartRows(rows) {
-  const last = rows[rows.length - 1];
+  const last = rows[rows.length - 1], slots = new Map();
   if (last.m - rows[0].m < 60) return rows;
-  let slot = null;
-  return rows.filter((r) => { const q = Math.floor((r.m - OPEN_MIN) / STEP_MIN), first = q !== slot; slot = q; return first || r === last; });
+  for (const r of rows) {
+    const q = Math.floor((r.m - OPEN_MIN) / STEP_MIN), had = slots.get(q);
+    if (!had || holes(r) < holes(had)) slots.set(q, r);
+  }
+  const out = [...slots.values()];
+  return out[out.length - 1] === last ? out : [...out, last];
 }
 
 export default function OiOverview({ st }) {
@@ -105,6 +111,7 @@ function Session({ s }) {
   const [off, setOff] = useState({});  // lines the user switched off
   const rows = s.points, prev = s.prevClose, last = rows[rows.length - 1];
   const hasFut = rows.some((r) => r.fut != null);
+  const price = (k) => last[k] ?? rows.findLast((r) => r[k] != null && last.m - r.m <= 10)?.[k] ?? null; // newest price, at most 10 minutes old
   const sector = s.sector, hasSec = Boolean(sector) && rows.some((r) => r.sec != null);
   // Without a stored previous close the change is measured from the day's first reading, and the OI cards say so.
   const oiNote = (k) => (s.baselineSource === "first_snapshot" || prev[k] == null ? "Since first reading" : null);
@@ -113,6 +120,7 @@ function Session({ s }) {
 
   /* ----- geometry: both charts have the same width and time axis ----- */
   const dots = chartRows(rows);
+  const known = (k) => dots.filter((r) => pct(r, k) != null), endOf = (k) => known(k).pop(); // a missing price does not cut the line
   const W = mw || 900, narrow = W < 640, left = narrow ? 42 : 52, right = 18, pw = W - left - right, TOP = 10;
   const x0 = OPEN_MIN, x1 = Math.max(last.m, OPEN_MIN + 15), xs = (m) => left + ((m - x0) / (x1 - x0)) * pw;
   const charts = [
@@ -150,7 +158,7 @@ function Session({ s }) {
 
   const nameOf = (k) => (k === "sec" ? `${sector.name} sector` : LINES[k].label);
   const oiCard = (k) => <Metric k={k} title={LINES[k].label} icon={last[k] < base[k] ? "down" : "up"} value={fmtOI(last[k])} full={fullOI(last[k])} now={last[k]} was={base[k]} note={oiNote(k)} />;
-  const pxCard = (k, title) => <Metric k={k} title={title} value={last[k] != null ? fmtPx(last[k]) : "n/a"} now={last[k]} was={prev[k]} />;
+  const pxCard = (k, title) => <Metric k={k} title={title} value={price(k) != null ? fmtPx(price(k)) : "n/a"} now={price(k)} was={prev[k]} />;
 
   return (
     <div className="s4">
@@ -177,9 +185,9 @@ function Session({ s }) {
                   <line x1={left} x2={left + pw} y1={c.y(0)} y2={c.y(0)} className="s4-zero" />
                   <line x1={xs(last.m)} x2={xs(last.m)} y1={TOP} y2={TOP + c.h} className="s4-now" />
                   {[...c.on].reverse().map((k) => (
-                    <path key={k} d={gapPath(dots, xs, (r) => c.yOf(r, k))} fill="none" stroke={LINES[k].color} strokeWidth={k === "fut" || k === "sec" ? 2 : 2.4} strokeLinejoin="round" strokeLinecap="round" />
+                    <path key={k} d={gapPath(known(k), xs, (r) => c.yOf(r, k))} fill="none" stroke={LINES[k].color} strokeWidth={k === "fut" || k === "sec" ? 2 : 2.4} strokeLinejoin="round" strokeLinecap="round" />
                   ))}
-                  {[...c.on].reverse().map((k) => pct(last, k) != null && <circle key={k} cx={xs(last.m)} cy={c.yOf(last, k)} r={narrow ? 3.4 : 4} fill={LINES[k].color} />)}
+                  {[...c.on].reverse().map((k) => endOf(k) && <circle key={k} cx={xs(endOf(k).m)} cy={c.yOf(endOf(k), k)} r={narrow ? 3.4 : 4} fill={LINES[k].color} />)}
                   {hr && (
                     <g pointerEvents="none">
                       <line x1={xs(hr.m)} x2={xs(hr.m)} y1={TOP} y2={TOP + c.h} stroke="var(--so-mute)" strokeOpacity="0.7" />
