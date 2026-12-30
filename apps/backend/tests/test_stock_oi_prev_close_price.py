@@ -19,12 +19,12 @@ def _row(sym, h, m, call, put, spot, prev, val=1.0):
             "expiry": EXP, "spot": spot, "spot_prev": prev, "fut": spot, "call_val": val, "put_val": val}
 
 
-# 15:30 is written by the closing pass; here its quote already carries today's close.
+# 15:45 is written by the closing pass; here its quote already carries today's close.
 DAY = [
     _row("AAA", 9, 15, 1000, 500, 101, 100),
     _row("AAA", 12, 0, 1100, 700, 102, 100),
     _row("AAA", 14, 0, 1200, 800, 103, 100),
-    _row("AAA", 15, 30, 1300, 900, 104, 104),
+    _row("AAA", 15, 45, 1300, 900, 104, 104),
 ]
 BASE = {"AAA": {"strikes": strikes_json({"100": [1000, 500, 0, 0]}), "expiry": EXP}}
 
@@ -51,13 +51,13 @@ def test_unavailable_rather_than_todays_close():
 
 
 def test_sector_price_move_and_bias_survive_the_close():
-    s = build_metrics(copy.deepcopy(DAY), BASE, time(9, 15), time(15, 30), MAP)["sectors"]["IT"]
+    s = build_metrics(copy.deepcopy(DAY), BASE, time(9, 15), time(15, 45), MAP)["sectors"]["IT"]
     assert s["priceChgPct"] == pytest.approx(4.0)
     assert s["bias"] == "LONG"  # put +80 % vs call +30 %, price up; was NEUTRAL at 0 %
 
 
 @pytest.mark.parametrize("t_from,t_to", [
-    (time(9, 15), time(15, 30)), (time(12, 30), time(15, 30)),
+    (time(9, 15), time(15, 45)), (time(12, 30), time(15, 45)),
     (time(12, 30), time(13, 0)), (time(9, 20), time(9, 30)), (time(9, 15), time(9, 16)),
 ])
 @pytest.mark.parametrize("bases", [BASE, {}])

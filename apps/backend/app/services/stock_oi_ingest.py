@@ -27,7 +27,9 @@ import json
 from datetime import datetime
 
 OPEN_MINUTE = 9 * 60 + 15
-CLOSE_MINUTE = 15 * 60 + 30  # last OI bucket of the session (exchange close)
+# Stock futures and options trade until 15:45 since 7 Dec 2026 (until 15:40 from 3 Aug 2026,
+# until 15:30 before). The shares themselves stop at 15:30 and go into the closing auction.
+CLOSE_MINUTE = 15 * 60 + 45  # last OI bucket of the session
 
 
 def strike_key(strike: float) -> str:
@@ -38,7 +40,7 @@ def strike_key(strike: float) -> str:
 def bucket_of(now: datetime, minutes: int = 3) -> datetime:
     """Floor an IST datetime to its snapshot bucket, anchored at 09:15.
 
-    09:15-09:17 -> 09:15, 09:18-09:20 -> 09:18, ... Never later than 15:30.
+    09:15-09:17 -> 09:15, 09:18-09:20 -> 09:18, ... Never later than the close.
     """
     minutes = max(1, int(minutes))
     m = now.hour * 60 + now.minute

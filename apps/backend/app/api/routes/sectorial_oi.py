@@ -6,7 +6,7 @@ Endpoints:
   GET /api/sectorial-oi/intraday?sector=IT    net change per 3-min bucket
   GET /api/sectorial-oi/mapping               stock -> sector map actually used
 
-Query: date=YYYY-MM-DD (IST), from=HH:MM, to=HH:MM (<= 15:30), expiries=YYYY-MM-DD,...
+Query: date=YYYY-MM-DD (IST), from=HH:MM, to=HH:MM (<= 15:45), expiries=YYYY-MM-DD,...
 
 Source of truth: `stock_option_oi` (per stock, per strike, OI in SHARES, full
 nearest-expiry chain). The same rows feed the Stock OI page, so a sector is

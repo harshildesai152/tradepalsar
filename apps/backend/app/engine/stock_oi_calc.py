@@ -34,12 +34,12 @@ from __future__ import annotations
 from collections import Counter
 from datetime import date, datetime, time, timedelta, timezone
 
-from app.services.stock_oi_ingest import parse_strikes
+from app.services.stock_oi_ingest import CLOSE_MINUTE, parse_strikes
 
 IST = timezone(timedelta(hours=5, minutes=30))  # stdlib only: keeps this module dependency-free
 
 SESSION_OPEN = time(9, 15)
-SESSION_CLOSE = time(15, 30)
+SESSION_CLOSE = time(*divmod(CLOSE_MINUTE, 60))
 _IDX = {"call": 0, "put": 1}
 
 
@@ -156,7 +156,7 @@ def previous_close(rows: list[dict], key: str) -> float | None:
     """Previous-session close of the stock ("spot_prev") or its future ("fut_prev").
 
     It is one constant for the whole day, sent with every quote as `close`. The
-    15:30 row is written by the closing pass (15:45), after the session, when a
+    last row (15:45) is written by the closing pass, after the session, when a
     broker feed may already have moved that field on to TODAY's close; today's
     price would then be compared with itself (0.00 %). This is a safeguard: a
     rollover has not been observed in our stored rows.

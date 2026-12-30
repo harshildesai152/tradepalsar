@@ -46,4 +46,4 @@ def test_jump_is_held_until_confirmed():
 def test_bucket_grid_anchored_at_open_and_capped_at_close():
     f = lambda h, m: bucket_of(datetime(2026, 12, 3, h, m, 40), 3).strftime("%H:%M")
     assert f(9, 15) == "09:15" and f(9, 17) == "09:15" and f(9, 18) == "09:18"
-    assert f(15, 5) == "15:03" and f(15, 32) == "15:30"
+    assert f(15, 5) == "15:03" and f(15, 32) == "15:30" and f(15, 52) == "15:45"

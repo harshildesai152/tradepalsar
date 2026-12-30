@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { CLOSE_MIN, FULL, OPEN_MIN, PRESETS, resolveRange, sessionEnd, t12 } from "./oiSession";
+import { CLOSE_MIN, FULL, OPEN_MIN, PRESETS, istMinutes, resolveRange, sessionEnd, t12 } from "./oiSession";
 
 /* Controls shared by Sectorial OI and Stock OI. Styles: stockOi.css (.oic-*). */
 
@@ -69,7 +69,7 @@ export function OiTimeline({ sel, onChange, live, dataEnd, busy }) {
   const isFull = r.from === OPEN_MIN && r.to >= end;
   const mins = r.to - r.from;
   // Away from the newest reading, Full Day is the way back to it, so it stands out and says so
-  const open = live && end < CLOSE_MIN, back = r.to < end;
+  const open = live && end < CLOSE_MIN && istMinutes() < CLOSE_MIN, back = r.to < end;
   const tip = drag ? r[drag] : hover;
 
   const handle = (name, label) => (

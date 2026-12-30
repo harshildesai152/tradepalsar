@@ -12,6 +12,7 @@ summed over the full nearest-expiry chain. ₹ premium value is a separate
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date as _date, datetime, time as _time, timezone, timedelta
 from typing import Optional
@@ -26,6 +27,7 @@ from app.db.repository import (
     load_stock_option_oi_baseline,
     latest_stock_option_oi_date,
 )
+from app.engine.sector_day import change_at
 from app.engine.stock_oi_calc import (
     SESSION_CLOSE,
     SESSION_OPEN,
@@ -35,13 +37,15 @@ from app.engine.stock_oi_calc import (
     resolve_baseline,
     side_total,
 )
-from app.services import stock_oi_backfill, stock_oi_focus
+from app.engine.stock_oi_phase import PHASE_CONFIG, PHASE_MINUTES, phase_blocks, phase_minutes
+from app.services import sector_change, stock_oi_backfill, stock_oi_focus
 from app.services.stock_oi_ingest import parse_strikes
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Stock OI Analytics"])
 
 IST = timezone(timedelta(hours=5, minutes=30))
+_PHASE_RULE = {"minutes": PHASE_MINUTES, "pricePct": PHASE_CONFIG["pricePct"], "oiPct": PHASE_CONFIG["oiPct"]}
 
 
 def _focus(sym: str, trade_date: _date) -> dict:
@@ -123,6 +127,15 @@ async def _rows_for(sym: str, trade_date: _date, expiries: list[_date]) -> tuple
     return trade_date, rows
 
 
+async def _sector_day(request: Request, sym: str, trade_date: _date) -> Optional[dict]:
+    """The day of the stock's sector, or None: it is an extra line, never a reason to fail."""
+    try:
+        return await sector_change.load(request.app, sym, trade_date)
+    except Exception:
+        logger.exception("sector change of %s (%s) unavailable", sym, trade_date)
+        return None
+
+
 async def _hydrate(sym: str, trade_date: _date, rows: list[dict], buckets: list) -> None:
     """Load the per-strike blobs of `buckets` into `rows`, in place.
 
@@ -186,19 +199,6 @@ async def get_expiries(request: Request, symbol: Optional[str] = None, date: Opt
     except Exception:
         logger.warning("expiries of %s unavailable", sym, exc_info=True)
     return {"tradeDate": None, "expiries": []}
-
-
-# Phase rule (frontend classifyInterval, thresholds sent here so it is one place):
-#   over each interval between two consecutive 3-min snapshots, with
-#   dPrice = change of the FUTURES price (spot if no futures), dCall / dPut = OI change,
-#   a move counts only if |dPrice| >= pricePct % of price, |dOI| >= oiPct % of that side's OI;
-#     CALL BUILD-UP : price up   & Call OI up      CALL UNWINDING : price down & Call OI down
-#     PUT BUILD-UP  : price down & Put OI up       PUT UNWINDING  : price up   & Put OI down
-#   two phases firing at once -> the larger relative OI move wins if it is >= dominance x
-#   the other, otherwise NEUTRAL. "dayPhase" applies the same rule to (previous close -> now)
-#   with dayPhaseConfig, so the headline phase always agrees with the % cards.
-PHASE_CONFIG = {"pricePct": 0.03, "oiPct": 0.1, "dominance": 1.5}
-DAY_PHASE_CONFIG = {"pricePct": 0.1, "oiPct": 0.5, "dominance": 1.2}
 
 
 @router.get("/api/stock-oi")
@@ -272,7 +272,9 @@ async def get_stock_series(
     expiries: Optional[str] = None,
     date: Optional[str] = None,
 ):
-    """One point per stored 3-min snapshot: total Call/Put OI (shares), spot, futures.
+    """One point per stored snapshot: total Call/Put OI (shares), spot, futures and the
+    change % of the stock's sector (engine/sector_day.py); and the phase of every
+    15-minute block (engine/stock_oi_phase.py).
 
     Spot (`price`) and futures (`futPrice`) come from their own instruments; a
     missing price is sent as null, never copied from the other one. Buckets with
@@ -285,7 +287,12 @@ async def get_stock_series(
 
     try:
         trade_date, rows = await _rows_for(sym, trade_date, exp_list)
-        baseline = await load_stock_option_oi_baseline(sym, before=trade_date) if rows else None
+        baseline = sector = None
+        if rows:
+            baseline, sector = await asyncio.gather(
+                load_stock_option_oi_baseline(sym, before=trade_date),
+                _sector_day(request, sym, trade_date),
+            )
         # The series itself is all scalar columns; only resolve_baseline()'s
         # "first_snapshot" fallback reads a blob, so load that one row's.
         await _hydrate(sym, trade_date, rows, [rows[0]["bucket"]] if rows else [])
@@ -299,7 +306,7 @@ async def get_stock_series(
             "symbol": sym, "tradeDate": trade_date.isoformat(), "unit": "shares",
             "bucketMinutes": 1, "asOf": None, "futContract": None, "updateMode": update_mode,
             "prevClose": {"callOI": None, "putOI": None, "price": None, "futPrice": None},
-            "points": [], "phaseConfig": PHASE_CONFIG, "dayPhaseConfig": DAY_PHASE_CONFIG,
+            "points": [], "sector": None, "phases": [], "phaseTotals": None, "phaseRule": _PHASE_RULE,
         }
 
     prev, source = resolve_baseline(baseline, rows)
@@ -310,6 +317,11 @@ async def get_stock_series(
         stock_oi_backfill.schedule(sym)
     since_t = _parse_t(since, _time(0, 0)) if since else None
     last = rows[-1]
+
+    def sector_at(r: dict) -> Optional[float]:
+        t = _t(r)
+        return change_at(sector, t.hour * 60 + t.minute, final=r is last) if sector else None
+
     points = []
     for r in rows:
         if since_t is not None and _t(r) <= since_t:
@@ -320,12 +332,14 @@ async def get_stock_series(
             "futPrice": r.get("fut") or None,
             "callOI": r["call_oi"],
             "putOI": r["put_oi"],
+            "sectorChg": sector_at(r),
         })
 
     # Previous closes of the instruments come from the exchange (`close` field of
     # the quote), never from a row stored after today's close: see previous_close().
     spot_prev = previous_close(rows, "spot_prev")
     fut_prev = previous_close(rows, "fut_prev")
+    phases = phase_blocks(rows)
     return {
         "symbol": sym,
         "tradeDate": trade_date.isoformat(),
@@ -343,12 +357,16 @@ async def get_stock_series(
             "futPrice": fut_prev,
         },
         "points": points,
+        # The stock's sector at the newest reading: average change of its F&O stocks
+        "sector": sector and {"name": sector["name"], "change": sector_at(last), "stocks": sector["stocks"]},
         # Total stored snapshots of the day: a client polling with `since`
         # reloads in full when this exceeds what it holds (minutes inserted
         # behind it by the gap backfill).
         "snapshots": len(rows),
-        "phaseConfig": PHASE_CONFIG,
-        "dayPhaseConfig": DAY_PHASE_CONFIG,
+        # Always the whole day, also with `since`: a new reading moves the running block.
+        "phases": phases,
+        "phaseTotals": phase_minutes(phases),
+        "phaseRule": _PHASE_RULE,
     }
 
 

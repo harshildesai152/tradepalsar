@@ -449,7 +449,7 @@ export default function SectorialOI() {
     const id = setInterval(() => {
       n += 1;
       const m = istMinutes();
-      // After the close only the final OI is still to come (closing pass from 15:45): every 5 minutes until 17:00.
+      // After the close only the final OI is still to come (closing pass from 16:00): every 5 minutes until 17:15.
       if (document.hidden || m < OPEN_MIN || m > FINAL_BY_MIN || (m > CLOSE_MIN && n % 5)) return;
       setTick((t) => t + 1);
     }, 60000);

@@ -1777,9 +1777,9 @@ async def _consume_feed(app: FastAPI) -> None:
         _soi_day: dict[str, object] = {"day": None}
 
         def _soi_in_session(now) -> bool:
-            # OI stops changing at 15:30; a pass may finish a few minutes later
-            # and is then stamped 15:30 (bucket_of clamps), capturing the close.
-            return is_trading_day(now.date()) and _MOs <= now.time() <= _tm(15, 40)
+            # Stock F&O trade until 15:45; a pass may finish a few minutes later
+            # and is then stamped 15:45 (bucket_of clamps), capturing the close.
+            return is_trading_day(now.date()) and _MOs <= now.time() <= _tm(15, 55)
 
         def _soi_spots() -> dict[str, float]:
             return {
@@ -1878,9 +1878,9 @@ async def _consume_feed(app: FastAPI) -> None:
                     last_start, last_day, close_done = None, now.date(), False
                 # ONE closing pass records the close and writes tomorrow's
                 # baseline (a fallback: NSE's bhavcopy replaces it ~18:00). It
-                # starts at 15:45, not 15:30: the exchange's final OI lands a few
+                # starts at 16:00, not 15:45: the exchange's final OI lands a few
                 # minutes after the close (Dec 8 2026: a 15:31 read was stale).
-                closing = is_trading_day(now.date()) and _tm(15, 45) <= now.time() <= _tm(16, 45)
+                closing = is_trading_day(now.date()) and _tm(16, 0) <= now.time() <= _tm(17, 0)
                 if closing:
                     due = not close_done
                 else:

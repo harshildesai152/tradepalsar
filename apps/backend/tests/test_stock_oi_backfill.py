@@ -115,8 +115,8 @@ def test_backfill_fills_only_missing_minutes_and_runs_once(fake_repo):
 
 def test_after_the_close_the_whole_session_is_filled(fake_repo):
     n = asyncio.run(bf.backfill_symbol(FakeSource(), "RELIANCE", DAY, IST.localize(datetime(2026, 12, 10, 22, 30))))
-    assert n == (15 * 60 + 30 - (9 * 60 + 15) + 1) - 2                       # every session minute but the 2 live ones
-    assert max(fake_repo).strftime("%H:%M") == "15:30"
+    assert n == (15 * 60 + 45 - (9 * 60 + 15) + 1) - 2                       # every session minute but the 2 live ones
+    assert max(fake_repo).strftime("%H:%M") == "15:45"
 
 
 def test_backfill_writes_nothing_when_history_disagrees_with_live(fake_repo):

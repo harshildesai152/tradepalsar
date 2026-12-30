@@ -3,8 +3,10 @@
 // Minutes are minutes of the day in IST, whatever the viewer's time zone is.
 
 export const OPEN_MIN = 9 * 60 + 15;
-export const CLOSE_MIN = 15 * 60 + 30; // exchange close: OI never moves after it
-export const FINAL_BY_MIN = 17 * 60;   // the backend's closing pass (from 15:45) has stored the final OI by then
+// Stock futures and options trade until 15:45 since 7 Dec 2026 (the shares themselves stop at 15:30).
+// The same minute as CLOSE_MINUTE in the backend (services/stock_oi_ingest.py).
+export const CLOSE_MIN = 15 * 60 + 45;
+export const FINAL_BY_MIN = 17 * 60 + 15; // the backend's closing pass (from 16:00) has stored the final OI by then
 
 export const PRESETS = [
   [5, "Last 5 mins"], [10, "Last 10 mins"], [15, "Last 15 mins"], [30, "Last 30 mins"],

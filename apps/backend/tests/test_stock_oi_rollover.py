@@ -43,8 +43,8 @@ def test_close_is_readable_only_between_two_sessions():
     assert roll.readable_close(_at(d, 8, 30)) == date(2026, 12, 28)
     assert roll.readable_close(_at(d, 9, 5)) is None
     assert roll.readable_close(_at(d, 12, 0)) is None
-    assert roll.readable_close(_at(d, 15, 45)) is None
-    assert roll.readable_close(_at(d, 15, 55)) == d
+    assert roll.readable_close(_at(d, 16, 0)) is None
+    assert roll.readable_close(_at(d, 16, 10)) == d
     assert roll.readable_close(_at(date(2026, 12, 30), 0, 20)) == d
     assert roll.readable_close(_at(date(2026, 12, 26), 12, 0)) != date(2026, 12, 26)   # Saturday
 
@@ -90,22 +90,22 @@ def _run(monkeypatch, stored, now, keep=lambda s: True):
 
 
 def test_after_an_expiry_the_next_series_close_is_stored(monkeypatch):
-    r, saved, _ = _run(monkeypatch, {"TCS": EXPIRY}, _at(EXPIRY, 16, 0))
+    r, saved, _ = _run(monkeypatch, {"TCS": EXPIRY}, _at(EXPIRY, 16, 30))
     assert r == {"day": EXPIRY, "missing": 1, "saved": 1}
     day, row = saved["TCS"]
     assert day == EXPIRY and row["expiry"] == NEXT
-    assert row["bucket"].astimezone(IST).strftime("%H:%M") == "15:30" and row["source"] == "angel_close"
+    assert row["bucket"].astimezone(IST).strftime("%H:%M") == "15:45" and row["source"] == "angel_close"
 
 
 def test_nothing_is_read_when_every_close_is_there_or_the_market_trades(monkeypatch):
-    r, saved, src = _run(monkeypatch, {"TCS": NEXT}, _at(EXPIRY, 16, 0))
+    r, saved, src = _run(monkeypatch, {"TCS": NEXT}, _at(EXPIRY, 16, 30))
     assert r["missing"] == 0 and not saved and src.asked is None
     r, saved, src = _run(monkeypatch, {}, _at(EXPIRY, 11, 0))
     assert r["day"] is None and not saved and src.asked is None
 
 
 def test_an_incomplete_chain_is_not_stored(monkeypatch):
-    r, saved, _ = _run(monkeypatch, {"TCS": EXPIRY}, _at(EXPIRY, 16, 0), keep=lambda s: False)
+    r, saved, _ = _run(monkeypatch, {"TCS": EXPIRY}, _at(EXPIRY, 16, 30), keep=lambda s: False)
     assert r["missing"] == 1 and r["saved"] == 0 and not saved
 
 

@@ -66,7 +66,7 @@ async def backfill_symbol(source, symbol: str, day: date | None = None, now: dat
             return 0
         have = {_minute(r["bucket"]) for r in rows}
         # During the session the live collector owns the minutes after its last
-        # snapshot; once the session is over the whole day up to 15:30 is filled.
+        # snapshot; once the session is over the whole day up to the close is filled.
         now = (now or datetime.now(IST)).astimezone(IST)
         over = now.date() > day or _minute(now) > CLOSE_MINUTE + 1
         last_m = CLOSE_MINUTE if over else max(have)

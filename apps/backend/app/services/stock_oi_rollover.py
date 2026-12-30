@@ -21,11 +21,11 @@ import logging
 from datetime import date, datetime, time
 
 from app.core.timeframes import IST, is_trading_day
-from app.engine.stock_oi_calc import previous_session
+from app.engine.stock_oi_calc import SESSION_CLOSE, previous_session
 
 logger = logging.getLogger(__name__)
 
-SETTLED = time(15, 50)   # the exchange's final OI is out (the closing pass reads from 15:45)
+SETTLED = time(16, 5)    # the exchange's final OI is out (the closing pass reads from 16:00)
 PRE_OPEN = time(9, 0)    # orders are accepted from here on: too late to read yesterday's close
 
 
@@ -68,7 +68,7 @@ async def store_missing_closes(source, now: datetime | None = None) -> dict:
     missing = stocks_without_close(chains, await repo.stock_oi_baseline_expiries(day))
     if not missing:
         return {"day": day, "missing": 0, "saved": 0}
-    close = datetime.combine(day, time(15, 30))
+    close = datetime.combine(day, SESSION_CLOSE)
     bucket = IST.localize(close) if hasattr(IST, "localize") else close.replace(tzinfo=IST)
     saved = 0
 
