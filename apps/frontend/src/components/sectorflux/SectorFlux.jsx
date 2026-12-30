@@ -324,11 +324,17 @@ const perfSeries = (series, from = 0) => {
   const base = series[from] ?? 0, den = Math.max(Math.abs(series[0] ?? 0), 0.1);
   return series.map((v) => +(((v - base) / den) * 100).toFixed(1));
 };
-const fmtP = (v) => {
+// a sector that was near 0% at 09:15 gives a large number: it is shown as it is, from 1,000 without decimals
+const fmtP = (v, d = 1) => {
   if (v == null) return "—";
-  if (Math.abs(v) > 500) return v > 0 ? "+500%" : "-500%";
-  const t = v.toFixed(1);
-  return Number(t) === 0 ? "0.0%" : `${v > 0 ? "+" : ""}${t}%`;
+  const t = Math.abs(v) >= 999.95 ? Math.round(v).toLocaleString("en-IN") : v.toFixed(d);
+  return Number(v.toFixed(d)) === 0 ? "0.0%" : `${v > 0 ? "+" : ""}${t}%`;
+};
+// the sum behind a performance %, for its tooltip
+const perfNote = (r) => {
+  const b = r.series[0] ?? 0, small = Math.abs(b) < 0.1;
+  return `Change ${fmt(r.chg)} ÷ ${TIMES[0]} value ${small ? "0.10" : Math.abs(b).toFixed(2)}% = ${r.perf.toFixed(1)}%${
+    small ? `. The ${TIMES[0]} value is ${fmt(b)}: under 0.10% it counts as 0.10%` : ""}`;
 };
 // slot indexes shown for a timeframe: every `step` slots, always ending on the latest one
 const pick = (last, step, first = 0) => {
@@ -471,7 +477,7 @@ function Chart({ chg, pf, k, cursor, from, tf, hover, setHover }) {
           <g key={t}>
             {t !== 0 && <line x1={P.l} x2={W - P.r} y1={y(t)} y2={y(t)} stroke="var(--line)" />}
             <text x={P.l - 12} y={y(t) + 4} textAnchor="end" className="ax l">{t === 0 ? "0" : sg(t, decL)}</text>
-            <text x={W - P.r + 12} y={y(t) + 4} className="ax r2">{t === 0 ? "0" : sg(pAt(t), decR)}</text>
+            <text x={W - P.r + 12} y={y(t) + 4} className="ax r2">{t === 0 ? "0" : fmtP(pAt(t), decR)}</text>
           </g>
         ))}
         {xt.map((i) => !(hov && Math.abs(x(i) - x(h)) < 36) && <text key={`t${i}`} x={x(i)} y={H - 12} textAnchor="middle" className="ax">{TIMES[i]}</text>)}
@@ -870,7 +876,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
               </i>{cap}
             </span>
             <span className="bmain"><SectorLogo name={r.name} className="tile sm2" /><b className="bname">{r.name}</b><span className={`mono big2 ${tone(r.chg)}`}>{fmt(r.chg)}</span></span>
-            <span className="bsub"><small className="mono" title={`Exact performance: ${r.perf.toFixed(1)}%`}>{fmtP(r.perf)} performance</small></span>
+            <span className="bsub"><small className="mono" title={perfNote(r)}>{fmtP(r.perf)} performance</small></span>
           </button>
         ))}
         <div className="seg1 rotc">
@@ -956,7 +962,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
             <div className="tr th">
               <span title="Rank by change %">Rank</span><span>Sector</span>
               {cols.map((i) => <span key={i} className={`mono t ${i === cursor ? "cur" : ""}`}>{i >= from ? TIMES[i] : "—"}</span>)}
-              <span>Strength</span><span className="r" title={`Performance vs the ${TIMES[0]} value`}>Perf %</span><span className="r" title={`Change ${TIMES[from]}–${TIMES[cursor]}`}>Change</span><span className="r" title={`Value at ${TIMES[from]}`}>Start</span>
+              <span>Strength</span><span className="r" title={`Change divided by the ${TIMES[0]} value`}>Perf %</span><span className="r" title={`Change ${TIMES[from]}–${TIMES[cursor]}`}>Change</span><span className="r" title={`Value at ${TIMES[from]}`}>Start</span>
             </div>
             {rows.map((r, n) => (
               <button key={r.name} ref={flip(r.name)} className="tr row" aria-label={`${r.name}, rank ${r.rk}, change ${fmt(r.chg)}, performance ${fmtP(r.perf)}. Open details`} onClick={() => setOpen(r.name)}>
@@ -967,7 +973,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
                   return <span key={i} className={`mono t ${tone(v)} ${i === cursor ? "cur" : ""}`}>{fmt(v)}</span>;
                 })}
                 <span className="str"><em><u className={tone(r.chg)} style={{ width: `${strength(r.chg)}%` }} /></em><b className="mono">{strength(r.chg)}%</b></span>
-                <span className="r"><b title={`Base ${TIMES[0]}: ${fmt(r.series[0])}, exact ${r.perf.toFixed(1)}%`} className={`badge mono ${toneP(r.perf)}`}>{fmtP(r.perf)}</b></span>
+                <span className="r"><b title={perfNote(r)} className={`badge mono ${toneP(r.perf)}`}>{fmtP(r.perf)}</b></span>
                 <span className="r"><b className={`mono chgpill ${tone(r.chg)}`} title={`Change ${TIMES[from]}–${TIMES[cursor]}`}><i aria-hidden="true">{tone(r.chg) === "up" ? "▲" : tone(r.chg) === "dn" ? "▼" : "●"}</i>{fmt(r.chg)}</b></span>
                 <span className="r"><b className={`mono pf ${tone(r.start)}`}>{fmt(r.start)}</b></span>
               </button>
