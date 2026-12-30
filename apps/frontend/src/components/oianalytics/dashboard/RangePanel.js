@@ -3,7 +3,8 @@
 import React, { useRef, useState } from "react";
 import { clockLabel } from "./ui";
 
-const PRESETS = ["Last 5 mins", "Last 10 mins", "Last 15 mins", "Last 30 mins", "Last 1 Hr", "Last 2 Hrs", "Last 3 Hrs", "Full Day"];
+const PRESETS = ["Last 5 mins", "Last 10 mins", "Last 15 mins", "Last 30 mins", "Last 1 Hr", "Last 2 Hrs", "Last 3 Hrs"];
+const FULL = "Full Day";
 const STRIKE_OPTIONS = [["Show All", "Show All"], [5, "5"], [10, "10"], [15, "15"]];
 
 /**
@@ -12,16 +13,20 @@ const STRIKE_OPTIONS = [["Show All", "Show All"], [5, "5"], [10, "10"], [15, "15
  * A start at 9:15 measures vs the previous day's close; a later start gives the
  * change between the two times. Hovering the track shows the time under the
  * cursor; clicking (or click-dragging) the track moves the nearest handle there.
+ * While the range ends before the newest time, Full Day is the way back to it, so
+ * it stands out and says so, as on the Stock OI timeline. `live`: that newest time
+ * is the running session's.
  */
 export function RangePanel({
   times, startIndex, endIndex, maxIndex, onRangeChange,
-  selectedPreset, onPreset, strikeCount, onStrikeCount,
+  live, selectedPreset, onPreset, strikeCount, onStrikeCount,
 }) {
   const last = Math.max(1, times.length - 1);
   const cap = Math.min(last, Math.max(1, maxIndex ?? last));
   const pct = (i) => (i / last) * 100;
   const s = Math.min(startIndex, cap - 1), e = Math.min(Math.max(endIndex, s + 1), cap);
   const close = pct(e) - pct(s) < 14;
+  const back = e < cap;
 
   const sliderRef = useRef(null);
   const dragRef = useRef(null); // "start" | "end" while dragging from a track click
@@ -104,6 +109,10 @@ export function RangePanel({
               {p}
             </button>
           ))}
+          <button type="button" className={`rp-chip ${back ? "back" : selectedPreset === FULL ? "on" : ""}`} onClick={() => onPreset(FULL)}
+            title={back ? `Back to ${live ? "the current time" : "the latest reading"} (${clockLabel(times[cap])})` : undefined}>
+            {back ? <><i className={live ? "live" : ""} />{live ? "Live" : "Latest"}<span>&middot; {FULL}</span></> : FULL}
+          </button>
         </div>
         <div className="rp-strike">
           <span className="rp-label rp-strike-cap">Strike range</span>

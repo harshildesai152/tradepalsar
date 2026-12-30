@@ -208,6 +208,7 @@ export function MarketDashboard() {
                   endIndex={win.end}
                   maxIndex={win.now}
                   onRangeChange={(start, end) => setRange({ preset: null, start, end: end >= win.now ? null : end })}
+                  live={clock.open && data?.trade_date === clock.today}
                   selectedPreset={range.preset}
                   onPreset={(preset) => setRange({ ...FULL_DAY, preset })}
                   strikeCount={strikeCount}
