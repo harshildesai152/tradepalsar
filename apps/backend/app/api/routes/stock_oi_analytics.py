@@ -27,7 +27,7 @@ from app.db.repository import (
     load_stock_option_oi_baseline,
     latest_stock_option_oi_date,
 )
-from app.engine.sector_day import change_at
+from app.engine.sector_day import AUCTION_START, change_at
 from app.engine.stock_oi_calc import (
     SESSION_CLOSE,
     SESSION_OPEN,
@@ -39,7 +39,7 @@ from app.engine.stock_oi_calc import (
     side_total,
 )
 from app.engine.stock_oi_phase import PHASE_CONFIG, PHASE_MINUTES, phase_blocks, phase_minutes
-from app.services import sector_change, stock_oi_backfill, stock_oi_focus
+from app.services import day_close, sector_change, stock_oi_backfill, stock_oi_focus
 from app.services.stock_oi_ingest import parse_strikes
 
 logger = logging.getLogger(__name__)
@@ -125,7 +125,23 @@ async def _rows_for(sym: str, trade_date: _date, expiries: list[_date]) -> tuple
         if fallback and fallback != trade_date:
             trade_date = fallback
             rows = await load_stock_option_oi_day_light(sym, trade_date, expiries)
-    return trade_date, rows
+    return trade_date, await _at_official_close(sym, trade_date, rows)
+
+
+async def _at_official_close(sym: str, trade_date: _date, rows: list[dict]) -> list[dict]:
+    """`rows` with the share's official close (closing auction) as the session's last price.
+
+    A rebuilt minute carries the last candle instead, which is not the auction's price;
+    Sector Scope and the sector line show the official close too. Without one, as stored.
+    """
+    if not rows or _t(rows[-1]).hour * 60 + _t(rows[-1]).minute < AUCTION_START:
+        return rows
+    try:
+        close = (await day_close.load(trade_date)).get(sym)
+    except Exception:
+        logger.exception("official close of %s (%s) unavailable", sym, trade_date)
+        return rows
+    return [*rows[:-1], {**rows[-1], "spot": close}] if close else rows
 
 
 async def _sector_day(request: Request, sym: str, trade_date: _date) -> Optional[dict]:
