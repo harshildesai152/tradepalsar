@@ -31,6 +31,12 @@ const DEFAULT_INDEX_TAB = "ALL";
 const DEFAULT_CZ_LEVELS = [1];
 const STATUS_IDS = ["BREAKOUT", "BREAKDOWN"];
 
+// A sector tile's number and bar while that signal is picked.
+const SIGNAL_TONE = {
+  BREAKOUT: { text: "text-emerald-700 dark:text-emerald-300", bar: "bg-emerald-500" },
+  BREAKDOWN: { text: "text-rose-700 dark:text-rose-300", bar: "bg-rose-500" },
+};
+
 // The server pushes the zones at least every 30 s while the market runs. With a frame
 // newer than this, a REST poll would only fetch the same data again.
 const PUSH_FRESH_MS = 45000;
@@ -166,21 +172,26 @@ const inIndexTab = (row, tab) =>
 
 // All filters run here, over the full list the server sends: a click answers at once,
 // and the badge counts always come from the same data as the table.
-//   base  -> index tab + CZ level (what the sector tiles and BO/BD badges count)
-//   table -> base + the picked sectors and signals
+//   base   -> index tab + CZ level (what the BO/BD badges count)
+//   signal -> base + the picked signals (what the sector tiles count)
+//   table  -> signal + the picked sectors
 function applyCzFilters(rows, { indexTab, czLevels, sectors, statuses }) {
   const base = rows.filter(
     (row) =>
       inIndexTab(row, indexTab) &&
       (czLevels.length === 0 || czLevels.includes(row.czNumber))
   );
-  const table = base.filter(
-    (row) =>
-      (sectors.length === 0 || sectors.includes(row.sector.toUpperCase())) &&
-      (statuses.length === 0 || statuses.includes(row.status))
-  );
-  return { base, table };
+  const signal = base.filter((row) => statuses.length === 0 || statuses.includes(row.status));
+  const table = signal.filter((row) => sectors.length === 0 || sectors.includes(row.sector.toUpperCase()));
+  return { base, signal, table };
 }
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// What a sector tile (or all of them together) counts: "13 zones", or with signals picked
+// "2 breakouts", "2 breakouts and 9 breakdowns".
+const countText = (counts, signals) =>
+  signals.length ? signals.map((id) => plural(counts[id], id.toLowerCase())).join(" and ") : plural(counts.total, "zone");
 
 const timeOf = (iso) => (iso ? Date.parse(iso) || null : null);
 
@@ -475,7 +486,7 @@ export function ConsolidationZoneScannerDashboard() {
 
   // Everything the page shows comes from one list, so table and counts always agree.
   const allRows = useMemo(() => (data?.rows ?? []).map(toTableRow), [data]);
-  const { base: countsData, table: stocksData } = useMemo(
+  const { base: countsData, signal: tileData, table: stocksData } = useMemo(
     () =>
       applyCzFilters(allRows, {
         indexTab: selectedIndexTab,
@@ -486,16 +497,22 @@ export function ConsolidationZoneScannerDashboard() {
     [allRows, selectedIndexTab, selectedCzLevels, selectedSectors, selectedStatuses]
   );
 
-  // Zone count per sector, straight from the current category/CZ dataset.
+  // The picked signals, always in the order of their buttons.
+  const pickedSignals = useMemo(() => STATUS_IDS.filter((id) => selectedStatuses.includes(id)), [selectedStatuses]);
+
+  // Zone count per sector within the index tab + CZ level. With a signal picked only the
+  // zones that broke that way count, so a tile's number is the rows it gives in the table.
   const sectorCounts = useMemo(() => {
     const counts = {};
-    countsData.forEach((s) => {
+    tileData.forEach((s) => {
       const sec = (s.sector || "").toUpperCase();
       if (!sec || sec === "OTHER") return;
-      counts[sec] = (counts[sec] || 0) + 1;
+      counts[sec] ??= { total: 0, BREAKOUT: 0, BREAKDOWN: 0 };
+      counts[sec].total++;
+      if (STATUS_IDS.includes(s.status)) counts[sec][s.status]++;
     });
     return counts;
-  }, [countsData]);
+  }, [tileData]);
 
   // Every sector of the F&O list gets a chip (zero-count included). Ordered by zone
   // count so the busiest sectors lead, empty sectors trail alphabetically.
@@ -504,19 +521,21 @@ export function ConsolidationZoneScannerDashboard() {
       (sectorIds.length ? sectorIds : Object.keys(sectorCounts)).map((id) => ({
         id,
         name: id,
-        count: sectorCounts[id] || 0,
-      })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+        counts: sectorCounts[id] || { total: 0, BREAKOUT: 0, BREAKDOWN: 0 },
+      })).sort((a, b) => b.counts.total - a.counts.total || a.name.localeCompare(b.name)),
     [sectorIds, sectorCounts]
   );
 
-  // Header summary for the sector tiles: zones in view, sectors that have
+  // Header summary for the sector tiles: zones (or breaks) in view, sectors that have
   // any, and the busiest sector's count (the full width of each tile's bar).
   const zoneSummary = useMemo(() => {
-    const counts = sectorChips.map((c) => c.count);
+    const sum = (key) => sectorChips.reduce((n, c) => n + c.counts[key], 0);
     return {
-      total: counts.reduce((a, b) => a + b, 0),
-      activeSectors: counts.filter((n) => n > 0).length,
-      max: Math.max(0, ...counts),
+      total: sum("total"),
+      BREAKOUT: sum("BREAKOUT"),
+      BREAKDOWN: sum("BREAKDOWN"),
+      activeSectors: sectorChips.filter((c) => c.counts.total > 0).length,
+      max: Math.max(0, ...sectorChips.map((c) => c.counts.total)),
     };
   }, [sectorChips]);
 
@@ -641,8 +660,7 @@ export function ConsolidationZoneScannerDashboard() {
                         Sectors &amp; no. of CZ
                       </h2>
                       <p className="text-[11px] font-semibold text-muted-foreground tabular-nums">
-                        {zoneSummary.total} {zoneSummary.total === 1 ? "zone" : "zones"} in{" "}
-                        {zoneSummary.activeSectors} {zoneSummary.activeSectors === 1 ? "sector" : "sectors"}
+                        {countText(zoneSummary, pickedSignals)} in {plural(zoneSummary.activeSectors, "sector")}
                       </p>
                     </div>
                   </div>
@@ -657,23 +675,33 @@ export function ConsolidationZoneScannerDashboard() {
                   )}
                 </div>
 
-                {/* Sector tiles: count plus a bar for its share of the busiest sector */}
+                {/* Sector tiles: count plus a bar for its share of the busiest sector. With a
+                    signal picked both turn to that signal; with both picked, breakouts then
+                    breakdowns, each in its own colour. */}
                 <div
                   className="grid gap-2 px-4 pt-3 pb-4"
                   style={{ gridTemplateColumns: "repeat(auto-fill, minmax(148px, 1fr))" }}
                 >
                   {sectorChips.map((sector) => {
                     const isSelected = selectedSectors.includes(sector.id);
-                    const zoneCount = sector.count;
-                    const share = zoneSummary.max > 0 ? zoneCount / zoneSummary.max : 0;
-                    const isEmpty = zoneCount === 0;
+                    const isEmpty = sector.counts.total === 0;
+                    const parts = pickedSignals.length
+                      ? pickedSignals.map((id) => ({ id, count: sector.counts[id], ...SIGNAL_TONE[id] }))
+                      : [
+                          {
+                            id: "ZONE",
+                            count: sector.counts.total,
+                            text: isSelected ? "text-primary" : "text-foreground",
+                            bar: isSelected ? "bg-primary" : "bg-primary/45 group-hover:bg-primary/60",
+                          },
+                        ];
 
                     return (
                       <button
                         key={sector.id}
                         type="button"
                         aria-pressed={isSelected}
-                        title={`${sector.name}: ${zoneCount} ${zoneCount === 1 ? "zone" : "zones"}`}
+                        title={`${sector.name}: ${countText(sector.counts, pickedSignals)}`}
                         onClick={() =>
                           setSelectedSectors((prev) =>
                             prev.includes(sector.id)
@@ -700,23 +728,28 @@ export function ConsolidationZoneScannerDashboard() {
                           >
                             {sector.name}
                           </span>
-                          <span
-                            className={cn(
-                              "text-sm font-black tabular-nums",
-                              isSelected ? "text-primary" : isEmpty ? "text-muted-foreground" : "text-foreground"
-                            )}
-                          >
-                            {zoneCount}
+                          <span className="flex gap-1.5 text-sm font-black tabular-nums">
+                            {parts.map((part) => (
+                              <span
+                                key={part.id}
+                                className={part.count === 0 && !(isSelected && part.id === "ZONE") ? "text-muted-foreground" : part.text}
+                              >
+                                {part.count}
+                              </span>
+                            ))}
                           </span>
                         </span>
-                        <span className="block h-1 w-full rounded-full bg-secondary overflow-hidden" aria-hidden="true">
-                          <span
-                            className={cn(
-                              "block h-full rounded-full motion-safe:transition-[width] motion-safe:duration-500",
-                              isSelected ? "bg-primary" : "bg-primary/45 group-hover:bg-primary/60"
-                            )}
-                            style={{ width: `${Math.round(share * 100)}%` }}
-                          />
+                        <span className="flex h-1 w-full rounded-full bg-secondary overflow-hidden" aria-hidden="true">
+                          {parts.map((part) => (
+                            <span
+                              key={part.id}
+                              className={cn(
+                                "block h-full rounded-full motion-safe:transition-[width] motion-safe:duration-500",
+                                part.bar
+                              )}
+                              style={{ width: `${zoneSummary.max > 0 ? Math.round((part.count / zoneSummary.max) * 100) : 0}%` }}
+                            />
+                          ))}
                         </span>
                       </button>
                     );
