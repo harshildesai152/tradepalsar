@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { CLOSE_MIN, FULL, OPEN_MIN, PRESETS, istISO, resolveRange, sessionEnd, t12 } from "./oiSession";
+import { CLOSE_MIN, FULL, OPEN_MIN, PRESETS, resolveRange, sessionEnd, t12 } from "./oiSession";
 
 /* Controls shared by Sectorial OI and Stock OI. Styles: stockOi.css (.oic-*). */
 
@@ -68,7 +68,8 @@ export function OiTimeline({ sel, onChange, live, dataEnd, busy }) {
   const isOn = (n) => sel.preset === n || (!sel.preset && r.to - r.from === n);
   const isFull = r.from === OPEN_MIN && r.to >= end;
   const mins = r.to - r.from;
-  const span = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ""}` : `${mins}m`;
+  // Away from the newest reading, Full Day is the way back to it, so it stands out and says so
+  const open = live && end < CLOSE_MIN, back = r.to < end;
   const tip = drag ? r[drag] : hover;
 
   const handle = (name, label) => (
@@ -98,16 +99,14 @@ export function OiTimeline({ sel, onChange, live, dataEnd, busy }) {
           {handle("from", "Start time")}
           {handle("to", "End time")}
         </div>
-        <span className="oic-time end">{t12(r.to)}{live && r.to >= end ? <small>latest</small> : null}</span>
+        <span className="oic-time end">{t12(r.to)}{live && !back ? <small className={open ? "live" : undefined}>{open ? "Live" : "latest"}</small> : null}</span>
       </div>
       <div className="oic-quick-row">
         <div className="oic-quick" role="group" aria-label="Quick ranges">
           {PRESETS.map(([n, label]) => <button type="button" key={n} aria-pressed={!isFull && isOn(n)} onClick={() => quick(n)}>{label}</button>)}
-          <button type="button" aria-pressed={isFull} onClick={() => onChange(FULL)}>Full Day</button>
-        </div>
-        <div className="oic-sum num">
-          {r.to < end && <button type="button" className="oic-latest" onClick={() => emit(r.from, end)}>Go to {live ? "latest" : "close"} ({t12(end)})</button>}
-          <span>{busy ? "Updating" : "Window"} <b>{span}</b></span>
+          <button type="button" className={back ? "oic-back" : undefined} aria-pressed={isFull} onClick={() => onChange(FULL)} title={back ? `Back to ${open ? "the current time" : "the close"} (${t12(end)})` : undefined}>
+            {back && open ? <><i />Live<span>&middot; Full Day</span></> : "Full Day"}
+          </button>
         </div>
       </div>
     </section>
@@ -138,14 +137,6 @@ export function OiExpiryPicker({ list, active, onToggle }) {
         })}
       </div>
     </div>
-  );
-}
-
-export function OiDateField({ value, onChange, label = "Trading date" }) {
-  return (
-    <label className="oic-date"><span className="oic-lbl">{label}</span>
-      <input type="date" className="num" value={value} max={istISO()} onChange={(e) => e.target.value && onChange(e.target.value)} />
-    </label>
   );
 }
 

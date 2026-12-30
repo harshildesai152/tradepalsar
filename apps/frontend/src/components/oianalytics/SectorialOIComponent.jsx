@@ -6,7 +6,7 @@ import { useFollowSession } from "@/hooks/useFollowSession";
 import { apiClient } from "@/lib/api";
 import { latestTradingDate } from "@/lib/market";
 import { MAX_JOIN_MIN, OiChangeCard, OiDistribution, OiMovement, SIDES, fmtOI, fmtPct, niceStep } from "./OiCards";
-import { OiDateField, OiExpiryPicker, OiTimeline, expiryItem } from "./OiControls";
+import { OiExpiryPicker, OiTimeline, expiryItem } from "./OiControls";
 import { CLOSE_MIN, FINAL_BY_MIN, FULL, OPEN_MIN, followsEnd, hhmm, istISO, istMinutes, minuteOf, resolveRange, t12, toMin } from "./oiSession";
 import "./stockOi.css";
 
@@ -511,7 +511,6 @@ export default function SectorialOI() {
           <h1 className="oic-title">Sectorial OI</h1>
           <span className="oic-asof num">{asOfMin != null ? `Data as of ${t12(asOfMin)} IST${live ? "" : ` \u00b7 ${date}`}` : waiting ? "Loading..." : "No data stored"}</span>
         </div>
-        <OiDateField value={date} onChange={showDate} />
       </div>
 
       <OiTimeline sel={sel} onChange={setSel} live={live} dataEnd={dataEnd} busy={loading && raw.length > 0} />
@@ -562,7 +561,7 @@ export default function SectorialOI() {
           </div>
         </div>
         {error && !keepOnError ? (
-          <div className="oic-note oic-err">Could not load sector OI. {error}. {live ? "Retrying automatically." : "Change the date or time range to retry."}</div>
+          <div className="oic-note oic-err">Could not load sector OI. {error}. {live ? "Retrying automatically." : "Change the time range to retry."}</div>
         ) : loading && !raw.length ? (
           <div className="oic-note">Loading sector OI...</div>
         ) : !hasBars ? (

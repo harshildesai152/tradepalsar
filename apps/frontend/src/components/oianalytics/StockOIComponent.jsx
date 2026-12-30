@@ -5,14 +5,14 @@ import { useFollowSession } from "@/hooks/useFollowSession";
 import { apiClient } from "@/lib/api";
 import { latestTradingDate } from "@/lib/market";
 import { MAX_JOIN_MIN, OiChangeCard, OiDistribution, OiMovement, SIDES, arrow, fmtOI, fmtPct, fullOI, gapPath, pcOf, useBox } from "./OiCards";
-import { OiDateField, OiExpiryPicker, OiTimeline, expiryItem } from "./OiControls";
-import { CLOSE_MIN, FINAL_BY_MIN, FULL, OPEN_MIN, hhmm, istISO, istMinutes, minuteOf, resolveRange, t12, toMin } from "./oiSession";
+import { OiExpiryPicker, OiTimeline, expiryItem } from "./OiControls";
+import { CLOSE_MIN, FINAL_BY_MIN, FULL, OPEN_MIN, hhmm, istISO, istMinutes, minuteOf, resolveRange, sessionEnd, t12, toMin } from "./oiSession";
 import "./stockOi.css";
 
 /* ==========================================================================
    TRADE PULSAR · STOCK OI PAGE · STOCK OI
    One stock at a time: search -> ANALYSE -> total CALL / PUT OI of the chosen expiries and time range.
-     1. Stock search, date and expiries          2. Time range
+     1. Stock search and expiries                2. Time range
      3. Net Position & Distribution              4. Intraday OI movement
      5. Stock OI Overview: Put OI, Call OI, spot and futures as % change from the previous close,
         the OI phase of every interval and the summary tiles
@@ -520,11 +520,9 @@ export default function StockOI() {
     return () => { alive = false; };
   }, []);
 
-  const pickDate = (v) => {
-    if (!v || v > istISO()) return;
-    setDate(v); setSel(FULL); setApplied(FULL);
-  };
-  useFollowSession(date, pickDate);
+  // The day is never picked: only the last session is stored, and the page moves to a new one by itself
+  const showDate = (v) => { setDate(v); setSel(FULL); setApplied(FULL); };
+  useFollowSession(date, showDate);
   useEffect(() => { const id = setTimeout(() => setApplied(sel), 250); return () => clearTimeout(id); }, [sel]);
 
   const expReady = exp && exp.symbol === req.symbol && exp.date === date ? exp : null;
@@ -607,11 +605,12 @@ export default function StockOI() {
     if (points.length <= 1) notice = `Only one OI reading is stored so far (${t12(dataEnd)} IST). Changes and charts fill in from the next one${um?.focus ? " (about 1 minute)" : ""}.`;
     else if (lagMin > (um?.focus ? 8 : 3 * (um?.sweepMinutes || 5))) notice = `The newest OI reading of ${req.symbol} is from ${t12(dataEnd)} IST (${lagMin} min ago). The data feed is running behind; this page updates by itself when new data arrives.`;
   }
+  const past = range.to < sessionEnd(viewLive, dataEnd); // an earlier time was picked: not live, even on a trading day
   const asOf = data?.asOf ? `${t12(minuteOf(data.asOf))} IST` : "n/a";
   const statusLine = status === "retry" || (series.status === "retry" && series.series) ? <span className="s3-live err" role="status">Unable to fetch OI data. Retrying...</span>
     : status !== "ok" || !data ? null
     : otherDay ? <span className="s3-live warn num" role="status">No data stored for {date}. Showing {otherDay}</span>
-    : <span className="s3-live num" role="status">{live && !closed ? <><i />Live &middot; </> : closed ? "Market closed \u00b7 " : ""}Data as of {asOf}{!live ? ` \u00b7 ${date}` : !closed && every ? ` \u00b7 ${every}` : ""}</span>;
+    : <span className="s3-live num" role="status">{live && !closed && !past ? <><i />Live &middot; </> : closed ? "Market closed \u00b7 " : ""}Data as of {asOf}{!live ? ` \u00b7 ${date}` : !closed && !past && every ? ` \u00b7 ${every}` : ""}</span>;
 
   return (
     <section className="soi s3" aria-label="Stock OI">
@@ -619,7 +618,6 @@ export default function StockOI() {
       <div className="oic-card s3-pick">
         <StockSearch stocks={stocks} text={text} setText={setText} found={found} onAnalyse={analyse} />
         <button type="button" className="s3-btn" onClick={analyse} disabled={!found}>ANALYSE</button>
-        <OiDateField value={date} onChange={pickDate} />
         <OiExpiryPicker list={expReady ? expReady.list : []} active={expReady ? expReady.chosen : []} onToggle={toggleExp} />
       </div>
 

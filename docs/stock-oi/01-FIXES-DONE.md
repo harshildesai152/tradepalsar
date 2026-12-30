@@ -182,3 +182,12 @@ Sirf dikhne ka badlav; calculation, API aur data wahi hai.
 - **PCR:** donut ke neeche se hata kar apne card me, bade number ke saath. Line ka beech = 1 (PUT OI = CALL OI), scale 0 se 2.
 - **Total Bulls / Bears ka % badge:** PUT hamesha green, CALL hamesha red. Badha ya ghata arrow aur + / − se pata chalta hai (pehle colour market ke asar se aata tha).
 - **Files:** `OiCards.jsx`, `stockOi.css`, `StockOIComponent.jsx`. Sector analytics ke cards bhi yahi use karte hain.
+
+---
+
+## 11. 30 Dec 2026 — Timeline: date aur Window hataye, wapas Live aane ka button
+
+- **Trading date box** hata diya (Sectorial OI aur Stock OI dono). `stock_option_oi` me sirf aakhri trading day rehta hai (`cleanup_stock_option_oi`), isliye purani date par data hota hi nahi tha. Page `latestTradingDate` + `useFollowSession` se khud sahi din dikhata hai.
+- **Window (range ki lambai)** aur alag "Go to latest" button hata diye.
+- **Full Day** ab wapas aane ka button bhi hai: end ko peeche karte hi green ho jaata hai, market khula ho to "Live · Full Day". Current time par end box me "Live".
+- Stock OI ki status line me "Live" ab sirf current time par aata hai; pehle purane time par bhi aata tha.
