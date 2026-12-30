@@ -2563,7 +2563,8 @@ function verdict(s) {
 }
 
 /* The change axis fits the usual moves. A stock far beyond the rest (a crash, a results day) would press all the others
-   into one thin strip, so past 8% it gets its own row at the edge, with its real change: up to 3 rows a side. */
+   into one thin strip, so past 8% it gets its own row at the edge, labelled with its real change: up to 3 rows a side.
+   Which stock it is shows on hover, as for every dot. */
 function splitFar(pts) {
   const size = (p) => Math.abs(p.change), list = [...pts].sort((a, b) => size(b) - size(a)), rows = { up: 0, dn: 0 };
   let n = 0;
@@ -2624,15 +2625,7 @@ function Scatter({ pts, act, setAct, onPick }) {
           {[[up, y0 - 5], [dn, y1 + 3]].map(([list, y]) => list.length > 0 && (
             <g key={y}>
               <path d={`M${ml} ${y}${"l3 3l3 -3".repeat(Math.floor(plotW / 6))}`} fill="none" stroke="var(--axis)" strokeWidth="1" />
-              {list.map((p) => {
-                const right = xOf(p) < ml + plotW / 2;
-                return (
-                  <g key={p.symbol}>
-                    <text x={ml - 8} y={yOf(p)} textAnchor="end" dominantBaseline="middle" className={`t-svg-n t-svg-far is-${dir(p.change)}`}>{pct(p.change, 1)}</text>
-                    <text x={xOf(p) + (right ? 11 : -11)} y={yOf(p)} textAnchor={right ? "start" : "end"} dominantBaseline="middle" className="t-svg-f">{p.symbol}</text>
-                  </g>
-                );
-              })}
+              {list.map((p) => <text key={p.symbol} x={ml - 8} y={yOf(p)} textAnchor="end" dominantBaseline="middle" className={`t-svg-n t-svg-far is-${dir(p.change)}`}>{pct(p.change, 1)}</text>)}
             </g>
           ))}
           <text x={ml + plotW / 2} y={H - 4} textAnchor="middle" className="t-svg-l">Volume compared with a normal day</text>
@@ -2732,6 +2725,8 @@ function Volume() {
   const all = useMemo(() => rows.flatMap((r) => (stockMap[r.sector] || []).filter((s) => s.volMult != null)
     .map((s) => ({ symbol: s.symbol, sector: r.sector, label: labelOf(r), change: s.change, vol: s.volMult }))), [rows, stockMap]);
   const pts = sec === "all" ? all : all.filter((p) => p.sector === sec);
+  // nothing to compare with (a new listing): said under the chart, so nobody looks for the stock in vain
+  const without = rows.filter((r) => sec === "all" || r.sector === sec).flatMap((r) => (stockMap[r.sector] || []).filter((s) => s.volMult == null).map((s) => s.symbol));
   const flagged = useMemo(() => pts.filter((s) => Math.abs(s.change) >= 1).sort((a, b) => Math.abs(b.change) - Math.abs(a.change)).slice(0, 8), [pts]);
 
   if (all.length === 0) {
@@ -2760,6 +2755,7 @@ function Volume() {
           <SectorPicker value={sec} onChange={setSec} rows={rows} />
         </div>
         <Scatter pts={pts} act={act} setAct={setAct} onPick={setFocus} />
+        {without.length > 0 && <p className="t-novol">Not in the chart: <b>{without.slice(0, 8).join(", ")}</b>{without.length > 8 ? ` and ${without.length - 8} more` : ""}. No earlier volume to compare with yet.</p>}
       </section>
       <div className={`t-table t-vol ${halves.length > 1 ? "is-two" : ""}`} role="table" aria-label="Largest moves with their volume reading">
         {halves.map((list, h) => (
@@ -2782,7 +2778,7 @@ function Volume() {
           </div>
         ))}
       </div>
-      <Learn>Volume is how much traded compared with a normal day. A move of 1% or more on 1.5 times normal volume or higher shows real participation. The same move on under 0.8 times can fade quickly, so treat it with care. Select a dot or a row to make that stock's sector your focus. Hover a row to find its dot. A stock that moves far more than the others gets its own row at the edge of the chart, with its real change.</Learn>
+      <Learn>Volume is how much traded compared with a normal day. A move of 1% or more on 1.5 times normal volume or higher shows real participation. The same move on under 0.8 times can fade quickly, so treat it with care. Select a dot or a row to make that stock's sector your focus. Hover a row to find its dot. A stock that moves far more than the others gets its own row at the edge of the chart, with its real change. Hover its dot for the name.</Learn>
     </>
   );
 }
@@ -3503,7 +3499,7 @@ const CSS = `
 .t-svg-v{font:700 11px 'JetBrains Mono',monospace}
 .t-svg-l{font:500 11.5px 'Sora',sans-serif;fill:var(--muted)}
 .t-svg-far{font-weight:700}.t-svg-far.is-up{fill:var(--up)}.t-svg-far.is-dn{fill:var(--dn)}
-.t-svg-f{font:700 11px 'Sora',sans-serif;fill:var(--ink);stroke:var(--panel);stroke-width:3px;stroke-linejoin:round;paint-order:stroke;pointer-events:none}
+.t-novol{margin:10px 0 0;font-size:12.5px;color:var(--muted)}.t-novol b{font-weight:600;color:var(--ink)}
 .t-svg-d{font:500 11.5px 'Sora',sans-serif;fill:var(--ink)}
 .t-svg-z{font:700 12px 'Sora',sans-serif}
 .t-gauge{width:100%;max-width:260px}.t-gauge-v{font:700 28px 'JetBrains Mono',monospace}

@@ -850,8 +850,8 @@ async def _sf_day(db, trade_date) -> tuple:
                 .where(Candle1m.trade_date == prev_date, Candle1m.start >= late)
             )
         ).all())
-        per_sym: dict[str, list[float]] = {}
-        for sym, _d, vol in (
+        per_sym: dict[str, dict] = {}                    # {symbol: {session: shares}}
+        for sym, d, vol in (
             await db.execute(
                 select(Candle1m.symbol, Candle1m.trade_date, func.sum(Candle1m.volume))
                 .where(Candle1m.trade_date < trade_date)
@@ -859,8 +859,13 @@ async def _sf_day(db, trade_date) -> tuple:
             )
         ).all():
             if vol:
-                per_sym.setdefault(sym, []).append(float(vol))
-        avg_volume = {s: sum(v) / len(v) for s, v in per_sym.items()}
+                per_sym.setdefault(sym, {})[d] = float(vol)
+        on_file = {d.isoformat(): d for days in per_sym.values() for d in days}
+        for sym, days in (await _sf_volumes(trade_date)).items():     # stocks new in F&O
+            for iso, vol in days.items():
+                if vol and iso in on_file:
+                    per_sym.setdefault(sym, {}).setdefault(on_file[iso], float(vol))
+        avg_volume = {s: sum(v.values()) / len(v) for s, v in per_sym.items()}
         # traded value per minute over all stocks: ~385 rows per earlier session
         curve = volume_curve((
             await db.execute(
@@ -878,6 +883,17 @@ async def _sf_day(db, trade_date) -> tuple:
     for k in sorted(_SF_DAY)[:-3]:     # keep the last few sessions only
         _SF_DAY.pop(k, None)
     return _SF_DAY[trade_date]
+
+
+async def _sf_volumes(trade_date) -> dict[str, dict[str, float]]:
+    """Earlier volumes of the stocks that had no candles of ours yet (from the broker)."""
+    from app.services import day_volumes
+
+    try:
+        return await day_volumes.load(trade_date)
+    except Exception:
+        logging.getLogger(__name__).exception("sector-flux: earlier volumes unreadable")
+        return {}
 
 
 async def _sf_close(trade_date) -> dict[str, float]:
@@ -900,6 +916,15 @@ def _sf_keep_close(trade_date, closes: dict[str, float]) -> None:
     _SF_CLOSE[trade_date] = closes
     for k in sorted(_SF_CLOSE)[:-3]:
         _SF_CLOSE.pop(k, None)
+
+
+async def show_day_volumes(app, trade_date) -> None:
+    """New stocks' earlier volumes are in: rebuild the page's answer with them."""
+    from types import SimpleNamespace
+
+    _SF_DAY.pop(trade_date, None)
+    _SF_RESP.pop("latest", None)
+    await _sector_flux_entry(SimpleNamespace(app=app), None)
 
 
 async def show_day_close(app, trade_date, closes: dict[str, float]) -> None:

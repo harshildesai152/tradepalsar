@@ -26,7 +26,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from datetime import time as dtime
 from functools import lru_cache
 
@@ -896,6 +896,29 @@ class AngelOneDataSource:
         if skipped:
             logger.warning("backfill: %d/%d symbols skipped (rate limits)", skipped, len(insts))
         return total
+
+    async def fetch_day_volumes(self, symbol: str, first: date, last: date) -> dict[date, float]:
+        """Shares traded per day from `first` to `last`, added up from 1-minute candles.
+
+        Read only: unlike fetch_historical_candles, nothing reaches the candle books, the
+        opening prices or the recovery queue."""
+        futures = self.settings.use_futures_prices
+        inst = next((i for i in self._instruments if i.symbol == symbol), None)
+        token = inst and (inst.fut_token if futures else inst.token)
+        if not token:
+            return {}
+        params = {
+            "exchange": "NFO" if futures else "NSE", "symboltoken": token, "interval": "ONE_MINUTE",
+            "fromdate": f"{first:%Y-%m-%d} 09:15", "todate": f"{last:%Y-%m-%d} 15:40",
+        }
+        r = await self._general_pool.execute("getCandleData", lambda c: c.getCandleData(params))
+        if not isinstance(r, dict) or r.get("status") is False:
+            raise RuntimeError(f"getCandleData failed: {r!r:.200}")
+        out: dict[date, float] = {}
+        for ts, *_ohlc, volume in r.get("data") or []:
+            day = datetime.fromisoformat(ts).date()
+            out[day] = out.get(day, 0.0) + float(volume or 0)
+        return out
 
     # --- options chain --------------------------------------------------------
     # Index display name -> (OPTIDX 'name' in the scrip master, F&O exchange).

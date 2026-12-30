@@ -329,3 +329,138 @@ def test_starting_server_says_so_instead_of_an_empty_board(flux_app):
     flux_app.app.state.orchestrator.instruments = []
     assert flux_app.client.get("/api/sector-flux").status_code == 503
     assert flux_app.client.get("/api/sector-flux?date=nope").status_code == 400
+
+
+# --- a stock that has just joined F&O ------------------------------------------------------
+
+
+class _History:
+    """The broker's daily volumes; `down` makes it fail."""
+
+    def __init__(self, volumes):
+        self.volumes, self.down, self.asked = volumes, False, []
+
+    async def wait_for_rest_budget(self):
+        return None
+
+    async def fetch_day_volumes(self, symbol, first, last):
+        self.asked.append((symbol, first.isoformat(), last.isoformat()))
+        if self.down:
+            raise RuntimeError("Access denied because of exceeding access rate")
+        return self.volumes.get(symbol, {})
+
+
+def test_only_sessions_most_stocks_have_are_looked_for():
+    from datetime import date
+
+    from app.services.day_volumes import missing
+
+    mon, tue, wed = date(2026, 12, 28), date(2026, 12, 29), date(2026, 12, 30)
+    files = {mon: {"AAA", "BBB", "CCC"}, tue: {"AAA", "BBB", "CCC", "NEW"}, wed: {"NEW"}}
+    assert missing(files, {"AAA", "BBB", "CCC", "NEW"}) == {"NEW": [mon]}        # Wednesday is no session of ours
+    assert missing({}, {"AAA"}) == {}
+
+
+def test_a_stock_new_in_fno_is_compared_with_its_own_earlier_days(flux_app):
+    import asyncio
+    from datetime import date
+
+    from app.db.models import Candle1m
+    from app.models.domain import Candle
+    from app.services.day_volumes import DayVolumes
+
+    f, orch = flux_app, flux_app.app.state.orchestrator
+    thu, fri = date(2026, 12, 3), date(2026, 12, 4)
+
+    async def half_the_volume_early():
+        async with f.dash.get_sessionmaker()() as s:
+            s.add(Candle1m(symbol="AAA", trade_date=thu, start=datetime(2026, 12, 3, 9, 16),  # noqa: DTZ001
+                           open=99, high=99, low=99, close=99, volume=20.0))
+            await s.commit()
+
+    asyncio.run(half_the_volume_early())
+    orch.instruments = [*orch.instruments, SimpleNamespace(symbol="NEW", sector="IT", name="New Ltd")]
+    orch.books["NEW"] = _Book(fri, [Candle(symbol="NEW", start=_t(9, 25), end=_t(9, 26), open=77, high=77,
+                                           low=77, close=77, volume=30)])
+    f.quotes["NEW"] = {"ltp": 77.0, "close": 100.0, "as_of": _t(9, 26)}
+    rows = lambda: {s["symbol"]: s for s in f.client.get("/api/sector-flux").json()["stocks"]["IT"]}  # noqa: E731
+    before = rows()
+    assert before["NEW"]["change"][-1] == -23.0 and "volume_ratio" not in before["NEW"]     # the CUPID case
+
+    broker, taker = _History({"NEW": {thu: 40.0}}), DayVolumes()
+    step = lambda h, m: asyncio.run(taker.step(broker, orch.instruments, _t(h, m)))         # noqa: E731
+    broker.down = True
+    assert step(9, 26) is None and step(9, 27) is None and len(broker.asked) == 1           # failed; not every minute
+    broker.down = False
+    assert step(9, 32) == fri and broker.asked[-1] == ("NEW", "2026-12-03", "2026-12-03")
+    assert step(9, 40) is None and len(broker.asked) == 2                                   # known now
+
+    asyncio.run(f.dash.show_day_volumes(f.app, fri))
+    after = rows()
+    assert after["AAA"] == before["AAA"]                                                    # nobody else moves
+    # 30 shares by 09:26, when 40 a day x ~50% are normal
+    assert after["NEW"]["avg_volume"] == 40 and after["NEW"]["volume_ratio"][-1] == 1.5
+    assert {k: v for k, v in after["NEW"].items() if k not in ("avg_volume", "volume_ratio")} == before["NEW"]
+
+    _restart(f)                                                                             # kept over a restart
+    assert rows()["NEW"]["avg_volume"] == 40
+    fresh = _History({})
+    assert asyncio.run(DayVolumes().step(fresh, orch.instruments, _t(9, 50))) is None and not fresh.asked
+
+
+def test_a_day_the_stock_did_not_trade_is_asked_only_once(flux_app):
+    import asyncio
+
+    from app.services.day_volumes import DayVolumes
+
+    stocks = [*flux_app.app.state.orchestrator.instruments, SimpleNamespace(symbol="IPO", sector="IT", name="Ipo Ltd")]
+    broker, taker = _History({}), DayVolumes()
+    assert asyncio.run(taker.step(broker, stocks, _t(8, 50))) == _t(8, 50).date()           # before the open
+    assert asyncio.run(taker.step(broker, stocks, _t(9, 0))) is None and len(broker.asked) == 1
+    flux_app.client.get("/api/sector-flux")
+    assert "IPO" not in flux_app.dash._SF_DAY[_t(9, 0).date()][1]                           # still no normal volume
+
+
+def test_a_gap_in_our_candles_does_not_flood_the_broker(monkeypatch):
+    import asyncio
+
+    from app.services import day_volumes
+
+    names = [f"X{i}" for i in range(2 * day_volumes.MOST + 2)]           # half of them have the day, the rest do not
+
+    async def on_file(_day):
+        return {_t(9, 0).date().replace(day=3): set(names[::2])}
+
+    async def nothing(_day):
+        return {}
+
+    monkeypatch.setattr(day_volumes, "sessions_on_file", on_file)
+    monkeypatch.setattr(day_volumes, "load", nothing)
+    taker, broker = day_volumes.DayVolumes(), _History({})
+    for minute in (0, 10):
+        assert asyncio.run(taker.step(broker, [SimpleNamespace(symbol=n) for n in names], _t(9, minute))) is None
+    assert not broker.asked
+
+
+def test_the_broker_minutes_are_added_up_per_day():
+    import asyncio
+    from datetime import date
+
+    from app.data.angel_one import AngelOneDataSource
+
+    seen = []
+
+    class Pool:
+        async def execute(self, _op, fn):
+            return fn(SimpleNamespace(getCandleData=lambda p: seen.append(p) or {"status": True, "data": [
+                ["2026-12-28T09:15:00+05:30", 1, 1, 1, 1, 100], ["2026-12-28T15:29:00+05:30", 1, 1, 1, 1, 50],
+                ["2026-12-29T09:15:00+05:30", 1, 1, 1, 1, 7]]}))
+
+    source = SimpleNamespace(settings=SimpleNamespace(use_futures_prices=False), _general_pool=Pool(),
+                             _instruments=[SimpleNamespace(symbol="CUPID", token="123", fut_token="9")])
+    ask = lambda s: asyncio.run(AngelOneDataSource.fetch_day_volumes(                       # noqa: E731
+        source, s, date(2026, 12, 28), date(2026, 12, 29)))
+    assert ask("CUPID") == {date(2026, 12, 28): 150.0, date(2026, 12, 29): 7.0}
+    assert seen == [{"exchange": "NSE", "symboltoken": "123", "interval": "ONE_MINUTE",
+                     "fromdate": "2026-12-28 09:15", "todate": "2026-12-29 15:40"}]
+    assert ask("UNKNOWN") == {} and len(seen) == 1
