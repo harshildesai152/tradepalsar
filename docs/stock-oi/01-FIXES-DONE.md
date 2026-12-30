@@ -191,3 +191,11 @@ Sirf dikhne ka badlav; calculation, API aur data wahi hai.
 - **Window (range ki lambai)** aur alag "Go to latest" button hata diye.
 - **Full Day** ab wapas aane ka button bhi hai: end ko peeche karte hi green ho jaata hai, market khula ho to "Live · Full Day". Current time par end box me "Live".
 - Stock OI ki status line me "Live" ab sirf current time par aata hai; pehle purane time par bhi aata tha.
+
+---
+
+## 12. 30 Dec 2026 — Sectorial OI chart ke neeche wali line
+
+- Data 6 barabar column me: Previous day, Current, Net change, Sector price, Bias, Stocks. Left me sector ka naam aur %. Height aur jagah fix hai, isliye bar badalne par kuch hilta nahi; value na ho to "–".
+- "Point at a bar..." wala text hata diya. Line hamesha bhari rehti hai: pehle mouse wale bar ka data, warna neeche khule sector ka, warna top rank wale sector ka (`topItem`, wahi sector jo upar "Largest ... OI rise" tile me hai).
+- **Files:** `SectorialOIComponent.jsx`, `stockOi.css`. API aur calculation wahi hai.

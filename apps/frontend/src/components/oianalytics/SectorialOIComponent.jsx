@@ -191,6 +191,13 @@ export function buildMixed(rows, order, mode = "both") {
 
 export const pctOfItem = (it) => (it.kind === "put" ? it.row.putPct : it.row.callPct);
 
+// The top ranked bar of a view, as the columns rank them: the highest build-up; with none, the deepest unwinding.
+export const topItem = (items) => items.reduce((best, it) => {
+  if (!best) return it;
+  const a = pctOfItem(best), b = pctOfItem(it);
+  return a > 0 || b > 0 ? (b > a ? it : best) : b < a ? it : best;
+}, null);
+
 // The biggest bar above the 0% line and the biggest one below it, separately.
 // ONE shared scale (the larger of the two) still sets every bar's height, so the
 // two sides stay directly comparable; the halves are only given the room their
@@ -220,7 +227,7 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, showN
   const pill = <span className="tp-pill num" style={{ "--c": S.text, "--s": S.soft, "--chip": S.chip }}>{fmtPct(pct)}</span>;
   const nm = showName ? <span className="tp-nm"><SectorLogo name={row.sector} />{row.sector}</span> : null;
   const label = <div className="tp-lab">{side === "up" ? <>{nm}{pill}</> : <>{pill}{nm}</>}</div>;
-  const open = () => { onLeave(); onSelect(row.sector, kind); };
+  const open = () => onSelect(row.sector, kind);
   return (
     <div
       className={`tp-half ${side} tp-click${selected ? (selected.sector === row.sector ? " tp-sel" : " tp-dim") : ""}`}
@@ -234,6 +241,11 @@ function Bar({ item, side, max, onSelect, selected, onHover, onLeave, idx, showN
     </div>
   );
 }
+
+const signTone = (v) => (v == null || Number(v.toFixed(1)) === 0 ? "" : v > 0 ? "up" : "down"); // as fmtPct rounds it
+const Cell = ({ label, value, tone = "" }) => (
+  <div className="tp-read-c"><span>{label}</span><b className={`num ${tone}`}>{value ?? "\u2013"}</b></div>
+);
 
 function MirrorChart({ columns, view, onSelect, selected }) {
   const [tip, setTip] = useState(null); // { sector, kind } under the pointer
@@ -253,9 +265,13 @@ function MirrorChart({ columns, view, onSelect, selected }) {
   const leave = () => setTip(null);
   const hover = (row, kind) => setTip((t) => (t && t.sector === row.sector && t.kind === kind ? t : { sector: row.sector, kind }));
 
-  // Read the row back out of the current columns, so a refresh also updates the numbers of the bar under the pointer.
-  const tr = tip && columns.flatMap((c) => c.slots || [c]).flatMap((s) => [s.up, s.down]).find((it) => it && it.row.sector === tip.sector && it.kind === tip.kind)?.row;
-  const S = tip && SIDES[tip.kind], prev = tr && tr[`${tip.kind}Prev`], cur = tr && tr[`${tip.kind}Cur`];
+  // The line under the chart: the bar under the pointer, else the sector that is open below, else the top ranked one.
+  // Always read out of the current columns, so a refresh also updates its numbers.
+  const items = columns.flatMap((c) => c.slots || [c]).flatMap((s) => [s.up, s.down]).filter(Boolean);
+  const find = (sector, kind) => items.find((it) => it.row.sector === sector && it.kind === kind);
+  const pointed = tip && find(tip.sector, tip.kind);
+  const shown = pointed || (selected && find(selected.sector, selected.entry)) || topItem(items);
+  const kind = shown?.kind, tr = shown?.row, S = SIDES[kind], prev = tr?.[`${kind}Prev`], cur = tr?.[`${kind}Cur`];
   const bar = (it, side, i, named) => it
     ? <Bar item={it} side={side} max={max} onSelect={onSelect} selected={selected} onHover={hover} onLeave={leave} idx={i} showName={named} />
     : null;
@@ -297,26 +313,24 @@ function MirrorChart({ columns, view, onSelect, selected }) {
           </div>
         </div>
       </div>
-      <div className={`tp-read${tr ? " is-on" : ""}`} aria-live="polite">
-        {tr ? (
-          <>
-            <span className="tp-read-h">
-              <i style={{ background: S.bar }} /><SectorLogo name={tip.sector} className="tp-read-logo" /><b>{tip.sector}</b><span>{S.name} OI</span>
-              <strong className="num" style={{ color: S.text }}>{fmtPct(tr[`${tip.kind}Pct`])}</strong>
-            </span>
-            <span className="tp-read-s num">
-              <span><em>Previous day</em><b>{fmtOI(prev)}</b></span>
-              <span><em>Current</em><b>{fmtOI(cur)}</b></span>
-              <span><em>Net change</em><b>{fmtOI(cur - prev, { sign: true })}</b></span>
-              {tr.priceChgPct != null && <span><em>Sector price</em><b>{fmtPct(tr.priceChgPct)}</b></span>}
-              {tr.bias && <span><em>Bias</em><b>{tr.bias}</b></span>}
-              {tr.stocks > 0 && <span><em>Stocks</em><b>{tr.stocks}</b></span>}
-            </span>
-          </>
-        ) : (
-          <span className="tp-read-n">Point at a bar to read its numbers here &middot; click it to open sector analytics</span>
-        )}
-      </div>
+      {tr && (
+        <div className={`tp-read${pointed ? " is-on" : ""}`} aria-live={pointed ? "polite" : "off"}>
+          <div className="tp-read-g">
+            <div className="tp-read-h">
+              <SectorLogo name={tr.sector} className="tp-read-logo" />
+              <span><b>{tr.sector}</b><em><i style={{ background: S.bar }} />{S.name} OI change</em></span>
+              <strong className="num" style={{ color: S.text }}>{fmtPct(pctOfItem(shown))}</strong>
+            </div>
+            {/* Always the same six places: a missing value shows a dash, so nothing moves from bar to bar. */}
+            <Cell label="Previous day" value={prev == null ? null : fmtOI(prev)} />
+            <Cell label="Current" value={cur == null ? null : fmtOI(cur)} />
+            <Cell label="Net change" value={prev == null || cur == null ? null : fmtOI(cur - prev, { sign: true })} />
+            <Cell label="Sector price" value={tr.priceChgPct == null ? null : fmtPct(tr.priceChgPct)} tone={signTone(tr.priceChgPct)} />
+            <Cell label="Bias" value={tr.bias} tone={tr.bias === "LONG" ? "up" : tr.bias === "SHORT" ? "down" : ""} />
+            <Cell label="Stocks" value={tr.stocks > 0 ? tr.stocks : null} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

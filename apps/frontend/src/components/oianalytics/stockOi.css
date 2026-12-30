@@ -249,20 +249,38 @@
 .tp-nm img, .tp-gname img { width: 22px; height: 22px; }
 .tp-gname { position: absolute; left: 0; right: 0; pointer-events: none; transition: opacity .15s; }
 .tp-gname.tp-dim { opacity: .45; }
-/* The numbers of the bar under the pointer. Always present and always this tall, so the chart never moves. */
-.tp-read { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; min-height: 50px; margin-top: 12px; padding: 9px 13px; border: 1px solid var(--so-line); border-radius: 10px; background: var(--so-raise); }
+/* The numbers of one bar (the pointed one, else the open or the top ranked sector): the sector, then six
+   equal columns. The height is fixed and each value has its own place, so nothing moves from bar to bar. */
+.tp-read { container: tpread / inline-size; margin-top: 12px; border: 1px solid var(--so-line); border-radius: 12px; background: var(--so-raise); overflow: hidden; }
 .tp-read.is-on { border-color: var(--so-blue); }
-.tp-read-h { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--so-mute); white-space: nowrap; }
-.tp-read-h i { width: 9px; height: 9px; border-radius: 50%; flex: none; }
-.tp-read-h b { color: var(--so-ink); font-weight: 700; letter-spacing: .03em; }
-.tp-read-h strong { font-size: 19px; font-weight: 800; letter-spacing: -.01em; margin-left: 2px; }
-.tp-read-s { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--so-mute); }
-.tp-read-s > span { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
-.tp-read-s em { font-style: normal; }
-.tp-read-s b { color: var(--so-ink); font-weight: 700; font-size: 12.5px; }
-.tp-read-n { margin-left: auto; font-size: 12px; color: var(--so-mute); }
-.tp-read-s:last-child { margin-right: auto; }
-.tp-read-logo { width: 22px; height: 22px; }
+.tp-read-g { display: grid; grid-template-columns: minmax(290px, 1.7fr) repeat(6, minmax(0, 1fr)); height: 66px; }
+.tp-read-h { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 0 20px 0 16px; background: var(--so-card); }
+.tp-read-h > span { display: grid; gap: 3px; min-width: 0; }
+.tp-read-h b { overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 700; letter-spacing: .02em; line-height: 1.2; white-space: nowrap; color: var(--so-ink); }
+.tp-read-h em { display: flex; align-items: center; gap: 6px; font-size: 12px; font-style: normal; line-height: 1.2; white-space: nowrap; color: var(--so-mute); }
+.tp-read-h i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.tp-read-h strong { font-size: 24px; font-weight: 800; letter-spacing: -.02em; line-height: 1; }
+.tp-read-logo { width: 34px; height: 34px; }
+.tp-read-c { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-width: 0; padding: 0 6px; border-left: 1px solid var(--so-line); white-space: nowrap; }
+.tp-read-c span { font-size: 12px; line-height: 1.2; color: var(--so-mute); }
+.tp-read-c b { font-size: 15px; font-weight: 700; line-height: 1.2; color: var(--so-ink); }
+.tp-read-c b.up { color: var(--so-put-text); }
+.tp-read-c b.down { color: var(--so-call-text); }
+@container tpread (min-width: 1200px) {
+  .tp-read-c span, .tp-read-h em { font-size: 13px; }
+  .tp-read-c b, .tp-read-h b { font-size: 16.5px; }
+}
+@container tpread (max-width: 900px) {
+  .tp-read-g { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-template-rows: 56px 58px; height: 114px; }
+  .tp-read-h { grid-column: 1 / -1; border-bottom: 1px solid var(--so-line); }
+  .tp-read-c:nth-child(2) { border-left: 0; }
+}
+@container tpread (max-width: 560px) {
+  .tp-read-g { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: 56px 54px 54px; height: 164px; }
+  .tp-read-c:nth-child(5) { border-left: 0; }
+  .tp-read-c:nth-child(n+5) { border-top: 1px solid var(--so-line); }
+  .tp-read-c b { font-size: 14px; }
+}
 
 .tp-detail { margin-top: 20px; scroll-margin-top: 80px; }
 .tp-d-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 26px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
@@ -464,7 +482,6 @@
   .tp-trio .tp-dist, .s3-trio .s3-dist { display: flex; }
   .tp-vtabs { width: 100%; }
   .tp-vtab { flex: 1 1 calc(50% - 10px); padding-right: 10px; font-size: 12px; }
-  .tp-read-n { margin-left: 0; }
   .s3-combo { max-width: none; flex-basis: 100%; }
   .s3-pick .oic-exp { margin-left: 0; }
   .s3-status { align-items: flex-start; margin-left: 0; text-align: left; }
