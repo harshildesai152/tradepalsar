@@ -280,6 +280,9 @@ class AngelOneDataSource:
         # boot downloads it ONCE instead of 3x. A futures/option roll lands on a
         # new day -> cache miss -> fresh pull.
         self._scrip_cache: "tuple[object, list] | None" = None  # (date, list[_Scrip])
+        self._scrip_no = 0                      # counts the contract files read so far
+        self._stk_opt_no = 0                    # the file _stk_opt_chains was made from
+        self._stk_opt_healed_at: float | None = None
         self._scrip_refused_at: float | None = None   # when Angel last refused the file
         self._scrip_lock = asyncio.Lock()
         self.contracts_missing = False                # running on the saved stock list, see use_saved_instruments
@@ -553,6 +556,7 @@ class AngelOneDataSource:
             raise
         self._scrip_refused_at = None
         self._scrip_cache = (today, scrips)
+        self._scrip_no += 1
         logger.info("Scrip master: %d contracts loaded (compact).", len(scrips))
         return scrips
 
@@ -1254,25 +1258,50 @@ class AngelOneDataSource:
         Same scrip master as _ensure_option_index, but grouped by the stock's
         `name` (== its trading symbol, e.g. RELIANCE) instead of an index
         underlying. Only stocks in our tracked instrument universe are kept.
-        Auto-invalidates when the cached expiry has passed.
+        Made again from every newer contract file (one each day before the open):
+        the exchange adds and drops strikes overnight. On 31 Dec 2026 the server had
+        run since the evening before and went on asking for the old list, so 186 of
+        224 stocks had contracts nobody quotes and were left out of every pass.
         """
         if not self._instruments:
             await self.load_instruments()
-        universe = {i.symbol for i in self._instruments}
-
         today = datetime.now(IST).date()    # the exchange's day; the server's clock is UTC
-        if getattr(self, "_stk_opt_chains", None) is not None:
-            if any(
-                datetime.strptime(e["expiry"].upper(), "%d%b%Y").date() < today
-                for e in self._stk_opt_chains.values()
-                if e.get("expiry")
-            ):
-                self._stk_opt_chains = None
-        if self._stk_opt_chains is not None:
+        made = self._stk_opt_chains
+        usable = made is not None and not any(
+            datetime.strptime(e["expiry"].upper(), "%d%b%Y").date() < today
+            for e in made.values()
+            if e.get("expiry")
+        )
+        try:
+            scrips = await self._get_scrip_master()
+        except Exception:
+            if usable:      # yesterday's list still quotes most stocks
+                return
+            raise
+        if usable and self._stk_opt_no == self._scrip_no:
             return
 
-        self._stk_opt_chains = self._stock_chains(await self._get_scrip_master(), universe, today)
+        universe = {i.symbol for i in self._instruments}
+        # swapped in one step: other readers never see it empty
+        self._stk_opt_chains = self._stock_chains(scrips, universe, today)
+        self._stk_opt_no = self._scrip_no
         logger.info("Loaded OPTSTK chains for %d stocks.", len(self._stk_opt_chains))
+
+    async def _read_contract_file_again(self) -> None:
+        """Many stocks came back incomplete although no request failed: the contract
+        list is out of date. Read the broker's file again, at most every 30 minutes."""
+        last = self._stk_opt_healed_at
+        if last is not None and time.monotonic() - last < 1800:
+            return
+        self._stk_opt_healed_at = time.monotonic()
+        kept, self._scrip_cache = self._scrip_cache, None
+        try:
+            await self._get_scrip_master()
+            await self._ensure_stock_option_index()
+            logger.warning("stock-OI: contract list read again")
+        except Exception as exc:
+            self._scrip_cache = self._scrip_cache or kept
+            logger.warning("stock-OI: contract list could not be read again: %r", exc)
 
     @staticmethod
     def _stock_chains(scrips: list, universe: set[str], on_or_after) -> dict[str, dict]:
@@ -1387,7 +1416,8 @@ class AngelOneDataSource:
 
         from app.services.stock_oi_ingest import aggregate_quotes, complete_only
 
-        if chains is None:
+        own_list = chains is None
+        if own_list:
             await self._ensure_stock_option_index()
             chains = self._stk_opt_chains
         settings = get_settings()
@@ -1500,6 +1530,11 @@ class AngelOneDataSource:
                 "stock-OI: %d symbol(s) incomplete this pass (%d failed batches), not saved: %s",
                 len(all_dropped), failed_batches, ",".join(sorted(all_dropped)[:15]),
             )
+            silent = [m for t, m in tok_meta.items() if t not in quotes]
+            logger.warning("stock-OI: %d of %d contracts not quoted, e.g. %s", len(silent), len(tok_meta),
+                           ", ".join(f"{m['symbol']} {m['strike']:g} {m['type']}" for m in silent[:6]))
+            if own_list and not failed_batches and len(all_dropped) > max(5, 0.1 * len(last_tok_index)):
+                await self._read_contract_file_again()
         return result
 
     async def fetch_stock_option_oi_history(self, symbol: str, day, to_minute: int) -> dict | None:
