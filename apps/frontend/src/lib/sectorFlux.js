@@ -1,5 +1,6 @@
 /* /api/sector-flux -> the page's props.
-   data   [{ name, series, advancing, declining }]   % vs previous close per 5-minute slot
+   data   [{ name, series, advancing, declining, prevClose, prevDate }]   % vs previous close per 5-minute slot;
+          prevClose = the sector's change at the close of the previous trading day (prevDate)
    stocks (sector, slot) => [{ symbol, name, change, ltp, volume, volumeRatio, spark }]
    volumeRatio = volume so far / the volume normal for that time of day, worked out by the backend */
 export function toPageData(res) {
@@ -9,6 +10,8 @@ export function toPageData(res) {
     series: s.series,
     advancing: s.advancing,
     declining: s.declining,
+    prevClose: res.prev_day?.change?.[s.name] ?? null,
+    prevDate: res.prev_day?.date ?? null,
   }));
   const bySector = res.stocks || {};
   const stocks = (name, slot) =>

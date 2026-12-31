@@ -706,6 +706,7 @@ _SF_OFFICIAL: dict[object, dict[str, float]] = {}
 _SF_OFFICIAL_SAVED: dict[object, dict[str, float]] = {}
 _SF_CLOSE: dict[object, dict[str, float]] = {}   # per trade_date: the official closing prices
 _SF_CLOSE_LOGGED: set = set()
+_SF_PREV_DAY: dict[object, dict] = {}              # per trade_date: the sectors at the close before
 _SF_LOCK = None         # asyncio.Lock, created on first use (inside the running loop)
 _SF_REFRESH = None      # the running background refresh, if any
 _SF_FULL_SECONDS = 600.0
@@ -918,6 +919,38 @@ def _sf_keep_close(trade_date, closes: dict[str, float]) -> None:
         _SF_CLOSE.pop(k, None)
 
 
+async def _sf_prev_day(trade_date, sector_of: dict[str, str], official: dict[str, float]) -> dict | None:
+    """How the sectors closed on the session before: {"date", "change": {sector: %}}; None when unknown.
+
+    From saved exchange prices: that day's official closes (else today's previous closes,
+    which are the same prices) against the previous closes of that day."""
+    import json
+
+    from app.core.timeframes import last_trading_day
+    from app.db import repository
+    from app.engine.sector_flux import closing_change
+
+    hit = _SF_PREV_DAY.get(trade_date)
+    if hit is not None:
+        return hit
+    log = logging.getLogger(__name__)
+    prev = last_trading_day(trade_date - timedelta(days=1))
+    try:
+        bases = json.loads(await repository.get_system_setting(f"sfprev:{prev.isoformat()}", "") or "{}")
+        change = closing_change(await _sf_close(prev) or official, bases, sector_of)
+    except Exception:
+        log.exception("sector-flux: the close of %s is unreadable", prev)
+        return None
+    if not change:                                 # not cached: looked up again on the next build
+        return None
+    out = _SF_PREV_DAY[trade_date] = {"date": prev.isoformat(), "change": change}
+    for k in sorted(_SF_PREV_DAY)[:-3]:
+        _SF_PREV_DAY.pop(k, None)
+    log.info("sector-flux: sectors at the close of %s: %s", prev, ", ".join(
+        f"{s} {v:+.2f}" for s, v in sorted(change.items(), key=lambda x: -x[1])))
+    return out
+
+
 async def show_day_volumes(app, trade_date) -> None:
     """New stocks' earlier volumes are in: rebuild the page's answer with them."""
     from types import SimpleNamespace
@@ -1074,6 +1107,7 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
     official = await _sf_official(request, trade_date, now, sector_of)
     over = trade_date < today or session_phase(now) == "closed"
     day_close = await _sf_close(trade_date) if over else {}
+    prev_day = await _sf_prev_day(trade_date, sector_of, official)
 
     phase = session_phase(now) if trade_date == today else "closed"
     benchmark = _sf_benchmark(orch) if trade_date == shown else None
@@ -1092,6 +1126,7 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
             "market_closed": phase == "closed",
             "phase": phase,
             "benchmark": benchmark,
+            "prev_day": prev_day,
             **out,
         }
         rev = hashlib.sha1(json.dumps(body, separators=(",", ":")).encode()).hexdigest()[:16]

@@ -509,6 +509,8 @@ function Chart({ chg, pf, k, cursor, from, tf, hover, setHover }) {
   );
 }
 
+const dayOf = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
 function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, showList, onToggleList }) {
   const [hover, setHover] = useState(null);
   const closeRef = useRef();
@@ -518,26 +520,14 @@ function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, sh
   const chgS = sel.series.map((v) => +(v - sel.start).toFixed(2));
   const k = 100 / Math.max(Math.abs(sel.series[0]), 0.1);
   const slots = Array.from({ length: cursor - from + 1 }, (_, i) => from + i);
-  const ranks = useMemo(() => {
-    const out = [];
-    for (let i = from; i <= cursor; i++) {
-      const mine = sel.series[i] - sel.start;
-      out[i] = 1 + rows.filter((o) => o.name !== sel.name && (o.series[i] ?? 0) - o.start > mine + 1e-9).length;
-    }
-    return out;
-  }, [rows, sel, from, cursor]);
-  const rk = slots.map((i) => ranks[i]);
   const hiSlot = slots.reduce((a, i) => (chgS[i] > chgS[a] ? i : a), from);
   const loSlot = slots.reduce((a, i) => (chgS[i] < chgS[a] ? i : a), from);
   const loV = chgS[loSlot], hiV = chgS[hiSlot], rngV = hiV - loV || 1;
   const pos = ((chgS[cursor] - loV) / rngV) * 100, spos = ((0 - loV) / rngV) * 100;
   const mx = Math.max(0.01, ...rows.map((r) => Math.abs(r.chg)));
   useEffect(() => { document.querySelector(".sr.on")?.scrollIntoView({ block: "nearest" }); }, [sel.name]);
-  const cells = [
-    ["Change", fmt(chgS[h]), tone(chgS[h]), `${fmt(sel.start)} → ${fmt(sel.series[h])}`],
-    ["Performance", fmtP(pf[h]), toneP(pf[h]), `base ${TIMES[0]} ${fmt(sel.series[0])}`],
-    ["Rank", `#${ranks[h]}`, "", `best #${Math.min(...rk)}, worst #${Math.max(...rk)}`],
-  ];
+  // the Performance is the change divided by the size of the 09:15 value, which counts as 0.10% at least
+  const first = sel.series[0] ?? 0, base = Math.max(Math.abs(first), 0.1);
   return (
     <>
       <div className="dh">
@@ -559,11 +549,10 @@ function Detail({ sel, rows, cursor, total, tf, from, onClose, onNav, onPick, sh
       <div className={`wbody ${showList ? "" : "nolist"}`}>
         <div className="wmain">
           <section className="chartcard">
-            <div className="strip">
-              {cells.map(([label, val, t, sub]) => (
-                <div key={label} className="sc" title={`${label}: ${val} (${sub})`}><b className={`mono ${t}`}>{val}</b><span className="st"><em>{label}</em><small>{sub}</small></span></div>
-              ))}
-
+            {/* only what the chart does not say itself: Change and Performance are on its two sides */}
+            <div className="pfx">
+              <p title={sel.prevDate ? `How the sector closed on ${dayOf(sel.prevDate)}` : undefined}><span>Previous day chg %</span><b className={`mono ${sel.prevClose == null ? "" : tone(sel.prevClose)}`}>{sel.prevClose == null ? "—" : fmt(sel.prevClose)}</b></p>
+              <p title={`Performance = Change ÷ ${base.toFixed(2)}%. The sector was at ${fmt(first)} at ${TIMES[0]}${Math.abs(first) < 0.1 ? "; less than 0.10% counts as 0.10%" : ""}.`}><span>Performance base</span><b className="mono acc">{base.toFixed(2)}%</b></p>
             </div>
             <Chart chg={chgS} pf={pf} k={k} cursor={cursor} from={from} tf={tf} hover={hover} setHover={setHover} />
             <div className="foot">
@@ -1176,10 +1165,6 @@ const css = `.ss *{min-width:0}
 .who h2{margin:0;font-size:24px;line-height:1.1}.who p{margin:4px 0 0;font-size:13px;color:var(--ink-2);font-weight:500}
 .hero{margin-left:14px;padding-left:22px;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:2px}.hero b{font-size:26px;line-height:1.1}.hero span{font-size:13px;font-weight:600}
 .wmain{display:flex;flex-direction:column;gap:14px;overflow-y:auto;padding:18px 26px 22px}
-.strip{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border:1px solid var(--line);border-radius:16px;background:var(--pn2);flex:none}
-.strip>div{padding:12px 16px;border-left:1px solid var(--line);min-width:0}.strip>div:first-child{border-left:0}
-.strip span{display:block;font-size:12px;color:var(--ink-2);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.strip b{display:block;font-size:23px;margin:3px 0 1px}.strip small{display:block;font-size:11.5px;color:var(--ink-3);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chartcard{flex:1 0 440px;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:18px;padding:16px 18px 8px;background:var(--card);min-height:0}
 .chead{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:6px}.chead h3{margin:0;font-size:17px}
 .chead p{margin:5px 0 0;font-size:13px;color:var(--ink-2);display:flex;align-items:center;flex-wrap:wrap}
@@ -1215,7 +1200,6 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .bub{position:absolute;top:6px;transform:translateX(-50%);font:700 12.5px 'IBM Plex Mono',monospace;padding:5px 10px;border-radius:8px;pointer-events:none;white-space:nowrap;z-index:5}
 .bub.hi{background:var(--acc);color:var(--on)}.bub.lo{background:var(--card);color:var(--acc);border:1.5px solid var(--acc)}.bub.lo.tight{transform:translateX(-100%)}.bub.hi.tight{transform:none}
 .edge{position:absolute;bottom:0;font:600 11px 'IBM Plex Mono',monospace;color:var(--ink-3)}.edge.l{left:0}.edge.r{right:0}
-.strip{grid-template-columns:repeat(4,minmax(0,1fr))}
 .foot{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:26px;align-items:center;border:1px solid var(--line);border-radius:16px;padding:14px 24px;flex:none}
 .fend{display:flex;flex-direction:column;gap:2px;min-width:90px}.fend.r{text-align:right}.fend span{font-size:12.5px;color:var(--ink-2);font-weight:600}.fend b{font-size:21px}.fend small{font-size:12px;color:var(--ink-3);font-weight:500}
 /* not named .top: public/style.css has a page-wide .top with padding, which pushed "Start" onto the bar */
@@ -1224,17 +1208,16 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 .tbl .scroll{position:relative;overflow:auto;max-height:680px}
 .th{position:sticky;top:0;z-index:3}
 .chartcard{padding:0;overflow:hidden}
-.chartcard>.strip{grid-template-columns:repeat(3,minmax(0,1fr));border:0;border-bottom:1px solid var(--line);border-radius:0;background:none}
-.chartcard .strip>div{padding:14px 22px}.chartcard .strip>.stripsw{display:flex;align-items:center;padding:0 22px}
+/* the same type as Lowest and Highest under the chart, on the same left and right edges */
+.pfx{display:flex;justify-content:space-between;gap:20px;flex:none;padding:14px 26px 12px;border-bottom:1px solid var(--line)}
+.pfx p{margin:0;display:flex;flex-direction:column;gap:2px;font-size:12.5px;line-height:17px;font-weight:600;color:var(--ink-2);white-space:nowrap}.pfx p+p{align-items:flex-end}
+.pfx b{font-size:21px;line-height:26px;font-weight:700}.pfx b.acc{color:var(--acc)}
+@media(max-width:700px){.pfx{padding:11px 18px 9px}}
 .chartcard>.cbox{margin:8px 10px 0}
 .chartcard>.foot{border:0;border-top:1px solid var(--line);border-radius:0;padding:14px 26px}
 @media(min-width:641px) and (max-width:1180px){.foot .frange{margin:0 8px}}
 @media(max-width:640px){.chartcard>.foot{grid-template-columns:1fr 1fr;gap:8px 14px;padding:12px 18px}.foot .frange{order:3;grid-column:1/-1}}
 .cx .axt{font:600 12px Inter,system-ui,sans-serif;letter-spacing:0;fill:var(--ink-2)}.cx .axt.acc{fill:var(--acc)}
-.chartcard .strip>div.sc{display:flex;align-items:center;gap:12px;padding:10px 20px}
-.chartcard .sc b{display:block;margin:0;font-size:23px;line-height:1;white-space:nowrap}
-.st{display:flex!important;flex-direction:column;gap:2px;min-width:0}.st em{font-style:normal;font-size:12.5px;font-weight:600;color:var(--ink)}.st small{font-size:11.5px!important;color:var(--ink-3)}
-.stripsw .sw{padding:4px 12px 4px 6px;font-size:12.5px}
 .cx .lnu{filter:drop-shadow(0 3px 5px color-mix(in srgb,var(--up) 35%,transparent))}.cx .lnd{filter:drop-shadow(0 3px 5px color-mix(in srgb,var(--dn) 35%,transparent))}
 .pulse{fill:none;stroke-width:2;transform-box:fill-box;transform-origin:center;animation:pz 2.2s ease-out infinite}@keyframes pz{from{transform:scale(1);opacity:.7}to{transform:scale(3.2);opacity:0}}
 .grid{grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:16px}
@@ -1324,14 +1307,13 @@ button.seg1{cursor:pointer;transition:background .15s}button.seg1:hover{backgrou
 @media(max-width:380px){.adt{column-gap:6px}.adn b,.adr b{font-size:16px}}
 .drawer .dh{flex-wrap:wrap}.who{min-width:0;flex:1}.who h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:1180px){.tgl{display:none}}
-@media(max-width:700px){.drawer .dh{padding:12px 14px;gap:10px}.who h2{font-size:20px}.avatar{width:42px;height:42px;border-radius:13px;font-size:14px}.rk small{display:none}
-.chartcard .strip>div.sc{flex-direction:column;align-items:flex-start;gap:3px;padding:10px 12px}.chartcard .sc b{font-size:20px}.st small{display:none}.st em{font-size:12px}}
+@media(max-width:700px){.drawer .dh{padding:12px 14px;gap:10px}.who h2{font-size:20px}.avatar{width:42px;height:42px;border-radius:13px;font-size:14px}.rk small{display:none}}
 .gcard{position:relative;overflow:hidden;padding-top:36px}
 .gc-rk{position:absolute;top:0;left:0;display:flex;align-items:center;gap:7px;height:24px;padding:0 12px 0 14px;border-radius:0 0 12px 0;background:var(--pn3);color:var(--ink-2);font-size:12.5px;line-height:1}
 .gc-rk.top{background:var(--acct);color:var(--acc)}.gc-rk .mv{font-size:10px}
 @media(max-width:900px){.dline .tl2{flex-basis:calc(100% - 32px);margin-right:16px}.dact{flex:1 1 100%}.dact .btn{flex:1 1 auto;justify-content:center;white-space:nowrap}}
-@media(max-width:1180px){.chartcard>.strip{grid-template-columns:repeat(3,minmax(0,1fr))}.band{grid-template-columns:repeat(2,minmax(0,1fr))}.band>.seg1:first-child{grid-column:1/-1}.seg1{border-top:1px solid var(--line)}.strip{grid-template-columns:repeat(2,minmax(0,1fr))}.foot{grid-template-columns:auto minmax(0,1fr) auto;gap:14px}.stack{display:flex;flex-direction:column}.wbody{grid-template-columns:minmax(0,1fr)}.wside{display:none}.g2{grid-template-columns:minmax(0,1fr)}}
-@media(max-width:700px){.kpis,.readout{grid-template-columns:repeat(2,1fr)}.veil{padding:0}.drawer{border-radius:0}.wmain{padding:4px 14px 24px}.dh{padding:14px}.band{grid-template-columns:minmax(0,1fr)}.grp.push{margin-left:0}.strip{grid-template-columns:repeat(2,minmax(0,1fr))}.hero{display:none}.chartcard{flex-basis:380px}}
+@media(max-width:1180px){.band{grid-template-columns:repeat(2,minmax(0,1fr))}.band>.seg1:first-child{grid-column:1/-1}.seg1{border-top:1px solid var(--line)}.foot{grid-template-columns:auto minmax(0,1fr) auto;gap:14px}.stack{display:flex;flex-direction:column}.wbody{grid-template-columns:minmax(0,1fr)}.wside{display:none}.g2{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.kpis,.readout{grid-template-columns:repeat(2,1fr)}.veil{padding:0}.drawer{border-radius:0}.wmain{padding:4px 14px 24px}.dh{padding:14px}.band{grid-template-columns:minmax(0,1fr)}.grp.push{margin-left:0}.hero{display:none}.chartcard{flex-basis:380px}}
 @media(max-width:560px){.desk{padding:12px}.stats{grid-template-columns:1fr}.facts{grid-template-columns:repeat(2,1fr)}.ctrls{width:100%;justify-content:space-between}.pill.play{margin-left:0}}
 @media(prefers-reduced-motion:reduce){.ss *{animation:none!important;transition:none!important}}
 
@@ -4134,7 +4116,7 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, f
 
   /* Sector Flux board input: the same sectors, with how many of their stocks were up / down at every slot */
   const fluxData = useMemo(() => sectors.map((s) => {
-    const out = { name: s.label.toUpperCase(), color: s.color, series: s.series };
+    const out = { name: s.label.toUpperCase(), color: s.color, series: s.series, prevClose: s.prevClose ?? null, prevDate: s.prevDate ?? null };
     if (Array.isArray(s.advancing) && Array.isArray(s.declining)) { out.advancing = s.advancing; out.declining = s.declining; return out; }
     if (demo && !stocks) {
       const b = mockBreadth(s.name, s.series);
@@ -4688,6 +4670,7 @@ const CSS = `
    height and the drawer body scrolls if the screen is short; the chart gives up some height first */
 .sx .chartcard{flex:1 0 auto}
 @media (max-height:820px){.sx .drawer .cbox{min-height:260px}}
+@media (max-width:700px) and (max-height:700px){.sx .drawer .cbox{min-height:228px}}
 .sx-top.is-on{opacity:1;transform:none;pointer-events:auto}
 .sx-top:hover{filter:brightness(1.1)}
 .sx-top:focus-visible{outline:2px solid var(--acc);outline-offset:3px}

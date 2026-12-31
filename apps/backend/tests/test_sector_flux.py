@@ -1,4 +1,5 @@
 """Sector Flux grid: 5-minute slots, % vs previous close, forward fill, sector average."""
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -180,7 +181,8 @@ def flux_app(tmp_path, monkeypatch):
     asyncio.run(seed())
     monkeypatch.setattr(dash, "get_sessionmaker", lambda: sm)
     monkeypatch.setattr(repository, "get_sessionmaker", lambda: sm)
-    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED", "_SF_CLOSE"):
+    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED", "_SF_CLOSE",
+                 "_SF_PREV_DAY"):
         monkeypatch.setattr(dash, name, {})
     monkeypatch.setattr(dash, "_SF_CLOSE_LOGGED", set())
     monkeypatch.setattr(dash, "_SF_LOCK", None)
@@ -209,7 +211,8 @@ def flux_app(tmp_path, monkeypatch):
 
 
 def _restart(f):
-    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED", "_SF_CLOSE"):
+    for name in ("_SF_RESP", "_SF_GRID", "_SF_LAST", "_SF_DAY", "_SF_OFFICIAL", "_SF_OFFICIAL_SAVED", "_SF_CLOSE",
+                 "_SF_PREV_DAY"):
         getattr(f.dash, name).clear()
 
 
@@ -464,3 +467,38 @@ def test_the_broker_minutes_are_added_up_per_day():
     assert seen == [{"exchange": "NSE", "symboltoken": "123", "interval": "ONE_MINUTE",
                      "fromdate": "2026-12-28 09:15", "todate": "2026-12-29 15:40"}]
     assert ask("UNKNOWN") == {} and len(seen) == 1
+
+
+# --- how the sectors closed on the day before ----------------------------------------------
+
+
+def test_a_sector_close_is_the_average_of_its_stocks():
+    from app.engine.sector_flux import closing_change
+
+    sector_of = {"A": "IT", "B": "IT", "C": "IT", "D": "AUTO", "E": "AUTO", "F": "AUTO"}
+    closes = {"A": 101.0, "B": 98.0, "C": 50.0, "D": 110.0}
+    bases = {"A": 100.0, "B": 100.0, "D": 100.0, "E": 100.0}
+    assert closing_change(closes, bases, sector_of) == {"IT": -0.5}          # one of three AUTO stocks is not enough
+
+
+def test_the_answer_says_how_the_sectors_closed_the_day_before(flux_app):
+    import asyncio
+
+    from app.db import repository
+
+    f = flux_app
+    ask = lambda: f.client.get("/api/sector-flux").json()                    # noqa: E731
+    before = ask()
+    assert before["prev_day"] is None                                        # nothing saved for that day: said so
+
+    put = lambda k, v: asyncio.run(repository.set_system_setting(k, json.dumps(v)))     # noqa: E731
+    put("sfprev:2026-12-03", {"AAA": 100.0})
+    _restart(f)
+    from_todays_quotes = ask()["prev_day"]                                   # today's previous close = that day's close
+    put("sfclose:2026-12-03", {"AAA": 103.5})
+    _restart(f)
+    after = ask()
+    assert after["prev_day"] == {"date": "2026-12-03", "change": {"IT": 3.5}}
+    assert from_todays_quotes is None or from_todays_quotes["date"] == "2026-12-03"
+    same = ("sectors", "stocks", "latest_slot", "phase", "benchmark")
+    assert {k: after[k] for k in same} == {k: before[k] for k in same}       # nothing else moves

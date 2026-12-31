@@ -182,6 +182,26 @@ def volume_curve(by_minute) -> list[float] | None:
     return out
 
 
+def closing_change(closes: dict[str, float], bases: dict[str, float], sector_of: dict[str, str]) -> dict[str, float]:
+    """{sector: its change at a session's close, in %}: the same sum as the 15:30 reading.
+
+    closes  {symbol: the official closing price of that session}
+    bases   {symbol: the exchange's previous close on that day}
+
+    A sector with prices for less than half of its stocks is left out.
+    """
+    changes: dict[str, list] = {}
+    for symbol, sector in sector_of.items():
+        close, base = closes.get(symbol), bases.get(symbol)
+        changes.setdefault(sector, []).append(round((close / base - 1) * 100, 2) if close and base else None)
+    out = {}
+    for sector, members in changes.items():
+        known = [c for c in members if c is not None]
+        if known and 2 * len(known) >= len(members):
+            out[sector] = round(sum(known) / len(known), 2)
+    return out
+
+
 def build_sector_flux(
     rows,
     prev_close: dict[str, float],
