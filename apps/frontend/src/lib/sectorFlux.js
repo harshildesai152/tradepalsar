@@ -3,7 +3,9 @@
           prevClose = the sector's change at the close of the previous trading day (prevDate)
           strength per slot, -100 bearish .. +100 bullish, with rising (stocks up since 09:15, of count) and
           volumeUp (% of the volume in them), worked out by the backend
-   stocks (sector, slot) => [{ symbol, name, change, ltp, volume, volumeRatio, spark }]
+   stocks (sector, slot) => [{ symbol, name, change, ltp, prevClose, lastTrade, volume, volumeRatio, spark }]
+   prevClose = the official close `change` is measured from; lastTrade = the price at 15:30 of that day, given
+   when the closing auction then set the official close somewhere else
    volumeRatio = volume so far / the volume normal for that time of day, worked out by the backend */
 export function toPageData(res) {
   if (!res || !Array.isArray(res.sectors)) return { data: null, stocks: null };
@@ -30,6 +32,8 @@ export function toPageData(res) {
           name: st.name || undefined,
           change: st.change[slot],
           ltp: st.ltp[slot],
+          prevClose: st.prev_close,
+          lastTrade: st.last_trade ?? undefined,
           volume: st.volume[slot],
           volumeRatio: st.volume_ratio?.[slot] ?? undefined,
           spark,

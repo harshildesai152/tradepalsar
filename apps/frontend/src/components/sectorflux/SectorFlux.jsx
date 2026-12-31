@@ -2563,6 +2563,30 @@ function splitFar(pts) {
 // axis labels in order of importance: one that would touch a more important one is left out
 const fitLabels = (list, room) => list.reduce((a, t) => (a.every((o) => Math.abs(o.at - t.at) >= (o.len + t.len) / 2 + room) ? [...a, t] : a), []).map((t) => t.v);
 
+/* The box beside a stock's dot: name and price on top, then one line per reading, all in the same three columns.
+   The official close is the closing auction's; a chart's last candle ends before it, at the 15:30 price. Where the
+   two differ both moves are given: the dot stands at the first, a chart shows the second. */
+const TIP_W = 292;
+function StockTip({ s, x, y, w }) {
+  const moves = [[s.onChart != null ? "vs official close" : "vs previous close", s.base, s.change]];
+  if (s.onChart != null) moves.push(["vs 15:30 price", s.trade, s.onChart]);
+  const left = clamp(x, TIP_W / 2, Math.max(w - TIP_W / 2, TIP_W / 2));
+  const under = y < 112 + moves.length * 28;                   // no room for it above the dot
+  return (
+    <div className={`t-vt ${under ? "is-under" : ""}`} style={{ width: TIP_W, left, top: under ? y + 18 : y - 18, "--at": `${clamp(x - left + TIP_W / 2, 20, TIP_W - 20)}px` }}>
+      <div className="t-vt-h">
+        <span className="t-lg" aria-hidden="true"><StockLogo key={s.symbol} symbol={s.symbol} size="md" /></span>
+        <span className="t-vt-n"><b>{s.symbol}</b><small>{s.sector}</small></span>
+        {s.ltp > 0 && <b className="t-n t-vt-p">₹{fmtP(s.ltp)}</b>}
+      </div>
+      {moves.map(([label, base, v]) => (
+        <div key={label} className="t-vt-r"><span>{label}</span><span className="t-n">{base > 0 ? `₹${fmtP(base)}` : ""}</span><b className={`t-n ${v ? `is-${dir(v)}` : ""}`}>{pct(v)}</b></div>
+      ))}
+      <div className="t-vt-r"><span>Volume</span><span className="t-vt-v"><b className="t-n">{s.vol.toFixed(1)}×</b> normal</span></div>
+    </div>
+  );
+}
+
 function Scatter({ pts, act, setAct, onPick }) {
   const ref = useRef(null);
   const w = useWidth(ref);
@@ -2626,14 +2650,7 @@ function Scatter({ pts, act, setAct, onPick }) {
           ))}
         </svg>
       )}
-      {h && (
-        <div className="t-tip" style={{ left: clamp(xOf(h), 90, Math.max(w - 90, 90)), width: "max-content", ...(yOf(h) < 114 ? { top: yOf(h) + 13 } : { top: yOf(h) - 13, transform: "translate(-50%,-100%)" }) }}>
-          <b><Named symbol={h.symbol} size="sm" /></b>
-          <span>{h.sector}</span>
-          <span className={`t-n is-${dir(h.change)}`}>{pct(h.change)}</span>
-          <span className="t-n">{h.vol.toFixed(1)}× normal volume</span>
-        </div>
-      )}
+      {h && <StockTip s={h} x={xOf(h)} y={yOf(h)} w={w} />}
     </div>
   );
 }
@@ -2711,7 +2728,8 @@ function Volume() {
   const [sec, setSec] = useState("all");
   const [act, setAct] = useState(null);
   const all = useMemo(() => rows.flatMap((r) => (stockMap[r.sector] || []).filter((s) => s.volMult != null)
-    .map((s) => ({ symbol: s.symbol, sector: r.sector, label: labelOf(r), change: s.change, vol: s.volMult }))), [rows, stockMap]);
+    .map((s) => ({ symbol: s.symbol, sector: r.sector, label: labelOf(r), change: s.change, vol: s.volMult, ltp: s.ltp, base: s.prevClose,
+      trade: s.lastTrade, onChart: s.lastTrade > 0 && s.ltp > 0 ? r2((s.ltp / s.lastTrade - 1) * 100) : null }))), [rows, stockMap]);
   const pts = sec === "all" ? all : all.filter((p) => p.sector === sec);
   // nothing to compare with (a new listing): said under the chart, so nobody looks for the stock in vain
   const without = rows.filter((r) => sec === "all" || r.sector === sec).flatMap((r) => (stockMap[r.sector] || []).filter((s) => s.volMult == null).map((s) => s.symbol));
@@ -3497,7 +3515,6 @@ const CSS = `
 .t-tr:first-child{border-top:0}
 .t-named{display:flex;align-items:center;gap:10px;min-width:0;color:inherit}.t-lg{flex:none;display:inline-flex}
 .t-nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit}.t-nm b{display:block;overflow:hidden;text-overflow:ellipsis}
-.t-tip .t-named{gap:7px;color:#fff}.t-tip .t-named span{color:inherit}
 .t-th{min-height:34px;background:var(--inset);color:var(--muted);font-size:12px;font-weight:600;border-top:0}
 .t-tr.is-click{cursor:pointer}
 .t-tr.is-click:hover{background:var(--inset)}
@@ -3534,8 +3551,16 @@ const CSS = `
 .t-chip.is-sel{box-shadow:inset 0 0 0 2px var(--accent)}
 
 /* tooltip */
-.t-tip{position:absolute;transform:translateX(-50%);pointer-events:none;z-index:5;background:#0f172a;color:#fff;border-radius:10px;padding:9px 12px;display:flex;flex-direction:column;gap:1px;font-size:12px;box-shadow:0 10px 28px rgba(0,0,0,.4);min-width:130px}
-.t-tip span{color:#aab4c6}.t-tip .is-up{color:#4ee6b0}.t-tip .is-dn{color:#ff8a96}
+.t-vt{position:absolute;z-index:5;pointer-events:none;transform:translate(-50%,-100%);padding:11px 14px;border-radius:14px;background:#0f172a;color:#fff;border:1px solid rgba(148,163,184,.25);box-shadow:0 18px 40px -14px rgba(2,6,23,.6),0 4px 12px rgba(2,6,23,.22);font-size:12px;line-height:18px}
+.t-vt.is-under{transform:translate(-50%,0)}
+.t-vt::after{content:"";position:absolute;left:var(--at);bottom:-6px;width:11px;height:11px;margin-left:-5.5px;transform:rotate(45deg);background:#0f172a;border:solid rgba(148,163,184,.25);border-width:0 1px 1px 0;border-radius:0 0 3px 0}
+.t-vt.is-under::after{bottom:auto;top:-6px;border-width:1px 0 0 1px;border-radius:3px 0 0 0}
+.t-vt-h{display:flex;align-items:center;gap:10px;padding-bottom:9px;margin-bottom:8px;border-bottom:1px solid rgba(148,163,184,.18)}.t-vt-h .t-lg>*{width:30px;height:30px}
+.t-vt-n{flex:1;min-width:0;display:flex;flex-direction:column}.t-vt-n b{font-size:14px;line-height:17px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.t-vt-n small{font-size:10.5px;line-height:14px;font-weight:600;letter-spacing:.06em;color:#8fa0b8}
+.t-vt-p{flex:none;font-size:15px;line-height:18px;font-weight:700}
+.t-vt-r{display:grid;grid-template-columns:1fr auto 66px;column-gap:9px;align-items:center;min-height:22px;color:#a9b7cb;white-space:nowrap}.t-vt-r+.t-vt-r{margin-top:5px}.t-vt-r>.t-n{color:#dfe7f2}
+.t-vt-r>b{justify-self:end;padding:2px 7px;border-radius:7px;font-weight:700;background:rgba(148,163,184,.16)}.t-vt-r>b.is-up{color:#4ee6b0;background:rgba(78,230,176,.14)}.t-vt-r>b.is-dn{color:#ff96a1;background:rgba(255,138,150,.16)}
+.t-vt-v{grid-column:2/4;justify-self:end}.t-vt-v b{color:#fff;font-weight:700}
 
 /* definition list */
 .t-dl{margin:0;display:flex;flex-direction:column}
@@ -3993,7 +4018,6 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-app ::selection{background:var(--acc-s)}
 .ss-cnt.is-up.is-on{color:var(--on-up)}
 .ss-cnt.is-dn.is-on{color:var(--on-dn)}
-.t-tip{border:1px solid var(--tip-line)}
 .t-bar,.t-block,.t-kpi,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl,.ss-state,.t-note{
   transition:background-color .25s,border-color .25s,color .25s,box-shadow .25s}
 @media (prefers-reduced-motion:reduce){.t-bar,.t-block,.t-kpi,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl{transition:none}}

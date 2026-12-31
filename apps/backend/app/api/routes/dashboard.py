@@ -826,12 +826,13 @@ def _sf_top_up(orch, grid, trade_date) -> None:
 
 
 async def _sf_day(db, trade_date) -> tuple:
-    """(stored closes of the session before, average full-day volumes, volume curve)."""
+    """(stored closes of the session before, average full-day volumes, volume curve, the last
+    prices of the session before in continuous trading)."""
     from sqlalchemy import func
 
     from app.db.models import Candle1m
     from app.db.repository import traded_only
-    from app.engine.sector_flux import closing_prices, volume_curve
+    from app.engine.sector_flux import closing_prices, last_trades, volume_curve
 
     day = _SF_DAY.get(trade_date)
     if day is not None:
@@ -839,18 +840,20 @@ async def _sf_day(db, trade_date) -> tuple:
     closes: dict[str, float] = {}
     avg_volume: dict[str, float] = {}
     curve = None
+    trades: dict[str, float] = {}
     prev_date = (
         await db.execute(select(func.max(Candle1m.trade_date)).where(
             Candle1m.trade_date < trade_date, traded_only(Candle1m.trade_date)))
     ).scalar_one_or_none()
     if prev_date is not None:
         late = to_ist(datetime.combine(prev_date, time(14, 0)))      # the afternoon is enough
-        closes = closing_prices((
+        rows = (
             await db.execute(
                 select(Candle1m.symbol, Candle1m.start, Candle1m.close)
                 .where(Candle1m.trade_date == prev_date, Candle1m.start >= late)
             )
-        ).all())
+        ).all()
+        closes, trades = closing_prices(rows), last_trades(rows)
         per_sym: dict[str, dict] = {}                    # {symbol: {session: shares}}
         for sym, d, vol in (
             await db.execute(
@@ -880,7 +883,7 @@ async def _sf_day(db, trade_date) -> tuple:
         for sym, px in (await _sf_close(prev_date)).items():
             if sym in closes and abs(px / closes[sym] - 1) <= MAX_CLOSE_GAP:
                 closes[sym] = px
-    _SF_DAY[trade_date] = (closes, avg_volume, curve)
+    _SF_DAY[trade_date] = (closes, avg_volume, curve, trades)
     for k in sorted(_SF_DAY)[:-3]:     # keep the last few sessions only
         _SF_DAY.pop(k, None)
     return _SF_DAY[trade_date]
@@ -1105,7 +1108,7 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
                 logging.getLogger(__name__).exception("sector-flux: re-read failed, keeping the last candles")
             if date is None:
                 _SF_GRID.update({"trade_date": trade_date, "grid": grid, "full_at": _mono.monotonic()})
-        prev_close, avg_volume, curve = await _sf_day(db, trade_date)
+        prev_close, avg_volume, curve, last_trade = await _sf_day(db, trade_date)
     official = await _sf_official(request, trade_date, now, sector_of)
     over = trade_date < today or session_phase(now) == "closed"
     day_close = await _sf_close(trade_date) if over else {}
@@ -1119,7 +1122,7 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
         # pure CPU: kept off the event loop, JSON and gzip included
         if trade_date == today:
             _sf_top_up(orch, grid, trade_date)
-        out = build_sector_flux(grid, prev_close, sector_of, names, avg_volume, official, curve, day_close)
+        out = build_sector_flux(grid, prev_close, sector_of, names, avg_volume, official, curve, day_close, last_trade)
         if day_close and trade_date not in _SF_CLOSE_LOGGED:
             _SF_CLOSE_LOGGED.add(trade_date)
             _sf_log_close(trade_date, build_sector_flux(grid, prev_close, sector_of, official=official), out)

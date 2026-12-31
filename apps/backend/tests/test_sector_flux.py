@@ -555,3 +555,21 @@ def test_the_live_strength_continues_the_history(flux_app):
     assert {k: now[k] for k in ("strength", "rising", "volume_up")} == {
         k: sec[k][-1] for k in ("strength", "rising", "volume_up")}
     assert "strength" not in live_snapshot(prices, last["bases"], {"AAA": "IT"}, last["last"])["sectors"]["IT"]
+
+
+def test_a_stock_names_the_1530_price_when_the_auction_moved_its_close():
+    from app.engine.sector_flux import last_trades
+
+    # HINDZINC, 30 Dec 2026: 517 at 15:30, then the auction set the official close to 522
+    late = [("AAA", _t(15, 28), 516.0), ("AAA", _t(15, 29), 517.0), ("AAA", _t(15, 39), 522.0),
+            ("BBB", _t(15, 29), 50.0), ("BBB", _t(15, 39), 50.02), ("CCC", _t(15, 27), 20.0)]
+    trades = last_trades(late)
+    assert trades == {"AAA": 517.0, "BBB": 50.0, "CCC": 20.0}
+    rows = [("AAA", _t(9, 15), 526.95, 525.0, 10), ("BBB", _t(9, 15), 50, 51, 10), ("CCC", _t(9, 15), 10, 11, 10)]
+    out = build_sector_flux(rows, {}, SECTOR, official={"AAA": 522.0, "BBB": 50.02, "CCC": 10.0}, last_trade=trades)
+    st = {x["symbol"]: x for lst in out["stocks"].values() for x in lst}
+    assert (st["AAA"]["prev_close"], st["AAA"]["last_trade"], st["AAA"]["change"]) == (522.0, 517.0, [0.57])
+    assert "last_trade" not in st["BBB"]              # the auction hardly moved it
+    assert "last_trade" not in st["CCC"]              # a 2:1 split, not an auction
+    same = build_sector_flux(rows, {}, SECTOR, official={"AAA": 522.0, "BBB": 50.02, "CCC": 10.0})
+    assert same["sectors"] == out["sectors"]          # nothing else depends on it

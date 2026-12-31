@@ -61,6 +61,7 @@ AUCTION_END = 15 * 60 + 45     # the closing price is out
 LIVE_END = 15 * 60 + 40        # last minute of the candles
 MAX_CLOSE_GAP = 0.05           # an official close further than this from the day's last price is not trusted
 AUCTION_BAND = 0.03            # the auction price is limited to +-3% of its reference price
+AUCTION_STEP = 0.001           # an auction that moved a price less than this is not worth a word
 MINUTES = LIVE_END - OPEN_MIN + 1
 
 
@@ -142,6 +143,18 @@ def closing_prices(rows) -> dict[str, float]:
         mid, last = last5[len(last5) // 2], points[-1][1]
         out[symbol] = last if abs(last / mid - 1) <= AUCTION_BAND else mid
     return out
+
+
+def last_trades(rows) -> dict[str, float]:
+    """{symbol: its last price in continuous trading} of a session, from its late (symbol, start,
+    close) rows. The day's last candle on an ordinary chart ends here; the official close is the
+    auction's, minutes later, and can be a percent or more away."""
+    newest: dict[str, tuple[int, float]] = {}
+    for symbol, start, close in rows:
+        m = _minute_of(start) + OPEN_MIN
+        if close and close > 0 and m < AUCTION_START and m >= newest.get(symbol, (-1, 0.0))[0]:
+            newest[symbol] = (m, float(close))
+    return {symbol: price for symbol, (_, price) in newest.items()}
 
 
 def pick_base(day_open: float, official: float | None, stored: float | None) -> float:
@@ -250,6 +263,7 @@ def build_sector_flux(
     official: dict[str, float] | None = None,
     curve: list[float] | None = None,
     day_close: dict[str, float] | None = None,
+    last_trade: dict[str, float] | None = None,
 ) -> dict:
     """Fold 1-minute candles into the 5-minute grid.
 
@@ -262,12 +276,14 @@ def build_sector_flux(
     curve      ``volume_curve`` of recent sessions (optional; without it no ratio)
     day_close  {symbol: this session's official closing price} once it is over (optional):
                the 15:30 reading of the day
+    last_trade ``last_trades`` of the session before (optional): a stock whose official close the
+               auction set somewhere else gets it as "last_trade"
 
     Returns {"times", "latest_slot", "sectors": [...], "stocks": {sector: [...]}}.
     Every array runs from slot 0 to ``latest_slot`` inclusive.
     """
     names, avg_volume, official = names or {}, avg_volume or {}, official or {}
-    day_close = day_close or {}
+    day_close, last_trade = day_close or {}, last_trade or {}
     if isinstance(rows, DayGrid):
         grid = rows
     else:
@@ -338,6 +354,9 @@ def build_sector_flux(
             "change": chg,
             "volume": cum,
         }
+        trade = last_trade.get(symbol)
+        if trade and base == official.get(symbol) and AUCTION_STEP <= abs(base / trade - 1) <= MAX_CLOSE_GAP:
+            row["last_trade"] = round(trade, 2)
         if avg:
             row["avg_volume"] = int(avg)
             if expected:
