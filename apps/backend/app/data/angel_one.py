@@ -59,9 +59,7 @@ from app.models.domain import Candle, Instrument
 
 logger = logging.getLogger(__name__)
 
-# A stock's OI history: contracts asked at the same time (the account pool spaces the
-# calls), and how often a contract that failed is asked again before the stock is given up.
-_HISTORY_AT_ONCE = 8
+# A stock's OI history: how often a contract that failed is asked again before the stock is given up.
 _HISTORY_ROUNDS = 3
 
 def _intern(value):
@@ -1549,14 +1547,14 @@ class AngelOneDataSource:
                 await self._read_contract_file_again()
         return result
 
-    async def fetch_stock_option_oi_history(self, symbol: str, day, to_minute: int) -> dict | None:
+    async def fetch_stock_option_oi_history(self, symbol: str, day, to_minute: int, at_once: int = 8) -> dict | None:
         """Per-minute OI history of one stock's FULL nearest-expiry chain, today.
 
-        One getOIData (ONE_MINUTE) call per contract that traded today, several at a
-        time: the account pool spaces them. A contract without a trade so far keeps the
-        OI of the previous close, so it costs no call (its history is empty). Used only
+        One getOIData (ONE_MINUTE) call per contract that traded today, `at_once` at a
+        time (the account pool spaces them). A contract without a trade so far has had one
+        OI all day, so it costs no call: it is `idle` and its history is empty. Used only
         to fill minutes the live collector never saw (stock_oi_backfill). Returns
-            {expiry, contracts: [{token, strike, type}], history: token -> [(minute, oi)]}
+            {expiry, contracts: [{token, strike, type}], history: token -> [(minute, oi)], idle: {token}}
         or None when the chain is unknown. Raises when a contract still fails after
         _HISTORY_ROUNDS tries: a partial chain must never be rebuilt.
         """
@@ -1578,7 +1576,7 @@ class AngelOneDataSource:
         to = f"{day.isoformat()} {to_minute // 60:02d}:{to_minute % 60:02d}"
         contracts = [{"token": str(r["token"]), "strike": r["strike"], "type": r["type"]} for r in rows]
         history: dict[str, list[tuple[int, float]]] = {c["token"]: [] for c in contracts}
-        room = asyncio.Semaphore(_HISTORY_AT_ONCE)
+        room = asyncio.Semaphore(at_once)
 
         async def _one(tok: str) -> None:
             async with room:
@@ -1605,7 +1603,8 @@ class AngelOneDataSource:
             seen = self._stk_opt_idle.get(tok)      # only a quote about as new as the minutes asked for
             return seen is not None and seen.date() == day and seen.hour * 60 + seen.minute >= to_minute - 10
 
-        todo = [t for t in history if not _idle(t)]
+        idle = {t for t in history if _idle(t)}
+        todo = [t for t in history if t not in idle]
         for left in range(_HISTORY_ROUNDS - 1, -1, -1):
             res = await asyncio.gather(*(_one(t) for t in todo), return_exceptions=True)
             failed = [(t, r) for t, r in zip(todo, res) if isinstance(r, BaseException)]
@@ -1617,7 +1616,7 @@ class AngelOneDataSource:
                         symbol, len(failed), len(todo), failed[0][1])
             todo = [t for t, _ in failed]
             await asyncio.sleep(5.0)
-        return {"expiry": expiry, "contracts": contracts, "history": history}
+        return {"expiry": expiry, "contracts": contracts, "history": history, "idle": idle}
 
     async def fetch_futures_minutes(self, symbol: str, day, to_minute: int, wait: float = 20.0) -> dict[int, float]:
         """minute -> futures price of today from getCandleData, for minutes our own database

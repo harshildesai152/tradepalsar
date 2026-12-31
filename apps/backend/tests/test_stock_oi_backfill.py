@@ -65,7 +65,7 @@ class FakeSource:
         self.calls = 0
         self.scale = scale
 
-    async def fetch_stock_option_oi_history(self, symbol, day, to_minute):
+    async def fetch_stock_option_oi_history(self, symbol, day, to_minute, at_once=8):
         self.calls += 1
         s = self.scale
         return {
@@ -123,6 +123,33 @@ def test_after_the_close_the_whole_session_is_filled(fake_repo):
     assert max(fake_repo).strftime("%H:%M") == "15:45"
 
 
+def test_a_contract_without_a_trade_has_the_oi_of_the_newest_reading(fake_repo, monkeypatch):
+    from app.db import repository as repo
+
+    class Src(FakeSource):
+        async def fetch_stock_option_oi_history(self, *a, at_once=8):
+            self.at_once = at_once
+            return {**await super().fetch_stock_option_oi_history(*a), "idle": {"3"}}
+
+    async def load_day(sym, day, expiries=None):        # the close file said 50 for it, the quotes say 90
+        now = '{"1500": [100, 220, 1, 1], "1520": [90, 10, 1, 1]}'
+        return [{**_row(9, m, 190.0, 230.0), "strikes": now} for m in (18, 19)]
+
+    monkeypatch.setattr(repo, "load_stock_option_oi_day", load_day)
+    src = Src()
+    assert asyncio.run(bf.backfill_symbol(src, "RELIANCE", DAY, NOW_LIVE)) == 3 and src.at_once == 8
+    assert [r["call_oi"] for r in fake_repo.values()] == [190.0] * 3
+    late = IST.localize(datetime(2026, 12, 10, 22, 30))
+    asyncio.run(bf.backfill_symbol(src, "RELIANCE", DAY, late, step=bf.GRID))
+    assert src.at_once == 2         # 8 would halve the speed of the live pass
+
+
+def test_the_log_names_the_contracts_that_do_not_match(fake_repo, caplog):
+    with caplog.at_level("WARNING"):
+        asyncio.run(bf.backfill_symbol(FakeSource(scale=3.0), "RELIANCE", DAY, NOW_LIVE))
+    assert "1500 PE close 200 rebuilt 660 live 0 (1 rows)" in caplog.text
+
+
 def test_backfill_writes_nothing_when_history_disagrees_with_live(fake_repo):
     n = asyncio.run(bf.backfill_symbol(FakeSource(scale=3.0), "RELIANCE", DAY, NOW_LIVE))
     assert n == 0 and fake_repo == {}
@@ -133,7 +160,7 @@ def test_a_failed_try_is_repeated_later_and_a_done_one_rests_longer(fake_repo, m
     monkeypatch.setattr(bf.time, "monotonic", lambda: clock[0])
 
     class Refusing(FakeSource):
-        async def fetch_stock_option_oi_history(self, *a):
+        async def fetch_stock_option_oi_history(self, *a, **k):
             self.calls += 1
             raise RuntimeError("Access denied because of exceeding access rate")
 
@@ -316,7 +343,7 @@ def test_contracts_are_asked_together_and_the_ones_without_a_trade_not_at_all():
     src._stk_opt_idle = {"1": at, "2": at, "3": at.replace(hour=9), "4": at.replace(day=9)}
     got = asyncio.run(src.fetch_stock_option_oi_history("TCS", DAY, M(12, 37)))
     assert len(got["contracts"]) == 40 and set(src.asked) == {str(i) for i in range(40)} - {"1", "2"}
-    assert got["history"]["0"] == [(M(9, 20), 10.0)] and got["history"]["1"] == []
+    assert got["history"]["0"] == [(M(9, 20), 10.0)] and got["history"]["1"] == [] and got["idle"] == {"1", "2"}
     assert 1 < src.most <= 8
 
 

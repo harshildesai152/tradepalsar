@@ -45,8 +45,10 @@ from app.services.stock_oi_ingest import (
     has_hole,
     missing_minutes,
     overlap_check,
+    parse_strikes,
     rebuild_minutes,
     stale_grid_minutes,
+    strike_key,
 )
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,9 @@ logger = logging.getLogger(__name__)
 GRID = 5                    # minutes: the step of the sector charts
 _HOLE = {1: 3, GRID: 15}    # step -> minutes without a reading that are worth ~60-200 calls
 _NO_PRICE = 20              # minutes without a stored futures price that are worth asking Angel
+# Contracts asked at the same time. A stock on the page is done in ~15 s with 8; for the rest 2
+# give nearly the same speed, and with 8 the live pass over all stocks took twice as long.
+_AT_ONCE = {1: 8, GRID: 2}
 _RETRY, _REST = 600.0, 1800.0
 
 _next: dict[tuple[str, date, int], float] = {}  # not again before (monotonic)
@@ -71,6 +76,17 @@ def _bucket(day: date, minute: int) -> datetime:
 
 def _resting(key: tuple[str, date, int]) -> bool:
     return time.monotonic() < _next.get(key, float("-inf"))
+
+
+def _differences(hist: dict, rebuilt: dict | None, live: dict, prev: dict) -> str:
+    """For the log: the contracts whose rebuilt OI is furthest from the newest live reading."""
+    out = []
+    for c in hist["contracts"]:
+        k, side = strike_key(c["strike"]), 0 if c["type"] == "CE" else 1
+        was, got, now = ((d.get(k) or [0, 0])[side] or 0 for d in (prev, (rebuilt or {}).get("strikes", {}), live))
+        out.append((abs(got - now), f"{k} {c['type']} close {was:.0f} rebuilt {got:.0f} live {now:.0f} "
+                                    f"({len(hist['history'].get(c['token']) or [])} rows)"))
+    return "; ".join(text for _, text in sorted(out, reverse=True)[:5])
 
 
 async def _prices(source, sym: str, day: date, last_m: int, ask: bool) -> dict[str, dict[int, float]]:
@@ -118,7 +134,7 @@ async def backfill_symbol(source, symbol: str, day: date | None = None, now: dat
         return 0
     todo = missing_minutes(have, last_m) if step == 1 else stale_grid_minutes(have, last_m, step)
     live_exp = rows[-1].get("expiry")
-    hist = await source.fetch_stock_option_oi_history(sym, day, last_m)
+    hist = await source.fetch_stock_option_oi_history(sym, day, last_m, at_once=_AT_ONCE[step])
     if not hist or not hist.get("contracts"):
         logger.info("stock-OI backfill %s: chain unknown, skipped", sym)
         return 0
@@ -133,13 +149,22 @@ async def backfill_symbol(source, symbol: str, day: date | None = None, now: dat
         # today is unknown: do not guess it.
         logger.info("stock-OI backfill %s: no previous-close baseline, skipped", sym)
         return 0
+    # A contract without a trade had the OI of the newest reading all day.
+    now_oi = parse_strikes(rows[-1].get("strikes"))
+    start = {k: list(v) for k, v in prev.items()}
+    for c in hist["contracts"]:
+        k = strike_key(c["strike"])
+        if c["token"] in hist.get("idle", ()) and k in now_oi:
+            side = 0 if c["type"] == "CE" else 1
+            start.setdefault(k, [0.0, 0.0])[side] = now_oi[k][side]
     live = {_minute(r["bucket"]): (r["call_oi"], r["put_oi"]) for r in rows}
-    rebuilt = rebuild_minutes(hist["contracts"], hist["history"], prev, sorted(set(todo) | set(live)))
+    rebuilt = rebuild_minutes(hist["contracts"], hist["history"], start, sorted(set(todo) | set(live)))
     ok, n_cmp, dev = overlap_check(rebuilt, live, settings.stock_oi_backfill_tolerance_pct)
     if not ok:
         logger.warning(
             "stock-OI backfill %s: rebuilt totals do not match live snapshots "
-            "(%d minutes compared, median deviation %.2f%%); nothing written", sym, n_cmp, dev,
+            "(%d minutes compared, median deviation %.2f%%); nothing written; %s", sym, n_cmp, dev,
+            _differences(hist, rebuilt.get(max(live)), now_oi, prev),
         )
         return 0
     prices = await _prices(source, sym, day, last_m, ask=step == 1 or over)
