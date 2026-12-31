@@ -152,6 +152,12 @@ def _t(row: dict) -> time:
     return row["bucket"].astimezone(IST).time()
 
 
+# The day opens with the open interest of the previous close; only trades change it. The first
+# pass over all stocks is done a few minutes after the open, so a day whose first reading comes
+# by this time starts with that point at 09:15. A later first reading is a gap and stays one.
+FIRST_READING_BY = time(9, 30)
+
+
 PRICE_HOLD = timedelta(minutes=20)
 
 

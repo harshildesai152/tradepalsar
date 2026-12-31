@@ -19,6 +19,7 @@ from typing import Optional
 
 from app.core.sector_map import sector_names
 from app.engine.stock_oi_calc import (
+    FIRST_READING_BY,
     IST,
     SESSION_OPEN,
     last_price,
@@ -186,7 +187,7 @@ def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, 
     Rows are stamped with the minute their quotes arrived (a sweep spreads its
     stocks over several minutes, focused stocks update every minute), so stocks
     never share one bucket. A grid point is null only before ANY stock of the
-    sector has a row in the range; afterwards each stock contributes its latest
+    sector has a row in the range (09:15 is the previous close, a change of 0); afterwards each stock contributes its latest
     value at or before the point (its range-start value until its first row).
     The final point is always the newest row, so it equals the detail figures.
     """
@@ -196,6 +197,8 @@ def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, 
         sym: [(b.astimezone(IST), cv, pv) for b, cv, pv in meta["pts"]] for sym, meta in syms.items()
     }
     first = min((p[0][0] for p in pts_ist.values() if p), default=None)
+    # 09:15 is the previous close itself: a change of zero (see FIRST_READING_BY)
+    opens = first is not None and t_from <= SESSION_OPEN and first.time() <= FIRST_READING_BY
     out = []
     cur = datetime.combine(d, t_from).replace(tzinfo=IST)
     end = min(datetime.combine(d, t_to).replace(tzinfo=IST), m["as_of"].astimezone(IST) if m["as_of"] else cur)
@@ -216,7 +219,8 @@ def intraday_points(m: dict, sector: str, d: _date, t_from: _time, t_to: _time, 
         grid.append(end)  # always finish on the newest data
     for g in grid:
         if first is None or g < first:
-            out.append({"t": g.strftime("%H:%M"), "put": None, "call": None})
+            v = 0.0 if opens and g.time() == SESSION_OPEN else None
+            out.append({"t": g.strftime("%H:%M"), "put": v, "call": v})
             continue
         net_c = net_p = 0.0
         for sym, meta in syms.items():

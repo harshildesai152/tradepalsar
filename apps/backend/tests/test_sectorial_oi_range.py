@@ -87,6 +87,16 @@ def test_intraday_null_only_before_first_row_and_ends_on_newest_row():
     assert pts[-1]["put"] == 50
 
 
+def test_the_day_opens_at_the_previous_close():
+    def points(minute, t_from=time(9, 15)):
+        rows = [_row("AAA", 9, minute, {"100": [1050, 500, 0, 0]}, 100)]
+        return intraday_points(build_metrics(rows, BASES, t_from, time(15, 30), MAP), "IT", D, t_from, time(15, 30), step=5)
+
+    assert [(p["t"], p["call"]) for p in points(19)] == [("09:15", 0.0), ("09:19", 50)]
+    assert points(45)[0]["call"] is None                    # nothing until 09:45: that is a gap, not a flat line
+    assert points(28, time(9, 20))[0]["call"] is None       # a later range does not start at the previous close
+
+
 def test_bias_needs_price_agreement():
     assert classify_bias(5, 1, 0.5) == "LONG"
     assert classify_bias(5, 1, -0.5) == "NEUTRAL"   # put build-up while falling: mixed

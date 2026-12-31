@@ -29,6 +29,7 @@ from app.db.repository import (
 )
 from app.engine.sector_day import AUCTION_START, change_at
 from app.engine.stock_oi_calc import (
+    FIRST_READING_BY,
     SESSION_CLOSE,
     SESSION_OPEN,
     buckets_needing_strikes,
@@ -295,7 +296,8 @@ async def get_stock_series(
 
     Spot (`price`) and futures (`futPrice`) come from their own instruments; a
     missing price is sent as null, never copied from the other one. Buckets with
-    no snapshot are simply absent -- the chart draws a gap there.
+    no snapshot are simply absent -- the chart draws a gap there. The day opens with
+    the OI of the previous close: that is the 09:15 point until its own reading exists.
     """
     sym = symbol.upper()
     trade_date = _parse_date(date)
@@ -340,6 +342,11 @@ async def get_stock_series(
         return change_at(sector, t.hour * 60 + t.minute, final=r is last) if sector else None
 
     points = []
+    if since_t is None and source == "prev_close" and SESSION_OPEN < _t(rows[0]) <= FIRST_READING_BY:
+        points.append({
+            "t": SESSION_OPEN.strftime("%H:%M"), "price": None, "futPrice": None, "sectorChg": None,
+            "callOI": side_total(prev, "call"), "putOI": side_total(prev, "put"),
+        })
     for r in rows:
         if since_t is not None and _t(r) <= since_t:
             continue

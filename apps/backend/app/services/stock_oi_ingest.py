@@ -184,6 +184,22 @@ def missing_minutes(have: set[int], last_minute: int, first_minute: int = OPEN_M
     return [m for m in range(first_minute, last_minute + 1) if m not in have]
 
 
+def has_hole(have: set[int], last_minute: int, size: int, first_minute: int = OPEN_MINUTE) -> bool:
+    """Is there a stretch of at least `size` minutes in a row without a snapshot?"""
+    run = 0
+    for m in range(first_minute, min(last_minute, CLOSE_MINUTE) + 1):
+        run = 0 if m in have else run + 1
+        if run >= size:
+            return True
+    return False
+
+
+def stale_grid_minutes(have: set[int], last_minute: int, step: int) -> list[int]:
+    """Minutes of the 09:15-anchored `step` grid with no snapshot in the `step` minutes up to them."""
+    return [m for m in range(OPEN_MINUTE, min(last_minute, CLOSE_MINUTE) + 1, step)
+            if not any(k in have for k in range(m - step + 1, m + 1))]
+
+
 def rebuild_minutes(
     contracts: list[dict],
     history: dict[str, list[tuple[int, float]]],

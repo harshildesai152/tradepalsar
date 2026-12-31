@@ -2222,6 +2222,18 @@ async def stock_option_oi_last_saved(trade_date: date) -> dict[str, datetime]:
     return {s: to_ist(b) for s, b in rows if b}
 
 
+async def stock_option_oi_minutes(trade_date: date) -> dict[str, set[int]]:
+    """symbol -> the minutes of the day (IST) that have a stored snapshot."""
+    m = models.StockOptionOI
+    async with get_sessionmaker()() as session:
+        rows = (await session.execute(select(m.symbol, m.bucket).where(m.trade_date == trade_date))).all()
+    out: dict[str, set[int]] = {}
+    for s, b in rows:
+        t = to_ist(b)
+        out.setdefault(s, set()).add(t.hour * 60 + t.minute)
+    return out
+
+
 def _baseline_dict(r) -> dict:
     return {
         "call_oi": float(r.call_oi or 0),

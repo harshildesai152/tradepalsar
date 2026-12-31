@@ -1872,6 +1872,25 @@ async def _consume_feed(app: FastAPI) -> None:
                 except Exception as e:  # tried again in 15 minutes
                     logger.warning("stock-OI: closing OI for the next session not complete: %r", e)
 
+            gaps_retry_at = 0.0
+
+            async def _fill_day(now) -> None:
+                """After the closing pass: rebuild what the day misses (an outage), every
+                half hour until nothing is missing. See stock_oi_backfill.schedule_day."""
+                nonlocal gaps_retry_at
+                if (not is_trading_day(now.date()) or not _tm(16, 30) <= now.time() <= _tm(23, 30)
+                        or not settings.persistence_enabled or _t.monotonic() < gaps_retry_at):
+                    return
+                gaps_retry_at = _t.monotonic() + 1800
+                try:
+                    from app.services import stock_oi_backfill as _bf_d
+
+                    n = await _bf_d.schedule_day(now.date())
+                    if n:
+                        logger.info("stock-OI: %d stocks have gaps today; filling them from the OI history", n)
+                except Exception:
+                    logger.exception("stock-OI: looking for the day's gaps failed")
+
             while True:
                 now = _dts.now(_ISTs)
                 if last_day != now.date():
@@ -1889,6 +1908,7 @@ async def _consume_feed(app: FastAPI) -> None:
                     )
                 if not due:
                     await _complete_closes(now)
+                    await _fill_day(now)
                     await asyncio.sleep(10)
                     continue
                 last_start = _t.monotonic()
