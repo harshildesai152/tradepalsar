@@ -408,11 +408,9 @@ const CSS = `
 @media (max-width:640px){
   .tjr .tj-top{padding:10px 12px;gap:8px;}
   .tjr .tj-logo,.tjr .tj-sub,.tjr .tj-mkt{display:none!important;}
-  .tjr .tj-strip{grid-template-columns:repeat(2,minmax(0,1fr))!important;}
-  .tjr .tj-strip>div{border-left:0!important;border-top:1px solid var(--line);}
-  .tjr .tj-strip>div:nth-child(-n+2){border-top:0;}
-  .tjr .tj-strip>div:nth-child(even){border-left:1px solid var(--line)!important;}
   .tjr .tj-title{font-size:15px!important;}
+  .tjr .tj-detail{gap:10px!important;padding:0 10px 0 8px!important;}
+  .tjr .tj-detail>i{display:none;}
   .tjr .tj-right{gap:8px!important;}
   .tjr .tj-right .pill{padding:8px;}
   .tjr .tj-bar{padding:0 12px!important;}
@@ -421,6 +419,24 @@ const CSS = `
   .tjr .tj-actions .btn{flex:1;justify-content:center;padding:9px 8px;}
   .tjr .tab{padding:14px 12px 12px;}
   .tjr .tj-main{padding:16px 12px 32px;}
+}
+/* these follow the width of the box they are in, which also depends on the sidebar, and not the window */
+.tjr .tj-box{container-type:inline-size;}
+@container (max-width:1030px){.tjr .g-hr{grid-template-columns:minmax(0,1fr);}}
+@container (max-width:460px){
+  .tjr .tj-strip{grid-template-columns:repeat(2,minmax(0,1fr))!important;}
+  .tjr .tj-strip>div{border-left:0!important;border-top:1px solid var(--line);}
+  .tjr .tj-strip>div:nth-child(-n+2){border-top:0;}
+  .tjr .tj-strip>div:nth-child(even){border-left:1px solid var(--line)!important;}
+  .tjr .tj-strip3{grid-template-columns:minmax(0,1fr)!important;}
+  .tjr .tj-strip3>div{border-left:0!important;}
+  .tjr .tj-strip3>div+div{border-top:1px solid var(--line);}
+}
+@container (max-width:640px){
+  .tjr .tj-strip.many{grid-template-columns:repeat(2,minmax(0,1fr))!important;}
+  .tjr .tj-strip.many>div{border-left:0!important;border-top:1px solid var(--line);}
+  .tjr .tj-strip.many>div:nth-child(-n+2){border-top:0;}
+  .tjr .tj-strip.many>div:nth-child(even){border-left:1px solid var(--line)!important;}
 }
 @media (prefers-reduced-motion:reduce){.tjr *{transition:none!important;}}
 `;
@@ -514,7 +530,7 @@ function EquityCurve({ closed }) {
   const hp = hv != null ? pts[hv] : null;
   const col = "#3B82F6";
   const TIPW = 214;
-  const tipLeft = hp ? (x(hv) + 16 + TIPW > W ? x(hv) - 16 - TIPW : x(hv) + 16) : 0;
+  const tipLeft = hp ? clamp(x(hv) + 16 + TIPW > W ? x(hv) - 16 - TIPW : x(hv) + 16, 0, Math.max(0, W - TIPW)) : 0;
 
   return (
     <>
@@ -663,7 +679,7 @@ function RDistribution({ closed }) {
         <div className="ttl">R:R distribution</div>
       </div>
       {rows.total > 0 && (
-        <StatStrip active={!!hb} items={hb ? [
+        <StatStrip active={!!hb} cols={[12, 11, 10, 10]} items={hb ? [
           [hb.sub ? `Range · ${hb.sub}` : "Range", hb.label],
           ["Trades", `${hb.n} (${hb.share.toFixed(1)}%)`],
           ["Avg R", hb.n ? hb.avgR.toFixed(2) + "R" : "–"],
@@ -672,6 +688,7 @@ function RDistribution({ closed }) {
           ["Avg R", rows.avg.toFixed(2) + "R"],
           ["Median R", rows.median.toFixed(2) + "R"],
           ["2R or better", rows.big.toFixed(0) + "%"],
+          ["With a stop", `${rows.total} ${rows.total === 1 ? "trade" : "trades"}`],
         ]} />
       )}
 
@@ -819,18 +836,21 @@ function useBox(init) {
 const short = (v) => (v > 0 ? "+" : "") + compact(v);
 const longDay = (d) => new Date(d + "T00:00:00Z").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 
-/* one aligned row of labelled figures, used under chart titles */
-function StatStrip({ items, active }) {
+/* Labelled figures, used under chart titles. A strip that changes while a chart is hovered always gets the same number
+   of items and fixed `cols`, so neither its height nor its columns move under the cursor. */
+function StatStrip({ items, active, cols, stack }) {
   // each cell gets a share of the width that follows its content, so long values never run into the next cell
   const weight = ([label, value]) => Math.max(String(value).length, String(label).length * 0.8, 4);
   return (
-    <div className={items.length > 3 ? "tj-strip" : undefined} style={{ display: "grid", gridTemplateColumns: items.map((it) => `minmax(0, ${weight(it)}fr)`).join(" "), border: `1px solid ${active ? "rgba(99,102,241,.55)" : "var(--line)"}`, borderRadius: 14, background: active ? "rgba(99,102,241,.06)" : "var(--soft)", marginBottom: 12, transition: "border-color .12s, background .12s" }}>
+    <div className="tj-box" style={{ marginBottom: 12 }}>
+    <div className={items.length > 4 ? "tj-strip many" : items.length > 3 ? "tj-strip" : stack ? "tj-strip3" : undefined} style={{ display: "grid", gridTemplateColumns: items.map((it, i) => `minmax(0, ${cols ? cols[i] : weight(it)}fr)`).join(" "), border: `1px solid ${active ? "rgba(99,102,241,.55)" : "var(--line)"}`, borderRadius: 14, background: active ? "rgba(99,102,241,.06)" : "var(--soft)", transition: "border-color .12s, background .12s" }}>
       {items.map(([label, value, color], i) => (
         <div key={label} style={{ padding: "9px 12px", borderLeft: i ? "1px solid var(--line)" : "none", minWidth: 0 }}>
           <div style={{ fontSize: 11, color: "var(--muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{label}</div>
           <div className="mono" title={String(value)} style={{ fontSize: 13, fontWeight: 700, marginTop: 3, color: color || "var(--ink)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
         </div>
       ))}
+    </div>
     </div>
   );
 }
@@ -878,7 +898,7 @@ function DailyPnl({ closed }) {
         <Seg small label="Number of days" value={range} onChange={(v) => { setRange(v); setHv(null); }} options={[{ v: 10, l: "10D" }, { v: 20, l: "20D" }, { v: 30, l: "30D" }]} />
       </div>
       {n > 0 && (
-        <StatStrip active={!!hd} items={hd ? [
+        <StatStrip active={!!hd} cols={[13, 10, 10, 9]} items={hd ? [
           ["Day", `${DAYS[dow(hd.date)]}, ${fmtDate(hd.date)}`],
           ["Net P&L", sg(hd.pnl), pnlColor(hd.pnl)],
           ["Trades", `${hd.n} (${hd.w}W ${hd.l}L)`],
@@ -909,7 +929,7 @@ function DailyPnl({ closed }) {
               const y0 = y(0), y1 = y(d.pnl);
               const h = Math.max(Math.abs(y0 - y1), 3);
               const on = hv === i;
-              const labelNow = i % step === 0 || i === n - 1;
+              const labelNow = i === n - 1 || (i % step === 0 && n - 1 - i >= step);
               return (
                 <g key={d.date} onMouseEnter={() => setHv(i)} onMouseMove={() => setHv(i)}>
                   <rect x={cx(i) - slot / 2 + 2} y={P.t - 18} width={slot - 4} height={H - P.t - P.b + 18} rx="10" fill="transparent" />
@@ -945,6 +965,7 @@ function WinRateByDay({ closed }) {
   }, [closed]);
 
   const traded = rows.filter((r) => r.n > 0);
+  const all = traded.reduce((a, r) => ({ n: a.n + r.n, w: a.w + r.w, l: a.l + r.l, net: a.net + r.net }), { n: 0, w: 0, l: 0, net: 0 });
   const best = traded.length ? traded.reduce((a, b) => (b.rate > a.rate || (b.rate === a.rate && b.n > a.n) ? b : a)) : null;
   const worst = traded.length ? traded.reduce((a, b) => (b.rate < a.rate || (b.rate === a.rate && b.n > a.n) ? b : a)) : null;
 
@@ -961,7 +982,7 @@ function WinRateByDay({ closed }) {
         <div className="ttl">Win rate by day</div>
       </div>
       {best && (
-        <StatStrip active={!!(hr && hr.n)} items={hr && hr.n ? [
+        <StatStrip active={!!(hr && hr.n)} cols={[10, 10, 13, 11]} items={hr && hr.n ? [
           ["Day", FULL[hr.label]],
           ["Win rate", Math.round(hr.rate * 10) / 10 + "%"],
           ["Trades", `${hr.n} (${hr.w}W ${hr.l}L)`],
@@ -969,6 +990,8 @@ function WinRateByDay({ closed }) {
         ] : [
           ["Best day", `${best.label} ${Math.round(best.rate)}%`],
           ["Weakest", `${worst.label} ${Math.round(worst.rate)}%`],
+          ["Trades", `${all.n} (${all.w}W ${all.l}L)`],
+          ["Net P&L", sg(all.net), pnlColor(all.net)],
         ]} />
       )}
 
@@ -1221,14 +1244,15 @@ function HourPerformance({ closed }) {
               value={`${Math.round(sharp.rate)}% win`} sub={`${sharp.n} trades`} vals={cells.map((c) => c.rate)} hi={sharp.i} />
           </div>
 
-          <div className="g-hr">
+          <div className="tj-box"><div className="g-hr">
             {/* left: net P&L per hour with win-rate rings */}
             <div style={{ minWidth: 0 }}>
               <div style={{ display: "flex", alignItems: "center", minHeight: 28, marginBottom: 6 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>Net P&amp;L by hour</div>
               </div>
-              <StatStrip active={!!(ha && ha.n)} items={leftItems} />
-              <div ref={ref} onMouseLeave={() => setHvA(null)} style={{ position: "relative", height: BODY_H, width: "100%" }}>
+              <StatStrip active={!!(ha && ha.n)} cols={[20, 11, 14, 8]} items={leftItems} />
+              <div className="hs" style={{ overflowX: "auto", overflowY: "hidden" }}>
+              <div ref={ref} onMouseLeave={() => setHvA(null)} style={{ position: "relative", height: BODY_H, width: "100%", minWidth: 440 }}>
                 <svg width={W} height={H} style={{ position: "absolute", inset: 0, display: "block" }} role="img" aria-label="Net profit and loss and win rate by market hour">
                   <defs>
                     <linearGradient id="hpg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#34D399" /><stop offset="100%" stopColor="#059669" /></linearGradient>
@@ -1280,6 +1304,7 @@ function HourPerformance({ closed }) {
                   })}
                 </svg>
               </div>
+              </div>
               <div style={{ display: "flex", justifyContent: "flex-start", marginTop: 12 }}>
                 <div style={LEGEND}>
                   <span style={LEG_ITEM}><i style={{ width: 10, height: 10, borderRadius: 3, background: "#10B981" }} />Profit</span>
@@ -1298,8 +1323,9 @@ function HourPerformance({ closed }) {
                 <div style={{ fontSize: 13, fontWeight: 600 }}>Weekday and hour</div>
                 <Seg small label="Heatmap metric" value={metric} onChange={(v) => { setMetric(v); setHvH(null); }} options={[{ v: "net", l: "Net P&L" }, { v: "rate", l: "Win rate" }]} />
               </div>
-              <StatStrip active={!!(hc && hc.n)} items={rightItems} />
-              <div ref={gridRef} onMouseLeave={() => setHvH(null)} style={{ position: "relative", height: BODY_H }}>
+              <StatStrip active={!!(hc && hc.n)} cols={[13, 12, 12, 12]} items={rightItems} />
+              <div className="hs" style={{ overflowX: "auto", overflowY: "hidden" }}>
+              <div ref={gridRef} onMouseLeave={() => setHvH(null)} style={{ position: "relative", height: BODY_H, minWidth: 466 }}>
                 <div style={{ display: "grid", gridTemplateColumns: "40px repeat(7, minmax(0, 1fr)) 70px", gridAutoRows: CELL, gridTemplateRows: "24px", gap: 5, alignItems: "stretch" }}>
                   <div />
                   {HOURS.map((h) => <div key={h.label} style={{ display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 600, color: "var(--muted)", whiteSpace: "nowrap" }}>{h.label}</div>)}
@@ -1332,6 +1358,7 @@ function HourPerformance({ closed }) {
                   <TotalCell c={data.grand} strong />
                 </div>
               </div>
+              </div>
               <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 12 }}>
                 <div style={LEGEND}>
                   {metric === "net" ? (
@@ -1350,7 +1377,7 @@ function HourPerformance({ closed }) {
                 </div>
               </div>
             </div>
-          </div>
+          </div></div>
           {data.untimed > 0 && <div style={{ fontSize: 11.5, color: "var(--faint)", marginTop: 12 }}>{data.untimed} {data.untimed === 1 ? "trade has" : "trades have"} no entry time inside market hours and {data.untimed === 1 ? "is" : "are"} not included here.</div>}
         </>
       )}
@@ -1392,10 +1419,10 @@ function Spark({ vals, color, w = 88, h = 38, fluid }) {
 }
 
 function MiniColumns({ vals, color, w = 88, h = 38 }) {
-  if (!vals.length) return <svg width={w} height={h} aria-hidden="true" />;
+  if (!vals.length) return null;
   const mx = Math.max(1, ...vals), gap = 3, bw = Math.max(3, (w - gap * (vals.length - 1)) / vals.length);
   return (
-    <svg width={w} height={h} aria-hidden="true" style={{ display: "block", flex: "none" }}>
+    <svg viewBox={`0 0 ${w} ${h}`} height={h} preserveAspectRatio="none" aria-hidden="true" style={{ display: "block", flex: `0 1 ${w}px`, width: w, minWidth: 0 }}>
       {vals.map((v, i) => { const bh = Math.max(3, (v / mx) * (h - 2)); return <rect key={i} x={i * (bw + gap)} y={h - bh} width={bw} height={bh} rx="2" fill={color} opacity={i === vals.length - 1 ? 1 : 0.35} />; })}
     </svg>
   );
@@ -1412,6 +1439,8 @@ function MiniRing({ pct, color, size = 44 }) {
 }
 
 function Kpi({ icon, accent, label, value, color, sub, viz, footer }) {
+  // a long figure gets smaller instead of running out of the card or into the small chart beside it
+  const fit = `clamp(13px, calc((100cqw - ${viz ? 54 : 0}px) / ${(String(value).length * 0.59).toFixed(2)}), 22px)`;
   return (
     <div className="card" style={{ padding: "16px 18px 15px", display: "flex", flexDirection: "column", minWidth: 0, minHeight: 142 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
@@ -1420,8 +1449,8 @@ function Kpi({ icon, accent, label, value, color, sub, viz, footer }) {
         </span>
         <span className="ttl" style={{ minWidth: 0, fontSize: 11, letterSpacing: ".03em", lineHeight: 1.25 }}>{label}</span>
       </div>
-      <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10, marginTop: 14, flex: 1 }}>
-        <div className="mono" style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1, color: color || "var(--ink)", minWidth: 0, whiteSpace: "nowrap" }}>{value}</div>
+      <div className="tj-box" style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 10, marginTop: 14, flex: 1 }}>
+        <div className="mono" style={{ fontSize: fit, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1, color: color || "var(--ink)", flex: "none", whiteSpace: "nowrap" }}>{value}</div>
         {viz}
       </div>
       <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 10, minHeight: 16, display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>{sub}</div>
@@ -1437,7 +1466,7 @@ function Pillish({ children, color, bg }) {
 function StatusTag({ t }) {
   const p = pnlOf(t);
   const [txt, bg, fg] = p == null ? ["OPEN", "rgba(37,99,235,.12)", "var(--blue)"] : p > 0 ? ["WIN", "var(--greenBg)", "var(--green)"] : p < 0 ? ["LOSS", "var(--redBg)", "var(--red)"] : ["FLAT", "var(--track)", "var(--muted)"];
-  return <span className="tag" style={{ background: bg, color: fg }}>{txt}</span>;
+  return <span className="tag" style={{ background: bg, color: fg, justifySelf: "start" }}>{txt}</span>;
 }
 
 const pnlColor = (n) => (n == null ? "var(--muted)" : n > 0 ? "var(--green)" : n < 0 ? "var(--red)" : "var(--muted)");
@@ -2188,6 +2217,7 @@ function Detail({ it, win }) {
   const accent = win ? "var(--green)" : "var(--red)";
   return (
     <div
+      className="tj-detail"
       style={{
         display: "inline-flex", alignItems: "center", gap: 18, height: 48, padding: "0 20px 0 10px", borderRadius: 14,
         background: win ? "var(--greenBg)" : "var(--redBg)", border: `1px solid ${win ? "rgba(16,185,129,.32)" : "rgba(244,63,94,.32)"}`,
@@ -2238,16 +2268,20 @@ function StockMirror({ winners, losers, controls }) {
           </span>
           <span style={{ fontSize: 17, fontWeight: 700, letterSpacing: "-0.01em", whiteSpace: "nowrap" }}>Stock win and loss rates</span>
         </div>
-        <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", justifyContent: "center", minHeight: 48 }} aria-live="polite">
-          {hw && <Detail it={hw} win />}
-          {hl && <Detail it={hl} win={false} />}
-        </div>
         <div style={{ display: "flex", gap: 14, flexWrap: "wrap", alignItems: "center", minHeight: 48 }}>{controls}</div>
       </div>
 
       {cols === 0 ? (
         <Empty h={140} text="No stocks have this many trades. Try another range." />
       ) : (
+        <>
+        {/* a row of its own with a fixed height: inside the header it wrapped to a new line and pushed the chart away from the cursor */}
+        <div className="tj-tabs" style={{ height: 48, marginTop: 6, overflowY: "hidden" }} aria-live="polite">
+          <div style={{ margin: "0 auto", flex: "none" }}>
+            {hw ? <Detail it={hw} win /> : hl ? <Detail it={hl} win={false} />
+              : <span style={{ fontSize: 12, lineHeight: "48px", color: "var(--faint)" }}>Hover or tap a bar to see its details</span>}
+          </div>
+        </div>
         <div style={{ display: "flex", marginTop: 6, minWidth: 0 }}>
           <div style={{ width: 58, position: "relative", height: H, flex: "none" }} aria-hidden="true">
             {ticks.map((v) => (
@@ -2312,6 +2346,7 @@ function StockMirror({ winners, losers, controls }) {
             </div>
           </div>
         </div>
+        </>
       )}
     </section>
   );
@@ -2361,7 +2396,7 @@ function StrategyPerformance({ st }) {
 
       {rows.length > 0 && (
         <div style={{ padding: "0 22px" }}>
-          <StatStrip items={[
+          <StatStrip stack items={[
             ["Most profitable", `${topPnl.name} ${sg(topPnl.pnl)}`, "var(--green)"],
             ["Highest win rate", `${topRate.name} ${Math.round(topRate.rate)}%`],
             ["Best expectancy", `${topExp.name} ${sg(topExp.exp)}`, pnlColor(topExp.exp)],
@@ -2781,7 +2816,7 @@ function Scorecard({ st }) {
         )}
       </div>
 
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Trader scorecard radar" style={{ display: "block", maxWidth: 340, margin: "4px auto 6px" }}>
+      <svg viewBox={`-14 0 ${W + 28} ${H}`} width="100%" role="img" aria-label="Trader scorecard radar" style={{ display: "block", maxWidth: 370, margin: "4px auto 6px" }}>
         <defs><linearGradient id="rdg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#818CF8" stopOpacity=".42" /><stop offset="100%" stopColor="#6366F1" stopOpacity=".14" /></linearGradient></defs>
         {[0.25, 0.5, 0.75, 1].map((l) => <polygon key={l} points={poly(() => l)} fill="none" style={{ stroke: "var(--line)" }} strokeDasharray={l === 1 ? "0" : "3 3"} />)}
         {M.map((_, i) => { const [x2, y2] = pt(i, R); return <line key={i} x1={cx} y1={cy} x2={x2} y2={y2} style={{ stroke: "var(--line)" }} />; })}
@@ -3183,7 +3218,7 @@ function History({ trades, cfg, today, onOpen }) {
         </div>
       </div>
 
-      <div style={{ padding: "0 22px 16px", display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 12 }}>
+      <div style={{ padding: "0 22px 16px", display: "grid", gridTemplateColumns: `repeat(${boxW >= 1400 ? 6 : boxW >= 720 ? 3 : boxW >= 500 ? 2 : 1}, minmax(0, 1fr))`, gap: 12 }}>
         <HistTile icon={<Ico d={K_ICONS.list} size={14} />} accent="#2563EB" label="Trades" value={fs.total}
           sub={fs.open ? `${fs.open} still open` : null}
           extra={(h) => <div style={{ height: h, display: "flex", alignItems: "flex-end" }}><div style={{ width: "100%" }}><MiniCols vals={perDay} color="#2563EB" h={30} /></div></div>} />
