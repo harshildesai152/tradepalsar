@@ -71,7 +71,6 @@ class FakeSource:
         return {
             "expiry": date(2026, 12, 29), "contracts": CONTRACTS,
             "history": {"1": [(M(9, 30), 130.0 * s)], "2": [(M(9, 17), 220.0 * s)]},
-            "spot": {M(9, 15): 1491.0}, "fut": {},
         }
 
 
@@ -92,6 +91,10 @@ def fake_repo(monkeypatch):
         saved.update(rows)
         return len(rows)
 
+    async def prices(sym, day):
+        return {"spot": {M(9, 15): 1491.0}, "fut": {M(9, 15): 1496.0}}
+
+    monkeypatch.setattr(repo, "load_minute_prices", prices)
     monkeypatch.setattr(repo, "load_stock_option_oi_day", load_day)
     monkeypatch.setattr(repo, "load_stock_option_oi_baseline", load_base)
     monkeypatch.setattr(repo, "insert_missing_stock_option_oi", insert)
@@ -109,6 +112,7 @@ def test_backfill_fills_only_missing_minutes_and_runs_once(fake_repo):
     assert got["09:15"]["call_oi"] == 150 and got["09:15"]["put_oi"] == 210
     assert got["09:17"]["put_oi"] == 230
     assert got["09:15"]["spot"] == 1491.0 and got["09:16"]["spot"] == 0.0   # missing price stays missing
+    assert got["09:15"]["fut"] == 1496.0 and got["09:17"]["fut"] == 0.0
     assert got["09:15"]["spot_prev"] == 1490.0
     assert asyncio.run(bf.backfill_symbol(src, "RELIANCE", DAY, NOW_LIVE)) == 0 and src.calls == 1
 
@@ -162,46 +166,103 @@ def test_holes():
     assert stale_grid_minutes({M(9, 19)}, M(9, 30), 5) == [M(9, 15), M(9, 25), M(9, 30)]
 
 
-def test_a_stock_on_the_page_goes_before_the_stocks_of_a_sector(monkeypatch):
+def test_the_oi_is_filled_even_when_no_price_can_be_had(fake_repo, monkeypatch):
+    from app.db import repository as repo
+
+    async def none(sym, day):
+        return {"spot": {}, "fut": {}}
+
+    class Throttled(FakeSource):
+        asked = 0
+
+        async def fetch_futures_minutes(self, sym, day, to_minute):
+            Throttled.asked += 1
+            raise RuntimeError("no Angel account free for candle before the deadline")
+
+    monkeypatch.setattr(repo, "load_minute_prices", none)
+    late = IST.localize(datetime(2026, 12, 10, 22, 30))
+    assert asyncio.run(bf.backfill_symbol(Throttled(), "RELIANCE", DAY, late)) > 300 and Throttled.asked == 1
+    assert {r["fut"] for r in fake_repo.values()} == {0.0}
+
+
+def test_futures_prices_of_an_outage_come_from_the_exchange(fake_repo):
+    class Src(FakeSource):
+        async def fetch_futures_minutes(self, sym, day, to_minute):
+            return {M(9, 15): 1.0, M(11, 0): 1501.0}
+
+    asyncio.run(bf.backfill_symbol(Src(), "RELIANCE", DAY, IST.localize(datetime(2026, 12, 10, 22, 30))))
+    got = {k.strftime("%H:%M"): v["fut"] for k, v in fake_repo.items()}
+    assert got["11:00"] == 1501.0 and got["09:15"] == 1496.0      # our own reading wins
+
+
+def test_a_stock_without_a_reading_yet_is_tried_again_after_a_minute(fake_repo, monkeypatch):
+    from app.db import repository as repo
+
+    clock = [1000.0]
+    monkeypatch.setattr(bf.time, "monotonic", lambda: clock[0])
+    full = repo.load_stock_option_oi_day
+
+    async def empty(*a, **k):
+        return []
+
+    monkeypatch.setattr(repo, "load_stock_option_oi_day", empty)
+    assert asyncio.run(bf.backfill_symbol(FakeSource(), "RELIANCE", DAY, NOW_LIVE)) == 0
+    monkeypatch.setattr(repo, "load_stock_option_oi_day", full)
+    clock[0] += 61
+    assert asyncio.run(bf.backfill_symbol(FakeSource(), "RELIANCE", DAY, NOW_LIVE)) == 3
+
+
+def test_a_stock_on_the_page_does_not_wait_for_the_others(monkeypatch):
+    """31 Dec 2026: AUBANK was opened and stood behind a stock of a sector for minutes."""
     bf.reset()
     done = []
 
-    async def work(source, sym, step=1):
-        done.append((sym, step))
-        await asyncio.sleep(0)
-
-    monkeypatch.setattr(bf, "backfill_symbol", work)
-    monkeypatch.setattr(bf, "_source", object())
-
     async def run():
-        for s in ("A", "B", "C"):
-            assert bf.schedule(s, bf.GRID)
-        assert not bf.schedule("B", bf.GRID)
-        await asyncio.sleep(0)
-        assert bf.schedule("TCS")
-        await bf._runner
+        slow = asyncio.Event()
 
+        async def work(source, sym, step=1):
+            if step != 1:
+                await slow.wait()
+            done.append((sym, step))
+
+        monkeypatch.setattr(bf, "backfill_symbol", work)
+        for s in ("A", "B", "C", "D"):
+            assert bf.schedule(s, bf.GRID)
+        await asyncio.sleep(0)                      # A is being worked on, and it takes long
+        assert not bf.schedule("B", bf.GRID)        # asked twice: once in the queue
+        assert not bf.schedule("C", bf.GRID, first=True) and bf.schedule("E", bf.GRID, first=True)
+        assert bf.schedule("AUBANK")
+        await bf._runners[1]
+        assert done == [("AUBANK", 1)]
+        slow.set()
+        await bf._runners[bf.GRID]
+
+    monkeypatch.setattr(bf, "_source", object())
     asyncio.run(run())
-    assert done == [("A", 5), ("TCS", 1), ("B", 5), ("C", 5)]
+    assert [s for s, _ in done] == ["AUBANK", "A", "E", "C", "B", "D"]
     bf.reset()
 
 
-def test_after_the_day_every_stock_with_a_long_gap_is_queued(monkeypatch):
+def test_every_stock_with_a_long_gap_is_found_during_and_after_the_session(monkeypatch):
     from app.db import repository as repo
 
     whole = set(range(M(9, 18), M(15, 46), 6)) | {M(15, 45)}
+    upto = [M(12, 45)]
 
     async def minutes(day):
-        return {"FULL": whole, "LATE": {m for m in whole if m > M(11, 50)}, "CUT": {m for m in whole if not M(12, 0) < m < M(12, 40)}}
+        assert day == DAY
+        days = {"FULL": whole, "LATE": {m for m in whole if m > M(11, 50)}, "CUT": {m for m in whole if not M(12, 0) < m < M(12, 40)}}
+        return {s: {m for m in d if m <= upto[0]} for s, d in days.items()}
 
     asked = []
     monkeypatch.setattr(repo, "stock_option_oi_minutes", minutes)
     monkeypatch.setattr(bf, "schedule", lambda s, step=1: asked.append((s, step)) or True)
-    assert asyncio.run(bf.schedule_day(DAY)) == 2
+    assert asyncio.run(bf.schedule_day(IST.localize(datetime(2026, 12, 10, 12, 46)))) == 2
     assert asked == [("CUT", 5), ("LATE", 5)]
+    assert asyncio.run(bf.schedule_day(IST.localize(datetime(2026, 12, 10, 18, 0)))) == 3     # nothing after 12:45
 
 
-def test_an_opened_sector_queues_its_stocks_with_a_gap_and_no_second_sector(monkeypatch):
+def test_an_opened_sector_brings_its_stocks_with_a_gap_to_the_front(monkeypatch):
     from app.api.routes import sectorial_oi as api
 
     def pts(*minutes):
@@ -209,10 +270,72 @@ def test_an_opened_sector_queues_its_stocks_with_a_gap_and_no_second_sector(monk
 
     m = {"series": {"IT": {"LATE": pts(M(11, 50), M(11, 56)), "FINE": pts(*range(M(9, 18), M(11, 57), 6))}}}
     asked = []
-    monkeypatch.setattr(bf, "schedule", lambda s, step=1: asked.append((s, step)))
-    api._fill_gaps(m, "IT")
-    assert asked == [("LATE", 5)]
-    monkeypatch.setattr(bf, "pending", lambda: 15)
+    monkeypatch.setattr(bf, "schedule", lambda s, step=1, first=False: asked.append((s, step, first)))
     api._fill_gaps(m, "IT")
     api._fill_gaps(m, "METAL")
-    assert len(asked) == 1
+    assert asked == [("LATE", 5, True)]
+
+
+# --- the history of a chain -------------------------------------------------
+def _source(answer, rows=40):
+    from types import SimpleNamespace
+
+    from app.data.angel_one import AngelOneDataSource
+
+    src = AngelOneDataSource()
+    src._instruments = [SimpleNamespace(symbol="TCS", token="9", fut_token="8")]
+    src._stk_opt_chains = {"TCS": {"expiry": "29DEC2026", "rows": [
+        {"token": str(i), "strike": 100.0 + i, "type": "CE"} for i in range(rows)]}}
+    src.asked, src.running, src.most = [], 0, 0
+
+    async def ready():
+        return None
+
+    class Pool:
+        async def execute(self, op, fn, **kw):
+            assert op == "getOIData"            # never a candle call: Angel refused those for hours
+            tok = fn(SimpleNamespace(getOIData=lambda p: p))["symboltoken"]
+            src.asked.append(tok)
+            src.running += 1
+            src.most = max(src.most, src.running)
+            await asyncio.sleep(0)
+            src.running -= 1
+            return answer(tok, src.asked.count(tok))
+
+    src._ensure_stock_option_index, src._general_pool = ready, Pool()
+    return src
+
+
+def _rows(tok, n):
+    return {"status": True, "data": [{"time": "2026-12-10T09:20:00+05:30", "oi": 10}, {"time": "2026-12-09T15:20:00+05:30", "oi": 9}]}
+
+
+def test_contracts_are_asked_together_and_the_ones_without_a_trade_not_at_all():
+    src = _source(_rows)
+    at = IST.localize(datetime(2026, 12, 10, 12, 36))
+    src._stk_opt_idle = {"1": at, "2": at, "3": at.replace(hour=9), "4": at.replace(day=9)}
+    got = asyncio.run(src.fetch_stock_option_oi_history("TCS", DAY, M(12, 37)))
+    assert len(got["contracts"]) == 40 and set(src.asked) == {str(i) for i in range(40)} - {"1", "2"}
+    assert got["history"]["0"] == [(M(9, 20), 10.0)] and got["history"]["1"] == []
+    assert 1 < src.most <= 8
+
+
+def test_a_refused_contract_is_asked_again_and_not_the_whole_chain(monkeypatch):
+    from app.data import angel_one as ao
+
+    async def no_wait(_s, real=asyncio.sleep):
+        await real(0)
+
+    monkeypatch.setattr(ao.asyncio, "sleep", no_wait)
+
+    def once(tok, n):
+        if tok == "5" and n == 1:
+            raise RuntimeError("Access denied because of exceeding access rate")
+        return _rows(tok, n)
+
+    src = _source(once)
+    got = asyncio.run(src.fetch_stock_option_oi_history("TCS", DAY, M(12, 37)))
+    assert got["history"]["5"] and src.asked.count("5") == 2 and len(src.asked) == 41
+    src = _source(lambda tok, n: {"status": False, "errorcode": "AB1021"} if tok == "5" else _rows(tok, n))
+    with pytest.raises(RuntimeError):           # a partial chain is never handed out
+        asyncio.run(src.fetch_stock_option_oi_history("TCS", DAY, M(12, 37)))

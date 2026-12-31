@@ -2222,6 +2222,22 @@ async def stock_option_oi_last_saved(trade_date: date) -> dict[str, datetime]:
     return {s: to_ist(b) for s, b in rows if b}
 
 
+async def load_minute_prices(symbol: str, trade_date: date) -> dict[str, dict[int, float]]:
+    """{"spot", "fut"}: minute of the day (IST) -> price of one stock. The share from its
+    1-minute candles, the future from the 5-minute futures OI snapshots."""
+    out: dict[str, dict[int, float]] = {"spot": {}, "fut": {}}
+    c, f = models.Candle1m, models.OI5m
+    async with get_sessionmaker()() as session:
+        for key, m, at, price in (("spot", c, c.start, c.close), ("fut", f, f.bucket, f.ltp)):
+            rows = (await session.execute(
+                select(at, price).where(m.symbol == symbol, m.trade_date == trade_date, price > 0)
+            )).all()
+            for t, p in rows:
+                t = to_ist(t)
+                out[key][t.hour * 60 + t.minute] = float(p)
+    return out
+
+
 async def stock_option_oi_minutes(trade_date: date) -> dict[str, set[int]]:
     """symbol -> the minutes of the day (IST) that have a stored snapshot."""
     m = models.StockOptionOI

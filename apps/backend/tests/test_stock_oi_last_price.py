@@ -28,7 +28,7 @@ def test_history_is_asked_until_the_close():
     asked = []
 
     class Pool:
-        async def execute(self, name, fn):
+        async def execute(self, name, fn, **_):
             class Client:
                 def __getattr__(self, _):
                     return lambda params: asked.append((name, params["todate"])) or {"status": True, "data": []}
@@ -42,12 +42,10 @@ def test_history_is_asked_until_the_close():
     async def ready():
         return None
 
-    async def low(threshold=0):
-        return False
-
-    src._ensure_stock_option_index, src.rest_budget_low = ready, low
+    src._ensure_stock_option_index, src._stk_opt_idle = ready, {}
     asyncio.run(src.fetch_stock_option_oi_history("RELIANCE", date(2026, 12, 30), 15 * 60 + 45))
-    assert [n for n, _ in asked] == ["getOIData", "getCandleData", "getCandleData"]
+    asyncio.run(src.fetch_futures_minutes("RELIANCE", date(2026, 12, 30), 15 * 60 + 45))
+    assert [n for n, _ in asked] == ["getOIData", "getCandleData"]
     assert {t for _, t in asked} == {"2026-12-30 15:45"}
 
 

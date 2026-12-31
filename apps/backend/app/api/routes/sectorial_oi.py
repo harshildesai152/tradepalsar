@@ -250,15 +250,13 @@ async def get_sectorial_oi_detail(
 
 
 def _fill_gaps(m: dict, sector: str) -> None:
-    """Queue the stocks of an opened sector that had no reading for a quarter of an hour:
-    until they are filled from the exchange's history, the sector's line jumps when they come in.
-    Only one sector or so at a time: the rest waits for the evening (stock_oi_backfill.schedule_day)."""
-    if stock_oi_backfill.pending() >= 15:
-        return
+    """The stocks of an opened sector without a reading for a quarter of an hour go to the
+    front of the queue: until they are filled from the exchange's history, the sector's
+    line jumps when they come in."""
     for sym, s in m["series"].get(sector, {}).items():
         have = {(t := b.astimezone(IST)).hour * 60 + t.minute for b, _c, _p in s["pts"]}
         if have and has_hole(have, max(have), 15):
-            stock_oi_backfill.schedule(sym, stock_oi_backfill.GRID)
+            stock_oi_backfill.schedule(sym, stock_oi_backfill.GRID, first=True)
 
 
 @router.get("/intraday")

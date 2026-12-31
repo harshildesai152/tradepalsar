@@ -59,6 +59,11 @@ from app.models.domain import Candle, Instrument
 
 logger = logging.getLogger(__name__)
 
+# A stock's OI history: contracts asked at the same time (the account pool spaces the
+# calls), and how often a contract that failed is asked again before the stock is given up.
+_HISTORY_AT_ONCE = 8
+_HISTORY_ROUNDS = 3
+
 def _intern(value):
     """Share one copy of a repeated string. Angel's master repeats `exch_seg`,
     `instrumenttype`, `name`, `expiry`, `strike` and `lotsize` across tens of
@@ -283,6 +288,8 @@ class AngelOneDataSource:
         self._scrip_no = 0                      # counts the contract files read so far
         self._stk_opt_no = 0                    # the file _stk_opt_chains was made from
         self._stk_opt_healed_at: float | None = None
+        # stock option token -> time of its newest quote, when it had no trade that day
+        self._stk_opt_idle: dict[str, datetime] = {}
         self._scrip_refused_at: float | None = None   # when Angel last refused the file
         self._scrip_lock = asyncio.Lock()
         self.contracts_missing = False                # running on the saved stock list, see use_saved_instruments
@@ -1508,10 +1515,15 @@ class AngelOneDataSource:
                 fetched = ((md or {}).get("data") or {}).get("fetched") or []
                 if not fetched:
                     failed_batches += 1
+                now = _dt.now(IST)
                 for q in fetched:
                     tok = str(q.get("symbolToken") or "")
                     if tok in tok_meta:
                         quotes[tok] = q
+                        if q.get("tradeVolume") == 0:
+                            self._stk_opt_idle[tok] = now
+                        else:
+                            self._stk_opt_idle.pop(tok, None)
             except Exception as exc:  # one bad batch must not sink the sweep
                 failed_batches += 1
                 logger.warning("stock-OI batch %d failed: %r", i // 50, exc)
@@ -1533,29 +1545,26 @@ class AngelOneDataSource:
             silent = [m for t, m in tok_meta.items() if t not in quotes]
             logger.warning("stock-OI: %d of %d contracts not quoted, e.g. %s", len(silent), len(tok_meta),
                            ", ".join(f"{m['symbol']} {m['strike']:g} {m['type']}" for m in silent[:6]))
-            if own_list and not failed_batches and len(all_dropped) > max(5, 0.1 * len(last_tok_index)):
+            if own_list and not failed_batches and len(all_dropped) > 5:
                 await self._read_contract_file_again()
         return result
 
     async def fetch_stock_option_oi_history(self, symbol: str, day, to_minute: int) -> dict | None:
         """Per-minute OI history of one stock's FULL nearest-expiry chain, today.
 
-        One getOIData (ONE_MINUTE) call per contract + one getCandleData each
-        for the equity and the futures token. Used only to fill minutes the
-        live collector never saw (stock_oi_backfill). Returns
-            {expiry, contracts: [{token, strike, type}],
-             history: token -> [(minute, oi)], spot: {minute: close},
-             fut: {minute: close}}
-        or None when the chain is unknown. Raises on any contract failure
-        other than "no rows" (AB1012): a partial chain must never be rebuilt.
+        One getOIData (ONE_MINUTE) call per contract that traded today, several at a
+        time: the account pool spaces them. A contract without a trade so far keeps the
+        OI of the previous close, so it costs no call (its history is empty). Used only
+        to fill minutes the live collector never saw (stock_oi_backfill). Returns
+            {expiry, contracts: [{token, strike, type}], history: token -> [(minute, oi)]}
+        or None when the chain is unknown. Raises when a contract still fails after
+        _HISTORY_ROUNDS tries: a partial chain must never be rebuilt.
         """
         from datetime import datetime as _dt
 
         from app.services.stock_oi_ingest import CLOSE_MINUTE, OPEN_MINUTE
 
         await self._ensure_stock_option_index()
-        if not self._instruments:
-            await self.load_instruments()
         chain = self._stk_opt_chains.get(symbol.upper()) or {}
         rows = chain.get("rows") or []
         if not rows:
@@ -1567,63 +1576,72 @@ class AngelOneDataSource:
         to_minute = max(OPEN_MINUTE, min(int(to_minute), CLOSE_MINUTE))
         frm = f"{day.isoformat()} 09:15"
         to = f"{day.isoformat()} {to_minute // 60:02d}:{to_minute % 60:02d}"
+        contracts = [{"token": str(r["token"]), "strike": r["strike"], "type": r["type"]} for r in rows]
+        history: dict[str, list[tuple[int, float]]] = {c["token"]: [] for c in contracts}
+        room = asyncio.Semaphore(_HISTORY_AT_ONCE)
 
-        def _minute(ts: str) -> int | None:
-            t = _dt.fromisoformat(str(ts).replace("Z", "+00:00"))
-            t = t.astimezone(IST) if t.tzinfo else IST.localize(t)
-            if t.date() != day:
-                return None
-            return t.hour * 60 + t.minute
-
-        async def _yield_budget() -> None:
-            # Lowest-priority REST consumer: wait (bounded) while the budget is low.
-            for _ in range(15):
-                if not await self.rest_budget_low(threshold=90.0):
-                    return
-                await asyncio.sleep(2.0)
-
-        contracts: list[dict] = []
-        history: dict[str, list[tuple[int, float]]] = {}
-        for r in rows:
-            tok = str(r["token"])
-            contracts.append({"token": tok, "strike": r["strike"], "type": r["type"]})
-            await _yield_budget()
-            resp = await self._general_pool.execute(
-                "getOIData",
-                lambda c, tok=tok: c.getOIData({
-                    "exchange": "NFO", "symboltoken": tok,
-                    "interval": "ONE_MINUTE", "fromdate": frm, "todate": to,
-                }),
-            )
-            no_rows = isinstance(resp, dict) and resp.get("errorcode") == "AB1012"
-            if not no_rows and (not isinstance(resp, dict) or resp.get("status") is False):
+        async def _one(tok: str) -> None:
+            async with room:
+                resp = await self._general_pool.execute(
+                    "getOIData",
+                    lambda c: c.getOIData({
+                        "exchange": "NFO", "symboltoken": tok,
+                        "interval": "ONE_MINUTE", "fromdate": frm, "todate": to,
+                    }),
+                )
+            if isinstance(resp, dict) and resp.get("errorcode") == "AB1012":    # no rows
+                return
+            if not isinstance(resp, dict) or resp.get("status") is False:
                 raise RuntimeError(f"getOIData failed for {symbol} {tok}: {resp!r:.200}")
             pts = []
-            for d in ([] if no_rows else (resp.get("data") or [])):
-                m = _minute(d.get("time"))
-                if m is not None and d.get("oi") is not None:
-                    pts.append((m, float(d["oi"])))
+            for d in resp.get("data") or []:
+                t = _dt.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
+                t = t.astimezone(IST) if t.tzinfo else IST.localize(t)
+                if t.date() == day and d.get("oi") is not None:
+                    pts.append((t.hour * 60 + t.minute, float(d["oi"])))
             history[tok] = sorted(pts)
 
-        inst = next((i for i in self._instruments if i.symbol == symbol.upper()), None)
-        prices: dict[str, dict[int, float]] = {"spot": {}, "fut": {}}
-        for key, exch, tok in (("spot", "NSE", getattr(inst, "token", None)),
-                               ("fut", "NFO", getattr(inst, "fut_token", None))):
-            if not tok:
-                continue
-            try:
-                await _yield_budget()
-                params = {"exchange": exch, "symboltoken": tok, "interval": "ONE_MINUTE",
-                          "fromdate": frm, "todate": to}
-                r = await self._general_pool.execute("getCandleData", lambda c, p=params: c.getCandleData(p))
-                if isinstance(r, dict) and r.get("status") is not False:
-                    for ts, _o, _h, _l, c, *_ in (r.get("data") or []):
-                        m = _minute(ts)
-                        if m is not None:
-                            prices[key][m] = float(c)
-            except Exception as exc:  # prices are optional: missing = null, never copied
-                logger.warning("stock-OI backfill %s %s candles failed: %r", symbol, key, exc)
-        return {"expiry": expiry, "contracts": contracts, "history": history, **prices}
+        def _idle(tok: str) -> bool:
+            seen = self._stk_opt_idle.get(tok)      # only a quote about as new as the minutes asked for
+            return seen is not None and seen.date() == day and seen.hour * 60 + seen.minute >= to_minute - 10
+
+        todo = [t for t in history if not _idle(t)]
+        for left in range(_HISTORY_ROUNDS - 1, -1, -1):
+            res = await asyncio.gather(*(_one(t) for t in todo), return_exceptions=True)
+            failed = [(t, r) for t, r in zip(todo, res) if isinstance(r, BaseException)]
+            if not failed:
+                break
+            if not left or not isinstance(failed[0][1], Exception):
+                raise failed[0][1]
+            logger.info("stock-OI backfill %s: %d of %d contracts asked again (%r)",
+                        symbol, len(failed), len(todo), failed[0][1])
+            todo = [t for t, _ in failed]
+            await asyncio.sleep(5.0)
+        return {"expiry": expiry, "contracts": contracts, "history": history}
+
+    async def fetch_futures_minutes(self, symbol: str, day, to_minute: int, wait: float = 20.0) -> dict[int, float]:
+        """minute -> futures price of today from getCandleData, for minutes our own database
+        has none of (the server was down). Gives up after `wait` seconds: a price is an
+        extra, the OI never waits for it."""
+        from datetime import datetime as _dt
+
+        if not self._instruments:
+            await self.load_instruments()
+        tok = next((i.fut_token for i in self._instruments if i.symbol == symbol.upper()), None)
+        if not tok:
+            return {}
+        params = {"exchange": "NFO", "symboltoken": tok, "interval": "ONE_MINUTE",
+                  "fromdate": f"{day.isoformat()} 09:15",
+                  "todate": f"{day.isoformat()} {to_minute // 60:02d}:{to_minute % 60:02d}"}
+        r = await self._general_pool.execute("getCandleData", lambda c: c.getCandleData(params),
+                                             deadline=time.monotonic() + wait)
+        out: dict[int, float] = {}
+        for ts, _o, _h, _l, close, *_ in ((r.get("data") if isinstance(r, dict) else None) or []):
+            t = _dt.fromisoformat(str(ts).replace("Z", "+00:00"))
+            t = t.astimezone(IST) if t.tzinfo else IST.localize(t)
+            if t.date() == day:
+                out[t.hour * 60 + t.minute] = float(close)
+        return out
 
     async def _spot_and_futures_quotes(self, symbols: set[str] | None = None) -> dict[str, dict]:
         """symbol -> {spot, spot_prev, fut, fut_prev} from the equity and futures tokens.

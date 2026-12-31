@@ -1872,25 +1872,6 @@ async def _consume_feed(app: FastAPI) -> None:
                 except Exception as e:  # tried again in 15 minutes
                     logger.warning("stock-OI: closing OI for the next session not complete: %r", e)
 
-            gaps_retry_at = 0.0
-
-            async def _fill_day(now) -> None:
-                """After the closing pass: rebuild what the day misses (an outage), every
-                half hour until nothing is missing. See stock_oi_backfill.schedule_day."""
-                nonlocal gaps_retry_at
-                if (not is_trading_day(now.date()) or not _tm(16, 30) <= now.time() <= _tm(23, 30)
-                        or not settings.persistence_enabled or _t.monotonic() < gaps_retry_at):
-                    return
-                gaps_retry_at = _t.monotonic() + 1800
-                try:
-                    from app.services import stock_oi_backfill as _bf_d
-
-                    n = await _bf_d.schedule_day(now.date())
-                    if n:
-                        logger.info("stock-OI: %d stocks have gaps today; filling them from the OI history", n)
-                except Exception:
-                    logger.exception("stock-OI: looking for the day's gaps failed")
-
             while True:
                 now = _dts.now(_ISTs)
                 if last_day != now.date():
@@ -1908,7 +1889,6 @@ async def _consume_feed(app: FastAPI) -> None:
                     )
                 if not due:
                     await _complete_closes(now)
-                    await _fill_day(now)
                     await asyncio.sleep(10)
                     continue
                 last_start = _t.monotonic()
@@ -2021,8 +2001,30 @@ async def _consume_feed(app: FastAPI) -> None:
                             logger.exception("stock-OI focus failed: %r", e)
                 await asyncio.sleep(max(5.0, period - (_t.monotonic() - started)))
 
+        async def fill_stock_oi_gaps():
+            """Every 5 minutes: whatever stock has a quarter of an hour without a reading today
+            (a pass that left it out, a restart) is rebuilt from the exchange's OI history,
+            whether someone opened it or not. See stock_oi_backfill."""
+            from app.services import stock_oi_backfill as _bf_d
+
+            await asyncio.sleep(300)    # one pass first: it tells which contracts traded at all
+            while True:
+                now = _dts.now(_ISTs)
+                t = now.time()
+                # not between the close and the closing pass: the final OI is still landing
+                if (settings.persistence_enabled and is_trading_day(now.date())
+                        and (_MOs <= t <= _tm(15, 45) or _tm(16, 30) <= t <= _tm(23, 30))):
+                    try:
+                        n = await _bf_d.schedule_day(now)
+                        if n:
+                            logger.info("stock-OI: %d stocks have gaps today; filling them from the OI history", n)
+                    except Exception:
+                        logger.exception("stock-OI: looking for the day's gaps failed")
+                await asyncio.sleep(300)
+
         app.state.tasks.append(asyncio.create_task(refresh_stock_option_oi()))
         app.state.tasks.append(asyncio.create_task(refresh_focus_stock_oi()))
+        app.state.tasks.append(asyncio.create_task(fill_stock_oi_gaps()))
 
         # Sectorial OI (15 sector aggregates): independent 5-min per-contract
         # snapshots for /api/sectorial-oi. Reuses the stock-OI OPTSTK chain cache.
