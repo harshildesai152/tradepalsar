@@ -2278,13 +2278,29 @@ const inHalves = (list) => {
   return cut < list.length ? [list.slice(0, cut), list.slice(cut)] : [list];
 };
 
-const Kpi = ({ label, value, note, tone }) => (
-  <div className={`t-kpi ${tone ? `k-${tone}` : ""}`}>
-    <span className="t-kpi-l" title={label}>{label}</span>
-    <b className={`t-kpi-v ${tone ? `is-${tone}` : ""}`}>{value}</b>
-    <span className="t-kpi-n" title={note || undefined}>{note || "\u00a0"}</span>
-  </div>
-);
+/* The readings on top of a tab share one strip. Each is built the same: a sign on the left, what it is in the
+   middle, its number on the right. The sign is a logo (a stock's or a sector's), signal bars (how much volume),
+   a ring (how many out of all) or a line (up or down). */
+function Reading({ symbol, sector, bars, share, line, tone = "", title, note, value, unit }) {
+  const logo = symbol || sector;
+  return (
+    <div className={`t-vk-c ${tone ? `v-${tone}` : ""}`}>
+      <span className={logo ? "t-lg" : "t-vk-i"} aria-hidden="true">
+        {symbol ? <StockLogo key={symbol} symbol={symbol} size="md" /> : sector ? <SectorLogo name={sector} className="t-vk-s" /> : (
+          <svg width="22" height="22" viewBox="0 0 22 22" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+            {bars != null && [6, 10, 14, 18].map((h, i) => <rect key={h} x={2 + i * 5} y={20 - h} width="3.4" height={h} rx="1.4" fill="currentColor" stroke="none" opacity={i < bars ? 1 : 0.26} />)}
+            {share != null && <><circle cx="11" cy="11" r="8" strokeWidth="3.6" opacity=".22" />{share > 0 && <circle cx="11" cy="11" r="8" strokeWidth="3.6" strokeLinecap="butt" pathLength="100" strokeDasharray={`${share * 100} 100`} transform="rotate(-90 11 11)" />}</>}
+            {line && <g transform={line === "dn" ? "matrix(1 0 0 -1 0 22)" : undefined}><path d="M3 15.5l5-5 3.6 3.6L19 6.7" /><path d="M13.6 6.2H19v5.4" /></g>}
+          </svg>
+        )}
+      </span>
+      <span className="t-vk-t"><b title={title}>{title}</b><span>{note}</span></span>
+      <span className="t-vk-v"><b>{value}</b><small>{unit}</small></span>
+    </div>
+  );
+}
+/* a percentage in the strip: the sign of the unit steps back behind the number */
+const big = (v) => <>{pct(v).replace("%", "")}<i>%</i></>;
 
 /* the tab bar already names the open section, so its title is only read out by screen readers */
 const Title = ({ children }) => <h1 className="t-vh">{children}</h1>;
@@ -2337,11 +2353,11 @@ function RelStrength() {
       {early && <div className="t-note is-warn" role="note">This is the first 30 minutes of the session. Early moves are noisy, so give ranks time to settle before reading much into them.</div>}
 
       {best && (
-        <div className="t-kpis">
-          <Kpi label="Beating the index" value={`${beating} of ${list.length}`} note={`${bench.name} ${pct(idx)} over ${TF[tfx]}`} />
-          <Kpi label="Strongest gap" value={pct(best.rel)} tone="up" note={best.label} />
-          <Kpi label="Weakest gap" value={pct(worst.rel)} tone="dn" note={worst.label} />
-          <Kpi label={bench.name} value={pct(idx)} tone={dir(idx)} note={bench.derived ? "Average of all sectors" : TF[tfx]} />
+        <div className="t-vk is-fine">
+          <Reading share={beating / list.length} title="Beating the index" note={bench.derived ? "Sectors above average" : `Sectors above ${bench.name}`} value={beating} unit={`of ${list.length}`} />
+          <Reading sector={best.name} tone="up" title="Strongest gap" note={<b>{best.label}</b>} value={big(best.rel)} unit={bench.derived ? "vs average" : `vs ${bench.name}`} />
+          <Reading sector={worst.name} tone="dn" title="Weakest gap" note={<b>{worst.label}</b>} value={big(worst.rel)} unit={bench.derived ? "vs average" : `vs ${bench.name}`} />
+          <Reading line={dir(idx)} tone={dir(idx)} title={bench.name} note={bench.derived ? "All sectors" : "Index change"} value={big(idx)} unit={TF[tfx]} />
         </div>
       )}
 
@@ -2502,12 +2518,12 @@ function Breadth() {
       {chips}
       {!hasW && <div className="t-note is-warn" role="note">Stock weights were not provided, so every stock counts equally here.</div>}
 
-      <div className="t-kpis">
-        {hasW && <Kpi label="Weighted by size" value={pct(cap)} tone={dir(cap)} note="What the sector index shows" />}
-        <Kpi label="Every stock equal" value={pct(eq)} tone={dir(eq)} note={`Average of the ${list.length} stocks`} />
-        <Kpi label="Stocks rising" value={`${up} of ${list.length}`} note={up >= list.length - 1 ? "Broad participation" : up <= 1 ? "Few stocks rising" : "Mixed"} />
-        <Kpi label="Biggest driver" value={<Named symbol={top.symbol} />} note={`${sign(top.c)}${Math.abs(top.c).toFixed(2)} points`} />
-        {!hasW && <Kpi label="Biggest drag" value={drag ? <Named symbol={drag.symbol} /> : "None"} note={drag ? `${sign(drag.c)}${Math.abs(drag.c).toFixed(2)} points` : "No stock pulled the sector down"} />}
+      <div className="t-vk is-fine">
+        {hasW && <Reading line={dir(cap)} tone={dir(cap)} title="Weighted by size" note="What the index shows" value={big(cap)} unit="sector" />}
+        <Reading line={dir(eq)} tone={dir(eq)} title="Every stock equal" note={`${list.length} stocks`} value={big(eq)} unit="average" />
+        <Reading share={up / list.length} title="Stocks rising" note={up >= list.length - 1 ? "Broad participation" : up <= 1 ? "Few stocks rising" : "Mixed"} value={up} unit={`of ${list.length}`} />
+        <Reading symbol={top.symbol} tone={dir(top.c)} title="Biggest driver" note={<b>{top.symbol}</b>} value={`${sign(top.c)}${Math.abs(top.c).toFixed(2)}`} unit="points" />
+        {!hasW && <Reading symbol={drag?.symbol} line="dn" tone={drag ? "dn" : ""} title="Biggest drag" note={drag ? <b>{drag.symbol}</b> : "None"} value={drag ? `${sign(drag.c)}${Math.abs(drag.c).toFixed(2)}` : "—"} unit="points" />}
       </div>
 
       <div className="t-split">
@@ -2731,24 +2747,6 @@ function SectorPicker({ value, onChange, rows }) {
   );
 }
 
-/* One reading over the volume chart. All four are built the same: a sign on the left (how much volume, as signal
-   bars, or the stock's logo), what it is in the middle, its number on the right. */
-function VolCell({ bars = 0, symbol, tone = "", title, note, value, unit }) {
-  return (
-    <div className={`t-vk-c ${tone ? `v-${tone}` : ""}`}>
-      <span className={symbol ? "t-lg" : "t-vk-i"} aria-hidden="true">
-        {symbol ? <StockLogo key={symbol} symbol={symbol} size="md" /> : (
-          <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
-            {[6, 10, 14, 18].map((h, i) => <rect key={h} x={1 + i * 5} y={19 - h} width="3.4" height={h} rx="1.4" opacity={i < bars ? 1 : 0.26} />)}
-          </svg>
-        )}
-      </span>
-      <span className="t-vk-t"><b>{title}</b><span>{note}</span></span>
-      <span className="t-vk-v"><b>{value}</b><small>{unit}</small></span>
-    </div>
-  );
-}
-
 function Volume() {
   const { rows, stockMap, setFocus } = useX();
   const [sec, setSec] = useState("all");
@@ -2777,10 +2775,10 @@ function Volume() {
     <>
       <Title>Volume check</Title>
       <div className="t-vk">
-        <VolCell bars={4} tone="up" title="Confirmed moves" note="1%+ on strong volume" value={count("Confirmed")} unit="stocks" />
-        <VolCell bars={2} tone="warn" title="Weak-volume moves" note="1%+ on light volume" value={count("Weak volume")} unit="stocks" />
-        <VolCell bars={1} title="Thin stocks" note="Under 0.6× normal" value={count("Thin")} unit="stocks" />
-        <VolCell symbol={hot?.symbol} title="Busiest stock" note={hot ? <b>{hot.symbol}</b> : "None"} value={hot ? <>{hot.vol.toFixed(1)}<i>×</i></> : "—"} unit="normal" />
+        <Reading bars={4} tone="up" title="Confirmed moves" note="1%+ on strong volume" value={count("Confirmed")} unit="stocks" />
+        <Reading bars={2} tone="warn" title="Weak-volume moves" note="1%+ on light volume" value={count("Weak volume")} unit="stocks" />
+        <Reading bars={1} title="Thin stocks" note="Under 0.6× normal" value={count("Thin")} unit="stocks" />
+        <Reading symbol={hot?.symbol} title="Busiest stock" note={hot ? <b>{hot.symbol}</b> : "None"} value={hot ? <>{hot.vol.toFixed(1)}<i>×</i></> : "—"} unit="normal" />
       </div>
       <section className="t-block" aria-label="Price change against volume">
         <div className="t-cardtools">
@@ -3506,25 +3504,15 @@ const CSS = `
 .t-btn:disabled{opacity:.5;cursor:default}
 
 /* key figures */
-.t-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:stretch}
-/* the four readings over the volume chart share one panel; the gaps between them are its hairlines */
+/* the four readings on top of a tab share one panel; the gaps between them are its hairlines */
 .t-vk{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:16px;overflow:hidden}
 .t-vk-c{display:grid;grid-template-columns:40px minmax(0,1fr) auto;column-gap:12px;align-items:center;min-width:0;padding:15px 16px;background:var(--panel)}
 .t-vk-i{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--inset2);color:var(--muted)}.t-vk-c .t-lg>*{width:40px;height:40px}
-.v-up>.t-vk-i{background:var(--up-soft);color:var(--up)}.v-warn>.t-vk-i{background:var(--warn-soft);color:var(--warn)}
+.v-up>.t-vk-i{background:var(--up-soft);color:var(--up)}.v-warn>.t-vk-i{background:var(--warn-soft);color:var(--warn)}.v-dn>.t-vk-i{background:var(--dn-soft);color:var(--dn)}
 .t-vk-t{display:grid;gap:2px;min-width:0}.t-vk-t>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .t-vk-t>b{font-size:13.5px;line-height:18px;font-weight:650}.t-vk-t>span{font-size:12px;line-height:16px;color:var(--muted)}.t-vk-t>span b{color:var(--ink);font-weight:700;letter-spacing:.01em}
 .t-vk-v{display:grid;justify-items:end}.t-vk-v b{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;font-size:26px;line-height:28px;font-weight:700;letter-spacing:-.03em}
-.t-vk-v small{font-size:11px;line-height:13px;color:var(--muted)}.t-vk-v i{font-style:normal;font-size:.74em;line-height:0;margin-left:2px}.v-up>.t-vk-v b{color:var(--up)}.v-warn>.t-vk-v b{color:var(--warn)}
-/* three fixed rows, so label, value and note line up across the four tiles whatever they hold */
-.t-kpi{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;min-width:0;
-  display:grid;grid-template-rows:16px auto 16px;align-content:start;row-gap:6px;
-  box-shadow:inset 0 2px 0 var(--line)}
-.t-kpi.k-up{box-shadow:inset 0 2px 0 var(--up)}.t-kpi.k-dn{box-shadow:inset 0 2px 0 var(--dn)}.t-kpi.k-warn{box-shadow:inset 0 2px 0 var(--warn)}.t-kpi.k-acc{box-shadow:inset 0 2px 0 var(--accent)}
-.t-kpi-l,.t-kpi-n{font-size:12px;color:var(--muted);line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.t-kpi-l{font-weight:600}
-.t-kpi-v{font-size:20px;line-height:26px;font-weight:700;font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.t-kpi-v.is-up{color:var(--up)}.t-kpi-v.is-dn{color:var(--dn)}.t-kpi-v.is-warn{color:var(--warn)}.t-kpi-v.is-acc{color:var(--accent)}
+.t-vk-v small{font-size:11px;line-height:13px;color:var(--muted)}.t-vk-v i{font-style:normal;font-size:.74em;line-height:0;margin-left:2px}.v-up>.t-vk-v b{color:var(--up)}.v-warn>.t-vk-v b{color:var(--warn)}.v-dn>.t-vk-v b{color:var(--dn)}
 
 /* blocks + tables */
 .t-block{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0;display:flex;flex-direction:column;gap:12px}
@@ -3620,14 +3608,18 @@ const CSS = `
 @keyframes t-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 
 /* responsive, driven by the container so it works inside any dashboard */
+/* signed percentages are longer than counts: where four stand in a row on a smaller screen their numbers give way to the names */
+@container app (max-width:1320px){.is-fine .t-vk-c{column-gap:10px}.is-fine .t-vk-v b{font-size:20.5px;line-height:26px}.is-fine .t-vk-t>b{font-size:13px;letter-spacing:-.015em}}
 @container app (max-width:1170px){   /* four in a row on a laptop: a little smaller, nothing cut */
+  .is-fine .t-vk-c{column-gap:9px}.is-fine .t-vk-v b{font-size:19px}.is-fine .t-vk-t>b{font-size:12.3px;letter-spacing:-.015em}
   .t-vk-c{grid-template-columns:34px minmax(0,1fr) auto;column-gap:9px;padding:13px 11px}.t-vk-i,.t-vk-c .t-lg>*{width:34px;height:34px}.t-vk-i{border-radius:10px}
   .t-vk-t>b{font-size:12.5px;letter-spacing:-.01em}.t-vk-t>span{font-size:11.5px}.t-vk-v b{font-size:23px;line-height:26px}
 }
 @container app (max-width:1000px){
   .t-bar{flex-wrap:wrap;gap:10px 16px}
   .t-split,.t-split-wide{grid-template-columns:minmax(0,1fr)}
-  .t-kpis,.t-vk{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .is-fine .t-vk-c{column-gap:12px}.is-fine .t-vk-v b{font-size:26px;line-height:28px}.is-fine .t-vk-t>b{font-size:13.5px;letter-spacing:0}
+  .t-vk{grid-template-columns:repeat(2,minmax(0,1fr))}
   .t-vk-c{grid-template-columns:40px minmax(0,1fr) auto;column-gap:12px;padding:15px 16px}.t-vk-i,.t-vk-c .t-lg>*{width:40px;height:40px}.t-vk-i{border-radius:12px}
   .t-vk-t>b{font-size:13.5px;letter-spacing:0}.t-vk-t>span{font-size:12px}.t-vk-v b{font-size:26px;line-height:28px}
 }
@@ -3642,7 +3634,6 @@ const CSS = `
   .t-bd .t-tr{grid-template-columns:minmax(0,1fr) 46px 58px 76px}
   .t-vol .t-tag{padding:3px 6px;font-size:10.5px}.t-bd .t-th{font-size:11px}
   .t-tr .t-named{gap:6px}.t-tr .t-lg>*{width:20px;height:20px}
-  .t-kpi-v .t-named{gap:6px}.t-kpi-v .t-lg>*{width:20px;height:20px}.t-kpi-v .t-nm{font-size:17px}
 }
 @container app (max-width:374px){.t-tr .t-named{gap:5px}.t-tr .t-lg>*{width:18px;height:18px}.t-tr .t-nm{font-size:11.5px;letter-spacing:-.02em}}
 @media (prefers-reduced-motion:reduce){.t-main,.t-pick-p{animation:none}.t-pick-c{transition:none}}
@@ -4071,9 +4062,9 @@ button.ss-cnt:disabled{opacity:.5;cursor:default}
 .t-app ::selection{background:var(--acc-s)}
 .ss-cnt.is-up.is-on{color:var(--on-up)}
 .ss-cnt.is-dn.is-on{color:var(--on-dn)}
-.t-bar,.t-block,.t-kpi,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl,.ss-state,.t-note{
+.t-bar,.t-block,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl,.ss-state,.t-note{
   transition:background-color .25s,border-color .25s,color .25s,box-shadow .25s}
-@media (prefers-reduced-motion:reduce){.t-bar,.t-block,.t-kpi,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl{transition:none}}
+@media (prefers-reduced-motion:reduce){.t-bar,.t-block,.t-table,.t-nav,.t-chip,.t-icon,.t-btn,.ss-search,.ss-seg,.ss-toggle,.ss-sc,.ss-tl{transition:none}}
 @media (prefers-reduced-motion:reduce){.ss-top,.ss-bar2{transition:none}}
 /* merged page: the top bar and the search bar stay in their place instead of sticking to the screen */
 .t-app .t-bar{position:relative;top:auto}
