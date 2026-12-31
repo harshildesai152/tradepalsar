@@ -16,6 +16,7 @@ import { INTRADAY_TIMES } from "@/components/oianalytics/constants";
 import "@/components/oianalytics/dashboard/oiDashboard.css";
 import { IndexCards, INDEX_ORDER } from "@/components/oianalytics/dashboard/IndexCards";
 import { FeedBadges } from "@/components/oianalytics/dashboard/FeedBadges";
+import { ExpiryPicker, IndexPicker } from "@/components/oianalytics/dashboard/Picker";
 import { RangePanel } from "@/components/oianalytics/dashboard/RangePanel";
 import { StrikeChart } from "@/components/oianalytics/dashboard/StrikeChart";
 import { ExpiryFlow } from "@/components/oianalytics/dashboard/ExpiryFlow";
@@ -38,11 +39,6 @@ const GAP_MIN = 6; // a reading this much older than the range end is pointed ou
 const minutesOf = (hhmm) => {
   const [h, m] = String(hhmm).split(":").map(Number);
   return h * 60 + m;
-};
-
-const expiryOptionLabel = (o) => {
-  const kind = o.type === "Expiry" ? "Last session" : o.type;
-  return `${o.label} (${kind})${o.has_data ? "" : " – no data yet"}`;
 };
 
 // The time the numbers are from: the last stored reading, or the moment the
@@ -168,21 +164,8 @@ export function MarketDashboard() {
                   <h2>OPEN INTEREST (OI) ANALYTICS</h2>
                   <FeedBadges clock={clock} feed={feed} data={data} atNow={atNow} />
                   <div className="sec-tools">
-                    <div className="sel">
-                      <select aria-label="Index" value={selectedIndex} onChange={(e) => handleIndexChange(e.target.value)}>
-                        {INDEX_ORDER.map((s) => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                      <Icon name="down" size={14} />
-                    </div>
-                    <div className="sel sel-exp">
-                      <select aria-label="Expiry" value={expirySel} onChange={(e) => setExpirySel(e.target.value)}>
-                        <option value="all">All Expiries ({options.length || "—"})</option>
-                        {options.map((o) => (
-                          <option key={o.expiry} value={o.expiry}>{expiryOptionLabel(o)}</option>
-                        ))}
-                      </select>
-                      <Icon name="down" size={14} />
-                    </div>
+                    <IndexPicker names={INDEX_ORDER} value={selectedIndex} onChange={handleIndexChange} />
+                    <ExpiryPicker expiries={options} value={expirySel} onChange={setExpirySel} />
                     <button type="button" className="ibtn" aria-label="Refresh" title="Refresh data" onClick={refresh}>
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"
                         style={refreshing ? { animation: "oiSpin .8s linear infinite" } : undefined} aria-hidden="true">

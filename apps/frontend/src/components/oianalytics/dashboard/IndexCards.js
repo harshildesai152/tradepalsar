@@ -3,7 +3,7 @@
 import React from "react";
 import { Icon, fmtNum } from "./ui";
 
-const TICKER_STYLE = {
+export const TICKER_STYLE = {
   "NIFTY 50": { icon: "trendUp", from: "#5b7cff", to: "#3b4fe0" },
   "BANK NIFTY": { icon: "bank", from: "#1fc28d", to: "#0a9367" },
   "SENSEX": { icon: "sensex", from: "#ff4d63", to: "#e01a3c" },
