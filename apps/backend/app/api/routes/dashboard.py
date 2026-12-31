@@ -978,10 +978,12 @@ def _sf_log_close(trade_date, before: dict, after: dict) -> None:
     was = {s["name"]: s["series"][-1] for s in before["sectors"]}
     moved = sorted((s for s in new if old.get(s) and new[s] != old[s]), key=lambda s: -abs(new[s] / old[s] - 1))
     logging.getLogger(__name__).info(
-        "sector-flux: official close %s changed %d of %d stocks | sector %% before > after: %s | most moved: %s",
+        "sector-flux: official close %s changed %d of %d stocks | sector %% before > after: %s | most moved: %s"
+        " | strength: %s",
         trade_date, len(moved), len(new),
         ", ".join(f"{s['name']} {was.get(s['name'], 0):+.2f} > {s['series'][-1]:+.2f}" for s in after["sectors"]),
-        ", ".join(f"{s} {old[s]} > {new[s]}" for s in moved[:8]) or "none")
+        ", ".join(f"{s} {old[s]} > {new[s]}" for s in moved[:8]) or "none",
+        ", ".join(f"{s['name']} {s['strength'][-1]:+d}" for s in after["sectors"]))
 
 
 def _sf_quotes(request: Request) -> dict:
@@ -1140,6 +1142,11 @@ async def _sector_flux_build(request: Request, date: str | None) -> dict:
                 "bases": {st["symbol"]: st["prev_close"] for st in stocks},
                 "last": {st["symbol"]: (st["ltp"][-1], st["change"][-1])
                          for st in stocks if st["change"][-1] is not None},
+                "opening": {
+                    "stocks": {st["symbol"]: st["change"][0] for st in stocks},
+                    "sectors": {s["name"]: s["series"][0] for s in out["sectors"]},
+                    "volume": {st["symbol"]: (st.get("volume_ratio") or [None])[-1] for st in stocks},
+                },
             })
         return {"trade_date": body["trade_date"], "latest_slot": out["latest_slot"],
                 "etag": f'W/"{rev}"', "gz": gz}
@@ -1203,8 +1210,10 @@ async def sector_flux_live(request: Request):
         return out
 
     last = _SF_LAST if _SF_LAST.get("trade_date") == now.date() else {}
-    snap = live_snapshot(prices, last.get("bases", {}), sector_of, last.get("last"))
     slot = slot_of(now)
+    # in the first five minutes nothing has moved since 09:15 yet: no strength to work out
+    snap = live_snapshot(prices, last.get("bases", {}), sector_of, last.get("last"),
+                         last.get("opening") if slot else None)
     return {
         **out,
         "live": True,

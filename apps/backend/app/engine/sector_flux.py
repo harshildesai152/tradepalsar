@@ -202,6 +202,45 @@ def closing_change(closes: dict[str, float], bases: dict[str, float], sector_of:
     return out
 
 
+# A sector's strength, -100 (bearish) to +100 (bullish): three signs, each from -1 to +1.
+# The weights are a choice, not a market standard.
+STRENGTH_PRICE, STRENGTH_BREADTH, STRENGTH_VOLUME = 40, 30, 30
+STRENGTH_FULL_MOVE = 1.0        # %: on a quiet day the biggest sector move counts as at least this
+STRENGTH_MAX_VOLUME = 3.0       # one stock at 30x its volume must not speak for its whole sector
+
+
+def sector_strength(sectors: dict[str, tuple[float, list]]) -> dict[str, dict]:
+    """How strong every sector is right now, and which way.
+
+    sectors  {name: (its change since 09:15, [(a stock's change since 09:15, its volume
+             against normal or None), ...])}
+
+    price    the sector's change against the biggest sector change of the moment
+    breadth  stocks up minus stocks down, of all its stocks
+    volume   the same, each stock counted with its volume against normal
+
+    Returns {name: {"strength": -100..100, "rising": stocks up, "volume_up": % of the volume in
+    them, or None}}. Without volumes the other two signs share the weight.
+    """
+    full = max([STRENGTH_FULL_MOVE, *(abs(change) for change, _ in sectors.values())])
+    out = {}
+    for name, (change, stocks) in sectors.items():
+        up = sum(1 for move, _ in stocks if move > 0)
+        down = sum(1 for move, _ in stocks if move < 0)
+        signs = [(STRENGTH_PRICE, change / full), (STRENGTH_BREADTH, (up - down) / len(stocks) if stocks else 0.0)]
+        weighed = [(move, min(ratio, STRENGTH_MAX_VOLUME)) for move, ratio in stocks if ratio]
+        total = sum(v for _, v in weighed)
+        share = None
+        if total > 0:
+            rising = sum(v for move, v in weighed if move > 0)
+            falling = sum(v for move, v in weighed if move < 0)
+            signs.append((STRENGTH_VOLUME, (rising - falling) / total))
+            share = round(rising / total * 100)
+        score = sum(w * s for w, s in signs) / sum(w for w, _ in signs)
+        out[name] = {"strength": round(score * 100), "rising": up, "volume_up": share}
+    return out
+
+
 def build_sector_flux(
     rows,
     prev_close: dict[str, float],
@@ -314,7 +353,18 @@ def build_sector_flux(
             adv.append(sum(1 for v in vals if v > 0))
             dec.append(sum(1 for v in vals if v < 0))
         members.sort(key=lambda m: m["symbol"])
-        sectors.append({"name": sector, "series": series, "advancing": adv, "declining": dec})
+        sectors.append({"name": sector, "series": series, "advancing": adv, "declining": dec,
+                        "count": len(members), "strength": [], "rising": [], "volume_up": []})
+
+    for i in range(n):
+        now = sector_strength({
+            s["name"]: (s["series"][i] - s["series"][0], [
+                (round(m["change"][i] - m["change"][0], 2), m["volume_ratio"][i] if "volume_ratio" in m else None)
+                for m in stocks_by_sector[s["name"]] if m["change"][0] is not None])
+            for s in sectors})
+        for s in sectors:
+            for key, value in now[s["name"]].items():
+                s[key].append(value)
 
     sectors.sort(key=lambda s: s["series"][-1], reverse=True)
     return {"times": TIMES, "latest_slot": latest, "sectors": sectors, "stocks": dict(stocks_by_sector)}
@@ -325,6 +375,7 @@ def live_snapshot(
     bases: dict[str, float],
     sector_of: dict[str, str],
     last: dict[str, tuple[float, float]] | None = None,
+    opening: dict | None = None,
 ) -> dict:
     """The page's live point: every stock and sector right now.
 
@@ -334,7 +385,10 @@ def live_snapshot(
     the history: a stock with no fresh quote keeps it, so a sector's average is
     always over the same stocks as its series. A price more than MAX_POINT_DEV
     from its base is a broken quote and is skipped.
-    Returns {"stocks": {symbol: {ltp, change}}, "sectors": {name: {change, advancing, declining, count}}}.
+    opening {"stocks": {symbol: its change at 09:15}, "sectors": {name: its change at 09:15},
+    "volume": {symbol: newest volume against normal}}: with it every sector also gets its strength.
+    Returns {"stocks": {symbol: {ltp, change}}, "sectors": {name: {change, advancing, declining, count,
+    strength, rising, volume_up}}}.
     """
     stocks: dict[str, dict] = {}
     per_sector: dict[str, list[float]] = defaultdict(list)
@@ -365,4 +419,14 @@ def live_snapshot(
         }
         for name, v in per_sector.items() if v
     }
+    if opening:
+        first, volume = opening["stocks"], opening["volume"]
+        moves: dict[str, list] = defaultdict(list)
+        for sym, st in stocks.items():
+            if first.get(sym) is not None:
+                moves[sector_of[sym]].append((round(st["change"] - first[sym], 2), volume.get(sym)))
+        now = sector_strength({name: (s["change"] - opening["sectors"][name], moves[name])
+                               for name, s in sectors.items() if name in opening["sectors"]})
+        for name, extra in now.items():
+            sectors[name].update(extra)
     return {"stocks": stocks, "sectors": sectors}

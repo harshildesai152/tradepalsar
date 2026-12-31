@@ -502,3 +502,56 @@ def test_the_answer_says_how_the_sectors_closed_the_day_before(flux_app):
     assert from_todays_quotes is None or from_todays_quotes["date"] == "2026-12-03"
     same = ("sectors", "stocks", "latest_slot", "phase", "benchmark")
     assert {k: after[k] for k in same} == {k: before[k] for k in same}       # nothing else moves
+
+
+# --- the strength of a sector ----------------------------------------------------------------
+
+
+def test_strength_says_which_way_and_how_much():
+    from app.engine.sector_flux import sector_strength
+
+    many = lambda up, down, v_up, v_down: [(1.0, v_up)] * up + [(-1.0, v_down)] * down       # noqa: E731
+    s = sector_strength({
+        "BULL": (1.5, many(15, 1, 1.0, 1.0)),
+        "SAME": (0.6, many(14, 2, 1.0, 1.0)),
+        "FEW": (0.6, many(6, 10, 1.0, 1.0)),           # up on the average, but most of its stocks are down
+        "BEAR": (-0.6, many(2, 14, 1.0, 1.0)),
+    })
+    assert s["BULL"]["strength"] == 92 and s["BULL"]["rising"] == 15 and s["BULL"]["volume_up"] == 94
+    assert s["SAME"]["strength"] == 61 and s["BEAR"]["strength"] == -61       # both ways measured alike
+    assert abs(s["FEW"]["strength"]) < 10                                      # the signs disagree: neutral
+
+
+def test_strength_on_a_quiet_day_and_without_volumes():
+    from app.engine.sector_flux import sector_strength
+
+    quiet = sector_strength({"A": (0.1, [(0.1, None), (0.0, None)]), "B": (0.0, [(0.0, None)] * 2)})
+    assert quiet["A"] == {"strength": round((40 * 0.1 + 30 * 0.5) / 70 * 100), "rising": 1, "volume_up": None}
+    assert quiet["B"]["strength"] == 0
+    assert sector_strength({"A": (0.0, [])})["A"]["strength"] == 0
+
+
+def test_one_stock_with_a_huge_volume_does_not_decide():
+    from app.engine.sector_flux import sector_strength
+
+    crowd = [(-0.5, 1.0)] * 9
+    normal, huge = (sector_strength({"X": (-0.4, [(9.0, v), *crowd])})["X"] for v in (3.0, 33.0))
+    assert normal == huge and huge["volume_up"] == 25 and huge["strength"] < -40
+
+
+def test_the_live_strength_continues_the_history(flux_app):
+    from datetime import date
+
+    from app.engine.sector_flux import live_snapshot
+
+    f = flux_app
+    hist = f.client.get("/api/sector-flux").json()
+    sec = hist["sectors"][0]
+    assert sec["strength"][0] == 0 and len(sec["strength"]) == hist["latest_slot"] + 1 == len(sec["volume_up"])
+    last = f.dash._SF_LAST
+    assert last["trade_date"] == date(2026, 12, 4)
+    prices = {s: v[0] for s, v in last["last"].items()}
+    now = live_snapshot(prices, last["bases"], {"AAA": "IT"}, last["last"], last["opening"])["sectors"]["IT"]
+    assert {k: now[k] for k in ("strength", "rising", "volume_up")} == {
+        k: sec[k][-1] for k in ("strength", "rising", "volume_up")}
+    assert "strength" not in live_snapshot(prices, last["bases"], {"AAA": "IT"}, last["last"])["sectors"]["IT"]
