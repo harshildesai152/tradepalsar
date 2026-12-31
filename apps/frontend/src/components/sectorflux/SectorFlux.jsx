@@ -2312,6 +2312,36 @@ const Learn = ({ children }) => (
   </details>
 );
 
+/* What a panel shows, behind the "i" in its corner (the same sign as on OI Build-up). It opens under the cursor,
+   on a tap and from the keyboard; a tap elsewhere or Esc closes it. */
+function Info({ children }) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef(null), over = useRef(false);   // over: the mouse is on it, so a click must not close what hovering opened
+  const id = useId();
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (e) => { if (e.type === "keydown" ? e.key === "Escape" : !btn.current?.contains(e.target)) setOpen(false); };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", close); };
+  }, [open]);
+  const hover = (e, v) => { if (e.pointerType === "mouse") { over.current = v; setOpen(v); } };
+  return (
+    <>
+      <button type="button" className="t-i" ref={btn} aria-label="What this shows" aria-describedby={id} aria-expanded={open}
+        onPointerEnter={(e) => hover(e, true)} onPointerLeave={(e) => hover(e, false)} onBlur={() => setOpen(false)}
+        onClick={() => { const stay = over.current; setOpen((o) => stay || !o); }}>
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+          <circle cx="10" cy="10" r="7.6" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="10" cy="6.7" r="1.05" fill="currentColor" />
+          <path d="M10 9.4v4.3" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+        </svg>
+      </button>
+      <span className="t-i-p" id={id} role="tooltip">{children}</span>
+    </>
+  );
+}
+
 function NoData({ title }) {
   const { status, error, onRetry, refresh } = useX();
   return (
@@ -2532,12 +2562,12 @@ function Breadth() {
       <div className="t-split">
         <section className="t-block">
           <h2>What built the move</h2>
-          <p className="t-sub">Each bar adds one stock's contribution, in percentage points, until it reaches the sector total.</p>
+          <Info>Each bar adds one stock's contribution, in percentage points, until it reaches the sector total.</Info>
           <Waterfall key={name} items={list} />
         </section>
         <section className="t-block t-center t-conc">
           <h2>How concentrated</h2>
-          <p className="t-sub">How much of the move comes from the biggest stock.</p>
+          <Info>How much of the move comes from the biggest stock.</Info>
           <Gauge value={share} />
           <div className={`t-note ${narrow ? "is-warn" : "is-ok"}`} role="status">
             {narrow
@@ -3521,12 +3551,21 @@ const CSS = `
 .t-block{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0;display:flex;flex-direction:column;gap:12px}
 .t-block h2{margin:0;font-size:14px;font-weight:700}
 .t-block-h{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-.t-sub{margin:-6px 0 0;color:var(--muted);font-size:12.5px}
 .t-center{align-items:center;text-align:center}
 .t-c{text-align:center}
 .t-split{display:grid;grid-template-columns:minmax(0,1fr) 252px;gap:14px}
 /* the small panel beside the chart: heading like its neighbour's, the gauge in the free middle, the verdict at the foot */
 .t-conc{text-align:left;align-items:stretch}.t-conc .t-gauge{margin:auto;max-width:214px}
+/* the "i" in a panel's corner: on the heading's line, its circle ending where the panel's content ends; the box opens under it,
+   on a wide panel as one line in the free strip above the chart */
+.t-split>.t-block{position:relative}
+.t-app .t-i{position:absolute;top:14px;right:12px;display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--muted);cursor:pointer;transition:color .14s,background-color .14s}
+.t-app .t-i:hover,.t-app .t-i[aria-expanded=true]{color:var(--accent);background:var(--acc-s)}
+.t-i-p{position:absolute;z-index:5;top:45px;right:8px;width:max-content;max-width:calc(100% - 16px);padding:8px 13px;border-radius:12px;background:#0f172a;color:#dfe7f2;border:1px solid rgba(148,163,184,.25);box-shadow:0 18px 40px -14px rgba(2,6,23,.6),0 4px 12px rgba(2,6,23,.22);font-size:12px;line-height:18px;text-align:left;text-wrap:pretty;pointer-events:none;opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .14s,transform .14s,visibility 0s .14s}
+.t-i-p::before{content:"";position:absolute;top:-6px;right:11.5px;width:11px;height:11px;transform:rotate(45deg);background:#0f172a;border:solid rgba(148,163,184,.25);border-width:1px 0 0 1px;border-radius:3px 0 0 0}
+.t-i[aria-expanded=true]+.t-i-p{opacity:1;visibility:visible;transform:none;transition-delay:0s}
+@media (pointer:coarse){.t-i::after{content:"";position:absolute;inset:-8px}}
+@media (prefers-reduced-motion:reduce){.t-app .t-i,.t-i-p{transition:none}}
 .t-split-wide{grid-template-columns:minmax(0,1.9fr) minmax(0,1fr)}
 .t-chart{width:100%;min-height:40px}
 .t-svg-n{font:500 10.5px 'JetBrains Mono',monospace;fill:var(--muted)}
@@ -3623,15 +3662,15 @@ const CSS = `
 @container app (max-width:1000px){
   .t-bar{flex-wrap:wrap;gap:10px 16px}
   .t-split,.t-split-wide{grid-template-columns:minmax(0,1fr)}
-  .t-conc{display:grid;grid-template:"g h" auto "g s" auto "g n" auto / 196px minmax(0,1fr);gap:10px 26px;align-items:center;align-content:center}
-  .t-conc>h2{grid-area:h}.t-conc>.t-sub{grid-area:s}.t-conc>.t-gauge{grid-area:g}.t-conc>.t-note{grid-area:n;justify-self:start}
+  .t-conc{display:grid;grid-template:"g h" auto "g n" 1fr / 196px minmax(0,1fr);gap:10px 26px;align-items:center}
+  .t-conc>h2{grid-area:h}.t-conc>.t-gauge{grid-area:g}.t-conc>.t-note{grid-area:n;justify-self:start}
   .is-fine .t-vk-c{column-gap:12px}.is-fine .t-vk-v b{font-size:26px;line-height:28px}.is-fine .t-vk-t>b{font-size:13.5px;letter-spacing:0}
   .t-vk{grid-template-columns:repeat(2,minmax(0,1fr))}
   .t-vk-c{grid-template-columns:40px minmax(0,1fr) auto;column-gap:12px;padding:15px 16px}.t-vk-i,.t-vk-c .t-lg>*{width:40px;height:40px}.t-vk-i{border-radius:12px}
   .t-vk-t>b{font-size:13.5px;letter-spacing:0}.t-vk-t>span{font-size:12px}.t-vk-v b{font-size:26px;line-height:28px}
 }
 @container app (max-width:640px){
-  .t-conc{display:flex;gap:12px;align-items:center;text-align:center}.t-conc .t-gauge{margin:0;max-width:240px}.t-conc>.t-note{justify-self:auto}
+  .t-conc{display:flex;gap:12px;align-items:center;text-align:center}.t-conc>h2{align-self:flex-start}.t-conc .t-gauge{margin:0;max-width:240px}.t-conc>.t-note{justify-self:auto}
   .t-vk{grid-template-columns:minmax(0,1fr)}.t-vk-c{padding:12px 14px}
   .t-bar{padding:10px 14px}.t-main{padding:16px 14px 28px}
   .t-rs .t-tr{grid-template-columns:28px minmax(70px,1fr) 70px minmax(60px,1fr) 56px}
