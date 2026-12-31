@@ -1,6 +1,8 @@
 /* /api/sector-flux -> the page's props.
    data   [{ name, series, advancing, declining, prevClose, prevDate }]   % vs previous close per 5-minute slot;
           prevClose = the sector's change at the close of the previous trading day (prevDate)
+          strength per slot, -100 bearish .. +100 bullish, with rising (stocks up since 09:15, of count) and
+          volumeUp (% of the volume in them), worked out by the backend
    stocks (sector, slot) => [{ symbol, name, change, ltp, volume, volumeRatio, spark }]
    volumeRatio = volume so far / the volume normal for that time of day, worked out by the backend */
 export function toPageData(res) {
@@ -12,6 +14,7 @@ export function toPageData(res) {
     declining: s.declining,
     prevClose: res.prev_day?.change?.[s.name] ?? null,
     prevDate: res.prev_day?.date ?? null,
+    strength: s.strength, rising: s.rising, volumeUp: s.volume_up, count: s.count,
   }));
   const bySector = res.stocks || {};
   const stocks = (name, slot) =>
@@ -50,13 +53,19 @@ export function withLive(res, live) {
   const put = (arr, v) => { const a = grow(arr); a[n] = v; return a; };
   const sectors = (res.sectors || []).map((s) => {
     const l = live.sectors?.[s.name];
-    if (n === last && (!l || (s.series[n] === l.change && s.advancing[n] === l.advancing && s.declining[n] === l.declining))) return s;
+    if (n === last && (!l || (s.series[n] === l.change && s.advancing[n] === l.advancing && s.declining[n] === l.declining
+      && (l.strength === undefined || s.strength?.[n] === l.strength)))) return s;
     changed = true;
     return {
       ...s,
       series: put(s.series, l ? l.change : s.series[last]),
       advancing: put(s.advancing, l ? l.advancing : s.advancing[last]),
       declining: put(s.declining, l ? l.declining : s.declining[last]),
+      ...(s.strength ? {
+        strength: put(s.strength, l?.strength ?? s.strength[last]),
+        rising: put(s.rising, l?.rising ?? s.rising[last]),
+        volume_up: put(s.volume_up, l?.strength === undefined ? s.volume_up[last] : l.volume_up),
+      } : {}),
     };
   });
   const stocks = {};

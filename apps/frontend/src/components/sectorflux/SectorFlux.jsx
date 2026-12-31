@@ -350,7 +350,11 @@ const fmt = (v) => {
 };
 const tone = (v) => (v == null || Math.abs(v) < 0.005 ? "flat" : v > 0 ? "up" : "dn");
 const toneP = (v) => (v == null || Math.abs(v) < 0.05 ? "flat" : v > 0 ? "up" : "dn");
-const strength = (v) => Math.max(5, Math.min(100, Math.round(50 + v * 20)));
+// strength, from the backend: above 0 bullish, below 0 bearish; under 10 its three signs do not agree: neutral
+const strSide = (v) => (v == null || Math.abs(v) < 10 ? "flat" : v > 0 ? "up" : "dn");
+const strWord = (v) => (v == null ? "not known" : `${{ up: "bullish", dn: "bearish", flat: "neutral" }[strSide(v)]} ${Math.abs(v)}%`);
+const strNote = (r) => (r.str == null ? undefined : `Strength since ${TIMES[0]}: ${strWord(r.str)}. ${r.rising} of ${r.count} stocks up`
+  + (r.volumeUpNow == null ? "." : `, ${r.volumeUpNow}% of the volume in them.`));
 
 /* ───────── charts ───────── */
 
@@ -788,7 +792,7 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
       const chg = +raw.toFixed(2);
       const perfS = perfSeries(s.series, from);
       const pc = Math.max(from, cursor - tf);
-      return { ...s, perfS, perf: perfS[cursor] ?? 0, perfRaw: raw * (100 / Math.max(Math.abs(s.series[0]), 0.1)), raw, praw: (s.series[pc] ?? start) - start, abs, start, chg, rel: s.series.slice(0, cursor + 1).map((v) => v - start) };
+      return { ...s, perfS, perf: perfS[cursor] ?? 0, perfRaw: raw * (100 / Math.max(Math.abs(s.series[0]), 0.1)), raw, praw: (s.series[pc] ?? start) - start, abs, start, chg, str: s.strength?.[cursor] ?? null, rising: s.risingAt?.[cursor], volumeUpNow: s.volumeUp?.[cursor] ?? null, rel: s.series.slice(0, cursor + 1).map((v) => v - start) };
     });
     const by = { chg: (a, b) => b.raw - a.raw, perf: (a, b) => b.perfRaw - a.perfRaw };
     // rank by change % (ties share a rank) now and one bar earlier, whatever the sort order is
@@ -951,17 +955,17 @@ function SectorScopeInner({ data, replayMs, onTimeChange, syncCursor }) {
             <div className="tr th">
               <span title="Rank by change %">Rank</span><span>Sector</span>
               {cols.map((i) => <span key={i} className={`mono t ${i === cursor ? "cur" : ""}`}>{i >= from ? TIMES[i] : "—"}</span>)}
-              <span>Strength</span><span className="r" title={`Change divided by the ${TIMES[0]} value`}>Perf %</span><span className="r" title={`Change ${TIMES[from]}–${TIMES[cursor]}`}>Change</span><span className="r" title={`Value at ${TIMES[from]}`}>Start</span>
+              <span title={`Since ${TIMES[0]}: the change, how many stocks are up, and which way the volume goes. Right and green is bullish, left and red is bearish`}>Strength</span><span className="r" title={`Change divided by the ${TIMES[0]} value`}>Perf %</span><span className="r" title={`Change ${TIMES[from]}–${TIMES[cursor]}`}>Change</span><span className="r" title={`Value at ${TIMES[from]}`}>Start</span>
             </div>
             {rows.map((r, n) => (
-              <button key={r.name} ref={flip(r.name)} className="tr row" aria-label={`${r.name}, rank ${r.rk}, change ${fmt(r.chg)}, performance ${fmtP(r.perf)}. Open details`} onClick={() => setOpen(r.name)}>
+              <button key={r.name} ref={flip(r.name)} className="tr row" aria-label={`${r.name}, rank ${r.rk}, change ${fmt(r.chg)}, performance ${fmtP(r.perf)}, strength ${strWord(r.str)}. Open details`} onClick={() => setOpen(r.name)}>
                 <span className="no"><b>{r.rk}</b>{r.move !== 0 && <i className={`mv ${r.move > 0 ? "up" : "dn"}`}>{r.move > 0 ? "▲" : "▼"}{Math.abs(r.move)}</i>}</span>
                 <span className="nm"><SectorLogo name={r.name} className="tile" />{r.name}</span>
                 {cols.map((i) => {
                   const v = i >= from ? r.series[i] : null;
                   return <span key={i} className={`mono t ${tone(v)} ${i === cursor ? "cur" : ""}`}>{fmt(v)}</span>;
                 })}
-                <span className="str"><em><u className={tone(r.chg)} style={{ width: `${strength(r.chg)}%` }} /></em><b className="mono">{strength(r.chg)}%</b></span>
+                <span className="str" title={strNote(r)}><em><u className={strSide(r.str)} style={{ width: `${Math.abs(r.str ?? 0) / 2}%`, [r.str < 0 ? "right" : "left"]: "50%" }} /></em><b className={`mono ${strSide(r.str)}`}>{r.str == null ? "—" : `${Math.abs(r.str)}%`}</b></span>
                 <span className="r"><b title={perfNote(r)} className={`badge mono ${toneP(r.perf)}`}>{fmtP(r.perf)}</b></span>
                 <span className="r"><b className={`mono chgpill ${tone(r.chg)}`} title={`Change ${TIMES[from]}–${TIMES[cursor]}`}><i aria-hidden="true">{tone(r.chg) === "up" ? "▲" : tone(r.chg) === "dn" ? "▼" : "●"}</i>{fmt(r.chg)}</b></span>
                 <span className="r"><b className={`mono pf ${tone(r.start)}`}>{fmt(r.start)}</b></span>
@@ -1113,9 +1117,11 @@ const css = `.ss *{min-width:0}
 .th .t.cur{color:var(--ink);background:var(--pn3)}
 .no{display:flex;flex-direction:column;align-items:center;gap:2px;color:var(--ink-3);font-size:11px}.no b{width:24px;height:24px;border-radius:50%;background:var(--pn3);display:grid;place-items:center;font-weight:600}.mv{font:700 9px 'IBM Plex Mono',monospace;font-style:normal}.row{position:relative;will-change:transform}
 .nm{display:flex;gap:12px;align-items:center;font-weight:600;font-size:13px}
-.str{display:flex;align-items:center;gap:10px}.str em{flex:1;height:8px;background:var(--track);border-radius:9px;overflow:hidden}
-.str u{display:block;height:100%;border-radius:9px;background:var(--up);transition:width .4s}.str u.dn{background:var(--dn)}
-.str b{font-size:11px;color:var(--ink-2);width:36px;text-align:right}
+.str{display:flex;align-items:center;gap:10px}.str em{position:relative;flex:1;height:8px;background:var(--track);border-radius:9px}
+/* the bar grows from the middle: to the right bullish, to the left bearish */
+.str em::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:2px;margin-left:-1px;border-radius:2px;background:var(--ink-3)}
+.str u{position:absolute;top:0;height:100%;border-radius:9px;background:var(--ink-3);transition:width .4s}.str u.up{background:var(--up)}.str u.dn{background:var(--dn)}
+.str b{font-size:11px;color:var(--ink-2);width:36px;text-align:right}.str b.up{color:var(--up)}.str b.dn{color:var(--dn)}
 .r{text-align:right}.badge{font-size:12px;font-weight:700;padding:6px 10px;border-radius:8px;display:inline-block}
 .badge.up{background:var(--upt);color:var(--up);border:1px solid var(--upl)}.badge.dn{background:var(--dnt);color:var(--dn);border:1px solid var(--dnl)}.badge.flat{background:var(--pn2);border:1px solid var(--line)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
@@ -4116,7 +4122,8 @@ function SectorFluxInner({ data, stocks, performance, benchmark, marketClosed, f
 
   /* Sector Flux board input: the same sectors, with how many of their stocks were up / down at every slot */
   const fluxData = useMemo(() => sectors.map((s) => {
-    const out = { name: s.label.toUpperCase(), color: s.color, series: s.series, prevClose: s.prevClose ?? null, prevDate: s.prevDate ?? null };
+    const out = { name: s.label.toUpperCase(), color: s.color, series: s.series, prevClose: s.prevClose ?? null, prevDate: s.prevDate ?? null,
+      strength: s.strength, risingAt: s.rising, volumeUp: s.volumeUp, count: s.count };
     if (Array.isArray(s.advancing) && Array.isArray(s.declining)) { out.advancing = s.advancing; out.declining = s.declining; return out; }
     if (demo && !stocks) {
       const b = mockBreadth(s.name, s.series);
