@@ -2391,7 +2391,7 @@ function Waterfall({ items }) {
   const ref = useRef(null);
   const [on, setOn] = useState(null);   // the stock under the cursor (or tapped), by symbol: live prices reorder the bars
   const w = useWidth(ref);
-  const ml = 46, mr = 10, mt = 26;
+  const mr = 10, mt = 26;
   let run = 0;
   const bars = items.map((it) => { const s = run; run += it.c; return { label: it.symbol, s, e: run, c: it.c }; });
   bars.push({ label: "Sector", s: 0, e: run, c: run, total: true });
@@ -2399,19 +2399,23 @@ function Waterfall({ items }) {
   const lo0 = Math.min(0, ...vals), hi0 = Math.max(0, ...vals);
   const pad = (hi0 - lo0) * 0.14 || 0.1;
   const lo = lo0 < 0 ? lo0 - pad : 0, hi = hi0 + pad;
-  const plotW = Math.max(w - ml - mr, 100);
-  const band = plotW / bars.length, bw = Math.min(band * 0.58, 46);
-  const rotate = band < 62;
+  const n = bars.length;
   // A -35 degree label drops below its anchor by about 0.57 of its own length. Measured against
   // the longest real ticker (TORNTPHARMA, 11 characters) that works out at ~4.8px a character,
   // plus the 18px the text sits below the axis and a little slack for descenders.
   const longest = Math.max(...bars.map((b) => b.label.length));
+  // names stand level only where the longest one has room beside its neighbours
+  const rotate = (w - 46 - mr) / n < Math.max(62, longest * 7.8 + 8);
+  // a slanted name runs back to the left of its bar: the first few push the plot over when they would leave the chart
+  const ml = Math.max(46, ...(rotate ? bars.slice(0, 5).map((b, i) => Math.ceil((b.label.length * 7 + 9 - ((i + 0.5) * (w - mr)) / n) / (1 - (i + 0.5) / n))) : []));
+  const plotW = Math.max(w - ml - mr, 100);
+  const band = plotW / n, bw = Math.min(band * 0.58, w > 760 ? 72 : 46);
   // logos sit between the plot and the labels, 18px down so a value printed just under the zero line stays
   // readable; left out where the bars are too close for them (phones)
   const logo = band >= 14 ? Math.min(20, Math.floor(band) - 2) : 0;
   const lh = logo ? logo + 14 : 0;
   const mb = (rotate ? Math.min(Math.round(longest * 4.8) + 26, 112) : 42) + lh;
-  const H = mt + 190 + mb;
+  const H = mt + (w > 760 ? 226 : 190) + mb;
   const plotH = H - mt - mb;
   const y = (v) => mt + ((hi - v) / (hi - lo)) * plotH;
   const x = (i) => ml + band * (i + 0.5);
@@ -2531,9 +2535,9 @@ function Breadth() {
           <p className="t-sub">Each bar adds one stock's contribution, in percentage points, until it reaches the sector total.</p>
           <Waterfall key={name} items={list} />
         </section>
-        <section className="t-block t-center">
+        <section className="t-block t-center t-conc">
           <h2>How concentrated</h2>
-          <p className="t-sub">How much of the move comes from the single biggest contributor.</p>
+          <p className="t-sub">How much of the move comes from the biggest stock.</p>
           <Gauge value={share} />
           <div className={`t-note ${narrow ? "is-warn" : "is-ok"}`} role="status">
             {narrow
@@ -3520,7 +3524,9 @@ const CSS = `
 .t-sub{margin:-6px 0 0;color:var(--muted);font-size:12.5px}
 .t-center{align-items:center;text-align:center}
 .t-c{text-align:center}
-.t-split{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px}
+.t-split{display:grid;grid-template-columns:minmax(0,1fr) 252px;gap:14px}
+/* the small panel beside the chart: heading like its neighbour's, the gauge in the free middle, the verdict at the foot */
+.t-conc{text-align:left;align-items:stretch}.t-conc .t-gauge{margin:auto;max-width:214px}
 .t-split-wide{grid-template-columns:minmax(0,1.9fr) minmax(0,1fr)}
 .t-chart{width:100%;min-height:40px}
 .t-svg-n{font:500 10.5px 'JetBrains Mono',monospace;fill:var(--muted)}
@@ -3617,12 +3623,15 @@ const CSS = `
 @container app (max-width:1000px){
   .t-bar{flex-wrap:wrap;gap:10px 16px}
   .t-split,.t-split-wide{grid-template-columns:minmax(0,1fr)}
+  .t-conc{display:grid;grid-template:"g h" auto "g s" auto "g n" auto / 196px minmax(0,1fr);gap:10px 26px;align-items:center;align-content:center}
+  .t-conc>h2{grid-area:h}.t-conc>.t-sub{grid-area:s}.t-conc>.t-gauge{grid-area:g}.t-conc>.t-note{grid-area:n;justify-self:start}
   .is-fine .t-vk-c{column-gap:12px}.is-fine .t-vk-v b{font-size:26px;line-height:28px}.is-fine .t-vk-t>b{font-size:13.5px;letter-spacing:0}
   .t-vk{grid-template-columns:repeat(2,minmax(0,1fr))}
   .t-vk-c{grid-template-columns:40px minmax(0,1fr) auto;column-gap:12px;padding:15px 16px}.t-vk-i,.t-vk-c .t-lg>*{width:40px;height:40px}.t-vk-i{border-radius:12px}
   .t-vk-t>b{font-size:13.5px;letter-spacing:0}.t-vk-t>span{font-size:12px}.t-vk-v b{font-size:26px;line-height:28px}
 }
 @container app (max-width:640px){
+  .t-conc{display:flex;gap:12px;align-items:center;text-align:center}.t-conc .t-gauge{margin:0;max-width:240px}.t-conc>.t-note{justify-self:auto}
   .t-vk{grid-template-columns:minmax(0,1fr)}.t-vk-c{padding:12px 14px}
   .t-bar{padding:10px 14px}.t-main{padding:16px 14px 28px}
   .t-rs .t-tr{grid-template-columns:28px minmax(70px,1fr) 70px minmax(60px,1fr) 56px}
