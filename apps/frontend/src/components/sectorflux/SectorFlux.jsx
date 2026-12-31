@@ -2373,6 +2373,7 @@ function RelStrength() {
 
 function Waterfall({ items }) {
   const ref = useRef(null);
+  const [on, setOn] = useState(null);   // the stock under the cursor (or tapped), by symbol: live prices reorder the bars
   const w = useWidth(ref);
   const ml = 46, mr = 10, mt = 26;
   let run = 0;
@@ -2398,10 +2399,12 @@ function Waterfall({ items }) {
   const plotH = H - mt - mb;
   const y = (v) => mt + ((hi - v) / (hi - lo)) * plotH;
   const x = (i) => ml + band * (i + 0.5);
+  const at = on == null ? -1 : bars.findIndex((b) => b.label === on);
+  const hot = at >= 0 ? bars[at] : null;
   return (
     <div ref={ref} className="t-chart">
       {w > 0 && (
-        <svg width={w} height={H} role="img" aria-label="Waterfall of each stock's contribution to the sector move">
+        <svg width={w} height={H} className={`t-wf ${hot ? "is-on" : ""}`} onPointerLeave={(e) => { if (e.pointerType === "mouse") setOn(null); }} role="img" aria-label="Waterfall of each stock's contribution to the sector move">
           {niceTicks(lo, hi).map((t) => (
             <g key={t}>
               <line x1={ml} x2={w - mr} y1={y(t)} y2={y(t)} stroke={t === 0 ? "var(--axis)" : "var(--grid)"} strokeDasharray={t === 0 ? "" : "2 5"} />
@@ -2412,14 +2415,19 @@ function Waterfall({ items }) {
             const top = y(Math.max(b.s, b.e)), h = Math.max(Math.abs(y(b.s) - y(b.e)), 2);
             const col = b.total ? "var(--accent)" : b.c >= 0 ? "var(--up)" : "var(--dn)";
             const next = bars[i + 1];
+            const part = !hot ? "" : i === at ? "is-hot" : hot.total || i < at ? "is-built" : "is-later";
             return (
-              <g key={b.label}>
+              <g key={b.label} className={`t-wf-b ${part}`} style={{ "--c": col }}>
+                <rect className="t-wf-col" x={x(i) - band / 2 + 1} y={mt - 18} width={Math.max(band - 2, 1)} height={plotH + 18 + lh + 6} rx="9" />
                 {next && <line x1={x(i) + bw / 2} x2={x(i + 1) - bw / 2} y1={y(b.e)} y2={y(b.e)} stroke="var(--axis)" strokeDasharray="2 3" />}
-                <rect x={x(i) - bw / 2} y={top} width={bw} height={h} rx="4" fill={col} opacity={b.total ? 1 : 0.92} />
+                <rect className="t-wf-r" x={x(i) - bw / 2} y={top} width={bw} height={h} rx="4" fill={col} />
                 <text x={x(i)} y={b.c >= 0 || b.total ? top - 7 : top + h + 14} textAnchor="middle" className="t-svg-v" fill={col}>{sign(b.c)}{Math.abs(b.c).toFixed(2)}</text>
-                {logo > 0 && !b.total && <SvgLogo symbol={b.label} x={x(i)} y={H - mb + 18 + logo / 2} d={logo} />}
+                {logo > 0 && !b.total && <g className="t-wf-g"><SvgLogo symbol={b.label} x={x(i)} y={H - mb + 18 + logo / 2} d={logo} /></g>}
                 <text x={x(i)} y={H - mb + lh + 18} textAnchor={rotate ? "end" : "middle"} transform={rotate ? `rotate(-35 ${x(i)} ${H - mb + lh + 18})` : undefined}
                   className="t-svg-l" fontWeight={b.total ? 700 : 500}>{b.label}</text>
+                {/* the whole column answers, so the thinnest bar is as easy to reach as the tallest */}
+                <rect className="t-wf-hit" x={x(i) - band / 2} y="0" width={band} height={H - mb + lh + 14} fill="transparent" onPointerEnter={(e) => { if (e.pointerType === "mouse") setOn(b.label); }}
+                  onPointerUp={(e) => { if (e.pointerType !== "mouse") setOn((v) => (v === b.label ? null : b.label)); }} />
               </g>
             );
           })}
@@ -2506,7 +2514,7 @@ function Breadth() {
         <section className="t-block">
           <h2>What built the move</h2>
           <p className="t-sub">Each bar adds one stock's contribution, in percentage points, until it reaches the sector total.</p>
-          <Waterfall items={list} />
+          <Waterfall key={name} items={list} />
         </section>
         <section className="t-block t-center">
           <h2>How concentrated</h2>
@@ -3560,6 +3568,17 @@ const CSS = `
 .t-vt-p{flex:none;font-size:15px;line-height:18px;font-weight:700}
 .t-vt-r{display:grid;grid-template-columns:1fr auto 66px;column-gap:9px;align-items:center;min-height:22px;color:#a9b7cb;white-space:nowrap}.t-vt-r+.t-vt-r{margin-top:5px}.t-vt-r>.t-n{color:#dfe7f2}
 .t-vt-r>b{justify-self:end;padding:2px 7px;border-radius:7px;font-weight:700;background:rgba(148,163,184,.16)}.t-vt-r>b.is-up{color:#4ee6b0;background:rgba(78,230,176,.14)}.t-vt-r>b.is-dn{color:#ff96a1;background:rgba(255,138,150,.16)}
+/* a bar under the cursor: its column lights up, the bar swells and glows, what was built before it stays half lit, the rest steps back */
+.t-wf-b>*{pointer-events:none}.t-wf-b>.t-wf-hit{pointer-events:all}
+.t-wf-b>*{transition:opacity .2s ease,transform .22s cubic-bezier(.2,.9,.3,1.4),filter .2s ease}
+.t-wf-r,.t-wf-g{transform-box:fill-box;transform-origin:center}.t-wf-r{opacity:.93}
+.t-wf-col{fill:var(--c);opacity:0}
+.t-wf-b.is-hot .t-wf-col{opacity:.11}
+.t-wf-b.is-hot .t-wf-r{opacity:1;transform:scaleX(1.18);filter:brightness(1.1) drop-shadow(0 0 7px var(--c))}
+.t-wf-b.is-hot .t-wf-g{transform:scale(1.3)}
+.t-wf-b.is-hot .t-svg-v{font-weight:800;font-size:14px}.t-wf-b.is-hot .t-svg-l{fill:var(--ink);font-weight:700}
+.t-wf-b.is-built>:not(.t-wf-col){opacity:.5}.t-wf-b.is-later>:not(.t-wf-col){opacity:.28}
+@media (prefers-reduced-motion:reduce){.t-wf-b>*{transition:none}}
 .t-vt-v{grid-column:2/4;justify-self:end}.t-vt-v b{color:#fff;font-weight:700}
 
 /* definition list */
