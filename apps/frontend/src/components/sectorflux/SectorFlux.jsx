@@ -2731,6 +2731,24 @@ function SectorPicker({ value, onChange, rows }) {
   );
 }
 
+/* One reading over the volume chart. All four are built the same: a sign on the left (how much volume, as signal
+   bars, or the stock's logo), what it is in the middle, its number on the right. */
+function VolCell({ bars = 0, symbol, tone = "", title, note, value, unit }) {
+  return (
+    <div className={`t-vk-c ${tone ? `v-${tone}` : ""}`}>
+      <span className={symbol ? "t-lg" : "t-vk-i"} aria-hidden="true">
+        {symbol ? <StockLogo key={symbol} symbol={symbol} size="md" /> : (
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor">
+            {[6, 10, 14, 18].map((h, i) => <rect key={h} x={1 + i * 5} y={19 - h} width="3.4" height={h} rx="1.4" opacity={i < bars ? 1 : 0.26} />)}
+          </svg>
+        )}
+      </span>
+      <span className="t-vk-t"><b>{title}</b><span>{note}</span></span>
+      <span className="t-vk-v"><b>{value}</b><small>{unit}</small></span>
+    </div>
+  );
+}
+
 function Volume() {
   const { rows, stockMap, setFocus } = useX();
   const [sec, setSec] = useState("all");
@@ -2758,11 +2776,11 @@ function Volume() {
   return (
     <>
       <Title>Volume check</Title>
-      <div className="t-kpis">
-        <Kpi label="Confirmed moves" value={count("Confirmed")} tone="up" note="1% or more on strong volume" />
-        <Kpi label="Weak-volume moves" value={count("Weak volume")} tone="warn" note="1% or more on light volume" />
-        <Kpi label="Thin stocks" value={count("Thin")} note="Under 0.6 times normal" />
-        <Kpi label="Busiest stock" value={hot ? <Named symbol={hot.symbol} /> : "None"} note={hot ? `${hot.vol.toFixed(1)} times normal` : ""} />
+      <div className="t-vk">
+        <VolCell bars={4} tone="up" title="Confirmed moves" note="1%+ on strong volume" value={count("Confirmed")} unit="stocks" />
+        <VolCell bars={2} tone="warn" title="Weak-volume moves" note="1%+ on light volume" value={count("Weak volume")} unit="stocks" />
+        <VolCell bars={1} title="Thin stocks" note="Under 0.6× normal" value={count("Thin")} unit="stocks" />
+        <VolCell symbol={hot?.symbol} title="Busiest stock" note={hot ? <b>{hot.symbol}</b> : "None"} value={hot ? <>{hot.vol.toFixed(1)}<i>×</i></> : "—"} unit="normal" />
       </div>
       <section className="t-block" aria-label="Price change against volume">
         <div className="t-cardtools">
@@ -3489,6 +3507,15 @@ const CSS = `
 
 /* key figures */
 .t-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:stretch}
+/* the four readings over the volume chart share one panel; the gaps between them are its hairlines */
+.t-vk{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.t-vk-c{display:grid;grid-template-columns:40px minmax(0,1fr) auto;column-gap:12px;align-items:center;min-width:0;padding:15px 16px;background:var(--panel)}
+.t-vk-i{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--inset2);color:var(--muted)}.t-vk-c .t-lg>*{width:40px;height:40px}
+.v-up>.t-vk-i{background:var(--up-soft);color:var(--up)}.v-warn>.t-vk-i{background:var(--warn-soft);color:var(--warn)}
+.t-vk-t{display:grid;gap:2px;min-width:0}.t-vk-t>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-vk-t>b{font-size:13.5px;line-height:18px;font-weight:650}.t-vk-t>span{font-size:12px;line-height:16px;color:var(--muted)}.t-vk-t>span b{color:var(--ink);font-weight:700;letter-spacing:.01em}
+.t-vk-v{display:grid;justify-items:end}.t-vk-v b{font-family:'JetBrains Mono',monospace;font-variant-numeric:tabular-nums;font-size:26px;line-height:28px;font-weight:700;letter-spacing:-.03em}
+.t-vk-v small{font-size:11px;line-height:13px;color:var(--muted)}.t-vk-v i{font-style:normal;font-size:.74em;line-height:0;margin-left:2px}.v-up>.t-vk-v b{color:var(--up)}.v-warn>.t-vk-v b{color:var(--warn)}
 /* three fixed rows, so label, value and note line up across the four tiles whatever they hold */
 .t-kpi{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;min-width:0;
   display:grid;grid-template-rows:16px auto 16px;align-content:start;row-gap:6px;
@@ -3593,12 +3620,19 @@ const CSS = `
 @keyframes t-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
 
 /* responsive, driven by the container so it works inside any dashboard */
+@container app (max-width:1170px){   /* four in a row on a laptop: a little smaller, nothing cut */
+  .t-vk-c{grid-template-columns:34px minmax(0,1fr) auto;column-gap:9px;padding:13px 11px}.t-vk-i,.t-vk-c .t-lg>*{width:34px;height:34px}.t-vk-i{border-radius:10px}
+  .t-vk-t>b{font-size:12.5px;letter-spacing:-.01em}.t-vk-t>span{font-size:11.5px}.t-vk-v b{font-size:23px;line-height:26px}
+}
 @container app (max-width:1000px){
   .t-bar{flex-wrap:wrap;gap:10px 16px}
   .t-split,.t-split-wide{grid-template-columns:minmax(0,1fr)}
-  .t-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .t-kpis,.t-vk{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .t-vk-c{grid-template-columns:40px minmax(0,1fr) auto;column-gap:12px;padding:15px 16px}.t-vk-i,.t-vk-c .t-lg>*{width:40px;height:40px}.t-vk-i{border-radius:12px}
+  .t-vk-t>b{font-size:13.5px;letter-spacing:0}.t-vk-t>span{font-size:12px}.t-vk-v b{font-size:26px;line-height:28px}
 }
 @container app (max-width:640px){
+  .t-vk{grid-template-columns:minmax(0,1fr)}.t-vk-c{padding:12px 14px}
   .t-bar{padding:10px 14px}.t-main{padding:16px 14px 28px}
   .t-rs .t-tr{grid-template-columns:28px minmax(70px,1fr) 70px minmax(60px,1fr) 56px}
   .t-rs .t-tr>:nth-child(6){display:none}
