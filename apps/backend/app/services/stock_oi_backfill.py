@@ -55,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 GRID = 5                    # minutes: the step of the sector charts
 _HOLE = {1: 3, GRID: 15}    # step -> minutes without a reading that are worth ~60-200 calls
+_COUNTED = 5                # minutes after which a trade is in the live OI for certain
+_RAW_TOLERANCE = 20.0       # % the history may differ from the live OI before `_COUNTED` is applied
 _NO_PRICE = 20              # minutes without a stored futures price that are worth asking Angel
 # Contracts asked at the same time. A stock on the page is done in ~15 s with 8; for the rest 2
 # give nearly the same speed, and with 8 the live pass over all stocks took twice as long.
@@ -149,17 +151,27 @@ async def backfill_symbol(source, symbol: str, day: date | None = None, now: dat
         # today is unknown: do not guess it.
         logger.info("stock-OI backfill %s: no previous-close baseline, skipped", sym)
         return 0
-    # A contract without a trade had the OI of the newest reading all day.
-    now_oi = parse_strikes(rows[-1].get("strikes"))
-    start = {k: list(v) for k, v in prev.items()}
+    # Only trades change the OI. A contract without one had the OI of the newest reading all
+    # day; any other has had it since the minute after its last trade (the history gives the
+    # OI of a minute before the exchange has counted that minute's trades).
+    newest, now_oi = max(have), parse_strikes(rows[-1].get("strikes"))
+    start, history = {k: list(v) for k, v in prev.items()}, dict(hist["history"])
     for c in hist["contracts"]:
-        k = strike_key(c["strike"])
-        if c["token"] in hist.get("idle", ()) and k in now_oi:
-            side = 0 if c["type"] == "CE" else 1
+        k, side = strike_key(c["strike"]), 0 if c["type"] == "CE" else 1
+        if k not in now_oi:
+            continue
+        past = [p for p in hist["history"].get(c["token"]) or [] if p[0] <= newest]
+        if c["token"] in hist.get("idle", ()):
             start.setdefault(k, [0.0, 0.0])[side] = now_oi[k][side]
+        elif past and past[-1][0] <= newest - _COUNTED:
+            history[c["token"]] = [*past, (past[-1][0] + 1, float(now_oi[k][side] or 0))]
     live = {_minute(r["bucket"]): (r["call_oi"], r["put_oi"]) for r in rows}
-    rebuilt = rebuild_minutes(hist["contracts"], hist["history"], start, sorted(set(todo) | set(live)))
+    rebuilt = rebuild_minutes(hist["contracts"], history, start, sorted(set(todo) | set(live)))
     ok, n_cmp, dev = overlap_check(rebuilt, live, settings.stock_oi_backfill_tolerance_pct)
+    if ok:      # and the history as it came is of the same size: not lots for shares
+        raw = rebuild_minutes(hist["contracts"], hist["history"], start, sorted(live))
+        ok, n_cmp, dev_raw = overlap_check(raw, live, _RAW_TOLERANCE)
+        dev = dev if ok else dev_raw
     if not ok:
         logger.warning(
             "stock-OI backfill %s: rebuilt totals do not match live snapshots "

@@ -144,6 +144,35 @@ def test_a_contract_without_a_trade_has_the_oi_of_the_newest_reading(fake_repo, 
     assert src.at_once == 2         # 8 would halve the speed of the live pass
 
 
+def test_the_oi_after_the_last_trade_is_the_live_one(fake_repo, monkeypatch):
+    """HBLENGINE, 31 Dec 2026: one trade in a contract, the history says 0 at that minute and
+    nothing after it, the live OI is 700. The rebuilt total was 1.08 % low and was refused."""
+    from app.db import repository as repo
+
+    class Src(FakeSource):
+        def __init__(self, scale=1.0):
+            super().__init__(scale)
+
+        async def fetch_stock_option_oi_history(self, *a, **k):
+            h = await super().fetch_stock_option_oi_history(*a, **k)
+            return {**h, "history": {"1": [(M(9, 17), 100.0 * self.scale)], "2": [(M(10, 5), 200.0 * self.scale)]}}
+
+    now = '{"1500": [107, 250, 1, 1], "1520": [50, 10, 1, 1]}'
+
+    async def load_day(sym, day, expiries=None):
+        return [{**_row(10, m, 157.0, 210.0), "strikes": now} for m in range(3, 8)]
+
+    monkeypatch.setattr(repo, "load_stock_option_oi_day", load_day)
+    at = IST.localize(datetime(2026, 12, 10, 10, 8))
+    assert asyncio.run(bf.backfill_symbol(Src(), "RELIANCE", DAY, at)) == 48
+    got = {k.strftime("%H:%M"): v for k, v in fake_repo.items()}
+    assert [got[t]["call_oi"] for t in ("09:16", "09:17", "09:18", "10:02")] == [150, 150, 157, 157]
+    assert got["10:02"]["put_oi"] == 210        # traded 2 minutes ago: the history stands
+    fake_repo.clear()
+    bf.reset()                                  # lots instead of shares do not slip through
+    assert asyncio.run(bf.backfill_symbol(Src(scale=1 / 250), "RELIANCE", DAY, at)) == 0 and not fake_repo
+
+
 def test_the_log_names_the_contracts_that_do_not_match(fake_repo, caplog):
     with caplog.at_level("WARNING"):
         asyncio.run(bf.backfill_symbol(FakeSource(scale=3.0), "RELIANCE", DAY, NOW_LIVE))
