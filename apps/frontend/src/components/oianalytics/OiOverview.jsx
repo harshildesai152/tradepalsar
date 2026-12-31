@@ -120,7 +120,7 @@ const SectorCard = ({ s }) => <Card k="sec" title="Sector" chg={s.change} value=
 
 function Session({ s }) {
   const [ref, mw] = useBox(), vh = useWindowHeight();
-  const [at, setAt] = useState(null);  // reading under the pointer: { i, x, id of the chart }
+  const [at, setAt] = useState(null);  // reading under the pointer: { i, x }, the same one for both charts
   const [off, setOff] = useState({});  // lines the user switched off
   const rows = s.points, prev = s.prevClose, last = rows[rows.length - 1];
   const hasFut = rows.some((r) => r.fut != null);
@@ -159,12 +159,12 @@ function Session({ s }) {
   const rule = s.phaseRule;
 
   /* ----- pointer ----- */
-  const move = (e, id) => {
+  const move = (e) => {
     const px = e.clientX - e.currentTarget.ownerSVGElement.getBoundingClientRect().left;
     const m = x0 + ((px - left) / pw) * (x1 - x0);
     let i = 0;
     for (let k = 1; k < dots.length; k++) if (Math.abs(dots[k].m - m) < Math.abs(dots[i].m - m)) i = k;
-    setAt({ i, x: px, id });
+    setAt({ i, x: px });
   };
   const hr = at && dots[Math.min(at.i, dots.length - 1)];
   const hb = hr && (blocks.find((b) => hr.m > b.a && hr.m <= b.b) || (hr.m === blocks[0]?.a ? blocks[0] : null));
@@ -200,7 +200,6 @@ function Session({ s }) {
               </figcaption>
               <div className="s4-plot">
                 <svg width={W} height={TOP + h + 24} role="img" aria-label={`${c.title}, change in % from 09:15 to ${hhmm(last.m)}: ${c.on.map(nameOf).join(", ")}`}>
-                  {hb && <rect x={xs(hb.a)} y={TOP} width={xs(hb.b) - xs(hb.a)} height={h} fill="var(--so-ink)" fillOpacity="0.045" />}
                   {times.map((m) => <text key={m} x={xs(m)} y={TOP + h + 20} textAnchor="middle" className="s4-tick">{hhmm(m)}</text>)}
                   {Array.from({ length: c.ax.n + 1 }, (_, i) => c.ax.lo + i * c.ax.step).map((v) => (
                     <text key={v} x={left - 9} y={c.y(v) + 4} textAnchor="end" className="s4-tick">{Math.abs(v) < 1e-9 ? "0%" : `${v > 0 ? "+" : ""}${Number(v.toFixed(2))}%`}</text>
@@ -217,26 +216,27 @@ function Session({ s }) {
                       {c.on.map((k) => pct(hr, k) != null && <circle key={k} cx={xs(hr.m)} cy={c.yOf(hr, k)} r="4.5" fill={LINES[k].color} stroke="var(--so-card)" strokeWidth="2" />)}
                     </g>
                   )}
-                  <rect x={left} y={0} width={pw + right} height={TOP + h} fill="transparent" style={{ touchAction: "pan-y" }} onPointerMove={(e) => move(e, c.id)} onPointerDown={(e) => move(e, c.id)} />
+                  <rect x={left} y={0} width={pw + right} height={TOP + h} fill="transparent" style={{ touchAction: "pan-y" }} onPointerMove={move} onPointerDown={move} />
                 </svg>
 
-                {hr && at.id === c.id && (
-                  <div className="oic-tooltip s4-tip num" style={narrow // on a phone below the chart, so that it covers neither the lines nor the finger
-                    ? { left: 0, right: 0, width: "auto", top: TOP + h + 26 }
+                {/* Pointing at either chart opens both: the prices on this one, the OI on that one, side by side in time */}
+                {hr && (
+                  <div className={`oic-tooltip s4-tip num${narrow ? " s" : ""}`} style={narrow // on a phone below the chart, so that it covers neither the lines nor the finger
+                    ? { top: TOP + h + 25, "--n": c.keys.length }
                     : { left: at.x, top: 0, transform: `translateX(${at.x > W / 2 ? "calc(-100% - 16px)" : "16px"})` }}>
-                    <div className="s4-tt"><b>{hhmm(hr.m)}</b>{hb && <Badge k={hb.phase} />}</div>
-                    {charts.flatMap((q) => q.keys).map((k) => {
-                      const r = seen(k), oi = k === "put" || k === "call";
+                    <div className="s4-tt"><b>{hhmm(hr.m)}</b>{c.id === "oi" && hb && <Badge k={hb.phase} />}</div>
+                    {c.keys.map((k) => {
+                      const r = seen(k), oi = c.id === "oi";
                       return (
                         <div className="s4-g" key={k}>
                           <i style={{ background: LINES[k].color }} />
-                          <span>{nameOf(k)}</span>
+                          <span>{narrow && k === "sec" ? sector.name : nameOf(k)}</span>
                           <b>{k === "sec" ? "" : r[k] == null ? "n/a" : oi ? fmtOI(r[k]) : fmtPx(r[k])}</b>
                           <Chg v={pct(r, k)} side={oi ? k : null} />
                         </div>
                       );
                     })}
-                    {["price", hasFut && "fut"].filter((k) => k && seen(k) !== hr).map((k) => <p key={k}>{nameOf(k)} as of {hhmm(seen(k).m)}</p>)}
+                    {c.keys.filter((k) => seen(k) !== hr).map((k) => <p key={k}>{nameOf(k)} as of {hhmm(seen(k).m)}</p>)}
                   </div>
                 )}
               </div>

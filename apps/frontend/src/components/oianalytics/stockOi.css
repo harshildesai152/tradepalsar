@@ -468,6 +468,17 @@
 .s4-tip em { font-style: normal; font-weight: 700; color: var(--so-mute); }
 .s4-tip em.put { color: var(--so-put-text); }
 .s4-tip em.call { color: var(--so-call-text); }
+/* on a phone: one column per line of the chart, low enough to leave the next chart free */
+.s4-tip.s { left: 0; right: 0; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 0 10px; width: auto; padding: 5px 12px 6px; }
+.s4-tip.s .s4-tt, .s4-tip.s > p { grid-column: 1 / -1; margin: 0; }
+.s4-tip.s .s4-tt { min-height: 18px; }
+.s4-tip.s .s4-tt b { font-size: 14px; line-height: 18px; }
+.s4-tip.s .s4-badge { padding: 0 9px; }
+.s4-tip.s .s4-g { grid-template-columns: 8px minmax(0, 1fr); gap: 0 6px; align-content: start; line-height: 16px; }
+.s4-tip.s .s4-g i { width: 8px; height: 8px; }
+.s4-tip.s .s4-g span { overflow: hidden; text-overflow: ellipsis; }
+.s4-tip.s .s4-g b, .s4-tip.s .s4-g em { grid-column: 2; text-align: left; }
+.s4-tip.s .s4-g b:empty { display: none; }
 
 /* time in each phase */
 .s4-time header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 20px; }
