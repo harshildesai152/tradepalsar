@@ -286,8 +286,8 @@ class AngelOneDataSource:
         self._scrip_no = 0                      # counts the contract files read so far
         self._stk_opt_no = 0                    # the file _stk_opt_chains was made from
         self._stk_opt_healed_at: float | None = None
-        # stock option token -> time of its newest quote, when it had no trade that day
-        self._stk_opt_idle: dict[str, datetime] = {}
+        # stock option token -> (time, OI) of its newest quote, when it had no trade that day
+        self._stk_opt_idle: dict[str, tuple[datetime, float]] = {}
         self._scrip_refused_at: float | None = None   # when Angel last refused the file
         self._scrip_lock = asyncio.Lock()
         self.contracts_missing = False                # running on the saved stock list, see use_saved_instruments
@@ -1519,7 +1519,7 @@ class AngelOneDataSource:
                     if tok in tok_meta:
                         quotes[tok] = q
                         if q.get("tradeVolume") == 0:
-                            self._stk_opt_idle[tok] = now
+                            self._stk_opt_idle[tok] = (now, float(q.get("opnInterest") or 0))
                         else:
                             self._stk_opt_idle.pop(tok, None)
             except Exception as exc:  # one bad batch must not sink the sweep
@@ -1546,6 +1546,50 @@ class AngelOneDataSource:
             if own_list and not failed_batches and len(all_dropped) > 5:
                 await self._read_contract_file_again()
         return result
+
+    async def _oi_minutes(self, symbol: str, tok: str, day, frm: str, to: str) -> list[tuple[int, float]]:
+        """One getOIData call: [(minute, OI)] of one stock option on `day`, [] when it had no trade."""
+        resp = await self._general_pool.execute(
+            "getOIData",
+            lambda c: c.getOIData({
+                "exchange": "NFO", "symboltoken": tok,
+                "interval": "ONE_MINUTE", "fromdate": frm, "todate": to,
+            }),
+        )
+        if isinstance(resp, dict) and resp.get("errorcode") == "AB1012":    # no rows
+            return []
+        if not isinstance(resp, dict) or resp.get("status") is False:
+            raise RuntimeError(f"getOIData failed for {symbol} {tok}: {resp!r:.200}")
+        pts = []
+        for d in resp.get("data") or []:
+            t = datetime.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
+            t = t.astimezone(IST) if t.tzinfo else IST.localize(t)
+            if t.date() == day and d.get("oi") is not None:
+                pts.append((t.hour * 60 + t.minute, float(d["oi"])))
+        return sorted(pts)
+
+    async def stock_option_open_oi(self, symbol: str, tokens: list[str], now) -> dict[str, float]:
+        """token -> the OI a stock option opened today with, which is its previous close.
+
+        Without a trade today that is the OI of its newest quote; otherwise the first row of
+        today's history (the OI before that minute's trades are counted). A contract about
+        which neither is known yet is left out.
+        """
+        day, out = now.date(), {}
+        for tok in tokens:
+            seen, oi = self._stk_opt_idle.get(tok, (None, 0.0))
+            if seen is not None and seen.date() == day:
+                out[tok] = oi
+                continue
+            pts = await self._oi_minutes(symbol, tok, day, f"{day.isoformat()} 09:15", f"{day.isoformat()} {now:%H:%M}")
+            if pts:
+                out[tok] = pts[0][1]
+        return out
+
+    async def stock_option_chains(self) -> tuple[int, dict[str, dict]]:
+        """(number of the contract file, symbol -> {expiry, rows}) the stock OI is read with."""
+        await self._ensure_stock_option_index()
+        return self._stk_opt_no, self._stk_opt_chains or {}
 
     async def fetch_stock_option_oi_history(self, symbol: str, day, to_minute: int, at_once: int = 8) -> dict | None:
         """Per-minute OI history of one stock's FULL nearest-expiry chain, today.
@@ -1580,27 +1624,10 @@ class AngelOneDataSource:
 
         async def _one(tok: str) -> None:
             async with room:
-                resp = await self._general_pool.execute(
-                    "getOIData",
-                    lambda c: c.getOIData({
-                        "exchange": "NFO", "symboltoken": tok,
-                        "interval": "ONE_MINUTE", "fromdate": frm, "todate": to,
-                    }),
-                )
-            if isinstance(resp, dict) and resp.get("errorcode") == "AB1012":    # no rows
-                return
-            if not isinstance(resp, dict) or resp.get("status") is False:
-                raise RuntimeError(f"getOIData failed for {symbol} {tok}: {resp!r:.200}")
-            pts = []
-            for d in resp.get("data") or []:
-                t = _dt.fromisoformat(str(d.get("time")).replace("Z", "+00:00"))
-                t = t.astimezone(IST) if t.tzinfo else IST.localize(t)
-                if t.date() == day and d.get("oi") is not None:
-                    pts.append((t.hour * 60 + t.minute, float(d["oi"])))
-            history[tok] = sorted(pts)
+                history[tok] = await self._oi_minutes(symbol, tok, day, frm, to)
 
         def _idle(tok: str) -> bool:
-            seen = self._stk_opt_idle.get(tok)      # only a quote about as new as the minutes asked for
+            seen = self._stk_opt_idle.get(tok, (None,))[0]  # only a quote about as new as the minutes asked for
             return seen is not None and seen.date() == day and seen.hour * 60 + seen.minute >= to_minute - 10
 
         idle = {t for t in history if _idle(t)}

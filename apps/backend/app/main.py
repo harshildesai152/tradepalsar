@@ -2005,7 +2005,10 @@ async def _consume_feed(app: FastAPI) -> None:
             """Every 5 minutes: whatever stock has a quarter of an hour without a reading today
             (a pass that left it out, a restart) is rebuilt from the exchange's OI history,
             whether someone opened it or not. See stock_oi_backfill."""
+            from app.data.angel_pool import angel_budget_share as _share
+            from app.data.angel_pool import angel_priority as _prio_g
             from app.services import stock_oi_backfill as _bf_d
+            from app.services import stock_oi_rollover as _roll
 
             await asyncio.sleep(300)    # one pass first: it tells which contracts traded at all
             while True:
@@ -2020,6 +2023,11 @@ async def _consume_feed(app: FastAPI) -> None:
                             logger.info("stock-OI: %d stocks have gaps today; filling them from the OI history", n)
                     except Exception:
                         logger.exception("stock-OI: looking for the day's gaps failed")
+                    try:
+                        with _share("stock_oi", settings.stock_oi_budget_share), _prio_g(5):
+                            await _roll.complete_close_strikes(source, now)
+                    except Exception:
+                        logger.exception("stock-OI: completing the previous close failed")
                 await asyncio.sleep(300)
 
         app.state.tasks.append(asyncio.create_task(refresh_stock_option_oi()))

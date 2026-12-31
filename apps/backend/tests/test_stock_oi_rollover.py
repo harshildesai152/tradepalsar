@@ -147,3 +147,100 @@ def test_bhavcopy_job_reads_the_stored_closes_as_the_database_returns_them(tmp_p
     env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/t.db", "PYTHONPATH": os.getcwd()}
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
     assert out.returncode == 0, out.stderr[-2000:]
+
+
+# --- strikes the exchange added during the session (Dec 31 2026: CUPID) ------
+def _strikes_run(monkeypatch, opened, base_day=date(2026, 12, 30), times=1):
+    """CUPID's stored close knows strike 240; today's chain has 200 and 220 as well."""
+    from app.db import repository as repo
+
+    rows = [{"token": f"{k}{s}", "strike": float(k), "type": s} for k in (200, 220, 240) for s in ("CE", "PE")]
+    known = {"240": [500.0, 300.0, 1.0, 1.0]}
+    asked, saved = [], {}
+
+    class Source:
+        async def stock_option_chains(self):
+            return 7, {"CUPID": {"expiry": "25JAN2027", "rows": rows}, "NEW": {"expiry": "25JAN2027", "rows": rows}}
+
+        async def stock_option_open_oi(self, sym, tokens, now):
+            asked.append((sym, tokens))
+            if isinstance(opened, Exception):
+                raise opened
+            return {t: v for t, v in opened.items() if t in tokens}
+
+    async def closes(before=None):
+        assert before == date(2026, 12, 31)
+        return {"CUPID": {"trade_date": base_day, "expiry": date(2027, 1, 25), "strikes": known}}
+
+    async def add(sym, day, strikes):
+        saved.setdefault((sym, day), {}).update(strikes)
+        known.update({k: [*v, None, None] for k, v in strikes.items()})
+
+    monkeypatch.setattr(repo, "load_stock_option_oi_baselines", closes)
+    monkeypatch.setattr(repo, "add_close_strikes", add)
+    monkeypatch.setattr(roll, "_strikes_done", None)
+    left = [asyncio.run(roll.complete_close_strikes(Source(), _at(date(2026, 12, 31), 9, 22 + 5 * i))) for i in range(times)]
+    return left, asked, saved
+
+
+def test_strikes_added_during_the_last_session_join_its_close(monkeypatch):
+    opened = {"200CE": 0.0, "200PE": 5_000_000.0, "220CE": 10.0, "220PE": 20.0}
+    left, asked, saved = _strikes_run(monkeypatch, opened, times=2)
+    assert saved == {("CUPID", date(2026, 12, 30)): {"200": [0.0, 5_000_000.0], "220": [10.0, 20.0]}}
+    assert left == [0, 0] and asked == [("CUPID", ["200CE", "200PE", "220CE", "220PE"])]   # 240 is known; asked once
+
+
+def test_a_strike_is_added_only_when_both_its_contracts_are_known(monkeypatch):
+    left, asked, saved = _strikes_run(monkeypatch, {"200CE": 1.0, "200PE": 2.0, "220CE": 3.0}, times=2)
+    assert list(saved.values()) == [{"200": [1.0, 2.0]}] and left == [1, 1]
+    assert asked[1] == ("CUPID", ["220CE", "220PE"])                        # looked at again for the other one
+    left, _, saved = _strikes_run(monkeypatch, RuntimeError("refused"))
+    assert left == [1] and not saved
+    left, asked, saved = _strikes_run(monkeypatch, {}, base_day=date(2026, 12, 29))     # an older close: not this job's
+    assert left == [0] and not asked and not saved
+
+
+def test_what_a_contract_opened_with():
+    from app.data.angel_one import AngelOneDataSource
+
+    src, asked = AngelOneDataSource(), []
+    now = _at(date(2026, 12, 31), 12, 30)
+    src._stk_opt_idle = {"idle": (now, 700.0), "old": (_at(date(2026, 12, 30), 16, 0), 1.0)}
+
+    async def minutes(sym, tok, day, frm, to):
+        asked.append((tok, frm, to))
+        return {"traded": [(555, 40.0), (600, 90.0)], "old": [(560, 5.0)]}.get(tok, [])
+
+    src._oi_minutes = minutes
+    got = asyncio.run(src.stock_option_open_oi("CUPID", ["idle", "traded", "old", "unknown"], now))
+    assert got == {"idle": 700.0, "traded": 40.0, "old": 5.0}
+    assert asked[0] == ("traded", "2026-12-31 09:15", "2026-12-31 12:30") and len(asked) == 3
+
+
+def test_added_strikes_in_the_database(tmp_path):
+    import os
+    import subprocess
+
+    code = (
+        "import asyncio\n"
+        "from datetime import date\n"
+        "from app.db.session import init_models\n"
+        "from app.db import repository as repo\n"
+        "from app.engine.stock_oi_calc import side_total\n"
+        "from app.services.stock_oi_ingest import parse_strikes\n"
+        "D = date(2026, 12, 30)\n"
+        "async def main():\n"
+        "    await init_models()\n"
+        "    r = {'call_oi': 5, 'put_oi': 3, 'strikes': {'240': [5, 3, 1, 2]}, 'expiry': date(2027, 1, 25)}\n"
+        "    await repo.save_stock_option_oi_baseline({'CUPID': r}, trade_date=D)\n"
+        "    await repo.add_close_strikes('CUPID', D, {'200': [0.0, 50.0], '240': [9.0, 9.0]})\n"
+        "    await repo.add_close_strikes('TCS', D, {'200': [0.0, 50.0]})\n"
+        "    b = await repo.load_stock_option_oi_baselines(before=date(2026, 12, 31))\n"
+        "    assert list(b) == ['CUPID'] and (b['CUPID']['call_oi'], b['CUPID']['put_oi']) == (5, 53), b\n"
+        "    s = parse_strikes(b['CUPID']['strikes'])\n"
+        "    assert s == {'240': [5, 3, 1, 2], '200': [0, 50, None, None]} and side_total(s, 'put') == 53, s\n"
+        "asyncio.run(main())\n"
+    )
+    env = {**os.environ, "DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/t.db", "PYTHONPATH": os.getcwd()}
+    out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert out.returncode == 0, out.stderr[-2000:]

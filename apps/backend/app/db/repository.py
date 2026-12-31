@@ -2404,6 +2404,25 @@ async def save_stock_option_oi_baseline(data: dict[str, dict], trade_date: date 
     return len(data)
 
 
+async def add_close_strikes(symbol: str, trade_date: date, strikes: dict[str, list[float]]) -> None:
+    """Add strikes ({strike_key: [call OI, put OI]}) to a stored close. One it has stays as it is."""
+    from app.services.stock_oi_ingest import parse_strikes, strikes_json
+
+    m = models.StockOptionOIBaseline
+    async with get_sessionmaker()() as session:
+        row = (await session.execute(
+            select(m).where(m.symbol == symbol, m.trade_date == trade_date).with_for_update()
+        )).scalar_one_or_none()
+        if row is None:
+            return
+        have = parse_strikes(row.strikes)
+        new = {k: [v[0], v[1], None, None] for k, v in strikes.items() if k not in have}
+        row.strikes = strikes_json({**have, **new})
+        row.call_oi = float(row.call_oi or 0) + sum(v[0] for v in new.values())
+        row.put_oi = float(row.put_oi or 0) + sum(v[1] for v in new.values())
+        await session.commit()
+
+
 async def stock_oi_baseline_expiries(trade_date: date) -> dict[str, date | None]:
     """{symbol: expiry of the closing OI stored for one session}."""
     m = models.StockOptionOIBaseline

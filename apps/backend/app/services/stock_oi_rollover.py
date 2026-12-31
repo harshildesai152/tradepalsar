@@ -14,6 +14,12 @@ change between the close and the next open, so the reading is that session's clo
 
 Nothing is estimated: a stock whose chain comes back incomplete is not stored (and tried
 again), and the page keeps saying that its previous close is not available.
+
+Strikes (Dec 31 2026): the contract file of a day lists the strikes of that morning. Strikes
+the exchange adds during the session (CUPID fell 23 % on its first F&O day) are not in our
+closing pass, and the next day their whole OI looked like a build-up: CUPID opened with PUT OI
++122 % and lifted FMCG to the top of the sectors. `complete_close_strikes` adds them to the
+stored close, from what those contracts opened with.
 """
 from __future__ import annotations
 
@@ -88,3 +94,56 @@ async def store_missing_closes(source, now: datetime | None = None) -> dict:
         day, saved, len(missing),
     )
     return {"day": day, "missing": len(missing), "saved": saved}
+
+
+_strikes_done: tuple | None = None     # (day, number of the contract file) with nothing left to add
+
+
+async def complete_close_strikes(source, now: datetime | None = None) -> int:
+    """During a session: add to each stock's previous close the strikes of today's chain it
+    does not have, with the OI they opened with. Returns the stocks still incomplete."""
+    global _strikes_done
+    from app.db import repository as repo
+    from app.services.stock_oi_ingest import parse_strikes, strike_key
+
+    now = (now or datetime.now(IST)).astimezone(IST)
+    if not hasattr(source, "stock_option_open_oi"):
+        return 0
+    no, chains = await source.stock_option_chains()
+    if _strikes_done == (now.date(), no):
+        return 0
+    close_day = previous_session(now.date())
+    closes = await repo.load_stock_option_oi_baselines(before=now.date())
+    todo: dict[str, list[dict]] = {}
+    for sym, chain in chains.items():
+        base = closes.get(sym)
+        if (not base or base["trade_date"] != close_day
+                or stocks_without_close({sym: chain}, {sym: base["expiry"]})):
+            continue        # no close of this expiry at all: store_missing_closes
+        known = parse_strikes(base["strikes"])
+        if lacking := [r for r in chain.get("rows") or [] if strike_key(r["strike"]) not in known]:
+            todo[sym] = lacking
+    left = 0
+    for sym, rows in todo.items():
+        try:
+            oi = await source.stock_option_open_oi(sym, [str(r["token"]) for r in rows], now)
+        except Exception as exc:
+            logger.warning("stock-OI: opening OI of the added strikes of %s not read: %r", sym, exc)
+            left += 1
+            continue
+        add: dict[str, list] = {}
+        for r in rows:
+            add.setdefault(strike_key(r["strike"]), [None, None])[0 if r["type"] == "CE" else 1] = oi.get(str(r["token"]))
+        whole = {k: v for k, v in add.items() if None not in v}
+        left += len(whole) < len(add)
+        if whole:
+            await repo.add_close_strikes(sym, close_day, whole)
+            call, put = (sum(v[i] for v in whole.values()) for i in (0, 1))
+            if call or put:
+                logger.info("stock-OI: previous close of %s: %d strikes added, call OI +%.0f, put OI +%.0f",
+                            sym, len(whole), call, put)
+    if todo:
+        logger.info("stock-OI: strikes missing in the previous close: %d stocks, %d still incomplete", len(todo), left)
+    if not left:
+        _strikes_done = (now.date(), no)
+    return left

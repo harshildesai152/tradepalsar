@@ -173,6 +173,25 @@ def test_the_oi_after_the_last_trade_is_the_live_one(fake_repo, monkeypatch):
     assert asyncio.run(bf.backfill_symbol(Src(scale=1 / 250), "RELIANCE", DAY, at)) == 0 and not fake_repo
 
 
+def test_a_strike_our_close_does_not_know_starts_with_what_it_opened_with(fake_repo, monkeypatch):
+    from app.db import repository as repo
+
+    class Src(FakeSource):
+        async def fetch_stock_option_oi_history(self, *a, **k):
+            h = await super().fetch_stock_option_oi_history(*a, **k)
+            return {**h, "contracts": [*CONTRACTS, {"token": "5", "strike": 1540.0, "type": "PE"}],
+                    "history": {**h["history"], "5": [(M(9, 18), 900.0)]}}
+
+    now = '{"1500": [100, 220, 1, 1], "1520": [50, 10, 1, 1], "1540": [0, 910, 1, 1]}'
+
+    async def load_day(sym, day, expiries=None):
+        return [{**_row(9, m, 150.0, 1140.0), "strikes": now} for m in (18, 19)]
+
+    monkeypatch.setattr(repo, "load_stock_option_oi_day", load_day)
+    assert asyncio.run(bf.backfill_symbol(Src(), "RELIANCE", DAY, NOW_LIVE)) == 3
+    assert [r["put_oi"] for r in fake_repo.values()] == [1110.0, 1110.0, 1130.0]
+
+
 def test_the_log_names_the_contracts_that_do_not_match(fake_repo, caplog):
     with caplog.at_level("WARNING"):
         asyncio.run(bf.backfill_symbol(FakeSource(scale=3.0), "RELIANCE", DAY, NOW_LIVE))
@@ -369,7 +388,7 @@ def _rows(tok, n):
 def test_contracts_are_asked_together_and_the_ones_without_a_trade_not_at_all():
     src = _source(_rows)
     at = IST.localize(datetime(2026, 12, 10, 12, 36))
-    src._stk_opt_idle = {"1": at, "2": at, "3": at.replace(hour=9), "4": at.replace(day=9)}
+    src._stk_opt_idle = {"1": (at, 5.0), "2": (at, 0.0), "3": (at.replace(hour=9), 1.0), "4": (at.replace(day=9), 1.0)}
     got = asyncio.run(src.fetch_stock_option_oi_history("TCS", DAY, M(12, 37)))
     assert len(got["contracts"]) == 40 and set(src.asked) == {str(i) for i in range(40)} - {"1", "2"}
     assert got["history"]["0"] == [(M(9, 20), 10.0)] and got["history"]["1"] == [] and got["idle"] == {"1", "2"}

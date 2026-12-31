@@ -163,7 +163,9 @@ async def backfill_symbol(source, symbol: str, day: date | None = None, now: dat
         past = [p for p in hist["history"].get(c["token"]) or [] if p[0] <= newest]
         if c["token"] in hist.get("idle", ()):
             start.setdefault(k, [0.0, 0.0])[side] = now_oi[k][side]
-        elif past and past[-1][0] <= newest - _COUNTED:
+        elif past and k not in prev:    # a strike our close does not know (complete_close_strikes)
+            start.setdefault(k, [0.0, 0.0])[side] = past[0][1]
+        if past and past[-1][0] <= newest - _COUNTED:
             history[c["token"]] = [*past, (past[-1][0] + 1, float(now_oi[k][side] or 0))]
     live = {_minute(r["bucket"]): (r["call_oi"], r["put_oi"]) for r in rows}
     rebuilt = rebuild_minutes(hist["contracts"], history, start, sorted(set(todo) | set(live)))
