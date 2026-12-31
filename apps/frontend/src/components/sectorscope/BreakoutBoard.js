@@ -94,12 +94,6 @@ function lastSessionLabel(tradeDate, now) {
   });
 }
 
-const CHIP_TONE = {
-  live: ["border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400", "bg-emerald-500 animate-pulse"],
-  warn: ["border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400", "bg-amber-500 animate-pulse"],
-  idle: ["border-border bg-secondary text-muted-foreground", "bg-muted-foreground/50"],
-};
-
 function fmtPrice(v) {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "—";
   return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -119,13 +113,6 @@ function fmtRange(v) {
 function displayName(e) {
   const n = (e.name || "").trim();
   return n && n.toUpperCase() !== e.symbol.toUpperCase() ? n : null;
-}
-
-function fmtUpdated(iso) {
-  if (!iso) return null;
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true }).toUpperCase();
 }
 
 const eventKey = (e) => `${e.kind}-${e.symbol}`;
@@ -207,10 +194,13 @@ function SpMeter({ value, kind }) {
   );
 }
 
-function StatShell({ label, children }) {
+function StatShell({ label, note, children }) {
   return (
     <div className="flex min-w-0 flex-col rounded-2xl border border-border bg-card px-4 py-3 shadow-sm">
-      <div className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">{label}</div>
+      <div className="flex items-center justify-between gap-2 text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+        {label}
+        {note}
+      </div>
       <div className="mt-2 flex flex-1 items-center">{children}</div>
     </div>
   );
@@ -416,10 +406,17 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
       ? "text-emerald-600 dark:text-emerald-400"
       : "text-rose-600 dark:text-rose-400";
   const modeTint = isAll ? "bg-indigo-500/10" : mode === "BO" ? "bg-emerald-500/10" : "bg-rose-500/10";
-  // The time of the prices themselves, not of the server's last calculation.
-  const updated = fmtUpdated(sectors.board ? sectors.board.as_of : sectors.updated_at);
-  const [chipClass, dotClass] = CHIP_TONE[status.tone];
   const lastSession = lastSessionLabel(tradeDate, now);
+  // Nothing while the board is live. Late or missing prices and an earlier session are said in
+  // the first card, where it moves nothing. (No answer from the server: the banner above.)
+  const note = lastSession ? (
+    <span className="whitespace-nowrap font-bold normal-case tracking-normal"><span className="xl:hidden 2xl:inline">Last session · </span>{lastSession}</span>
+  ) : status.tone === "warn" && !failed ? (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap font-bold normal-case tracking-normal text-amber-700 dark:text-amber-400">
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-500" />
+      {status.label}
+    </span>
+  ) : null;
   const none = !tracked ? "Waiting for data" : lastSession ? "None in this session" : "None yet today";
   const empty = emptyBoard(sectors.board, {
     tracked, failed, now, plural: isAll ? "events" : `${label.toLowerCase()}s`,
@@ -428,34 +425,13 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
     window.open(`/sectorscope/charts?symbols=${encodeURIComponent(e.symbol)}&sector=${encodeURIComponent(e.sector)}`, "_blank");
 
   return (
-    <div className="space-y-5">
-      {/* Title row */}
-      <div>
-        <div className="flex items-center gap-2">
-          <h2 className="text-lg font-black tracking-tight text-foreground">1H SP Breakout Board</h2>
-          <span
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-black uppercase tracking-wider",
-              chipClass
-            )}
-          >
-            <span className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
-            {status.label}
-          </span>
-          {lastSession && <span className="text-xs font-bold text-muted-foreground">Last session · {lastSession}</span>}
-        </div>
-        <p className="mt-1 text-xs font-medium text-muted-foreground">
-          Stocks whose 1-minute close crossed the 09:15–10:15 zone {isAll ? "high or low" : mode === "BO" ? "high" : "low"} between 10:15 and 11:15 AM.{" "}
-          Ranked by time of appearance (1 = first); same minute, the smaller zone range % ranks first.
-        </p>
-      </div>
-
+    <div className="space-y-4 xl:space-y-5">
       {/* Summary cards. Every card that names a stock shows its logo, and
           every sector is the same coloured tag the table uses, so the strip
           can be read at a glance instead of parsed as text. The two cards
           that name a stock open its chart, like the rows do. */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatShell label={isAll ? "Total Events" : `Total ${label}s`}>
+        <StatShell label={isAll ? "Total Events" : `Total ${label}s`} note={note}>
           <StatBody
             badge={
               <div className={cn("flex h-8 w-8 shrink-0 items-center justify-center rounded-full", modeTint)}>
@@ -693,8 +669,8 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
           </div>
         ) : (
           <>
-            {/* Desktop table */}
-            <div className="hidden overflow-x-auto md:block">
+            {/* Desktop table. The last row ends at the card's edge, so it is cut to the round corners. */}
+            <div className="hidden overflow-x-auto rounded-b-2xl md:block">
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-border bg-secondary/40 text-[10px] font-black uppercase tracking-widest text-muted-foreground">
@@ -827,7 +803,7 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
                   key={key}
                   onClick={() => openChart(e)}
                   className={cn(
-                    "flex w-full items-center gap-3 px-4 py-3 text-left active:bg-secondary/40",
+                    "flex w-full items-center gap-3 px-4 py-3 text-left last:rounded-b-2xl active:bg-secondary/40",
                     fresh && "animate-in fade-in slide-in-from-top-1 duration-500",
                     fresh && (e.kind === "BO" ? "bg-emerald-500/[0.07]" : "bg-rose-500/[0.07]")
                   )}
@@ -859,13 +835,6 @@ export function BreakoutBoard({ sectors = {}, isLoading = false, status = { tone
               })}
             </div>
           </>
-        )}
-
-        {/* Footer */}
-        {updated && (
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3 text-[10px] font-black uppercase tracking-wider text-muted-foreground">
-            <span className="font-mono normal-case">Prices as of {updated} IST</span>
-          </div>
         )}
       </div>
     </div>
