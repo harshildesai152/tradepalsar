@@ -2516,7 +2516,6 @@ function Breadth() {
     <>
       <Title>Breadth and concentration</Title>
       {chips}
-      {!hasW && <div className="t-note is-warn" role="note">Stock weights were not provided, so every stock counts equally here.</div>}
 
       <div className="t-vk is-fine">
         {hasW && <Reading line={dir(cap)} tone={dir(cap)} title="Weighted by size" note="What the index shows" value={big(cap)} unit="sector" />}
