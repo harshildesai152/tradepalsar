@@ -606,33 +606,63 @@ const SectorView = memo(function SectorView({ mode, stocks, sectorChg, sectors, 
 
 function HowTo({ onClose }) {
   const C = useT();
-  // each entry: a marker in a fixed 76px slot, a bold title and one short line, so every card reads the same way
-  const item = (el, title, text) => (
-    <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0, padding: "12px 14px", borderRadius: 14, background: C.soft2, border: `1px solid ${C.line}` }}>
-      <span style={{ flex: "none", width: 76, display: "flex", justifyContent: "center" }}>{el}</span>
-      <span style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
-        <span style={{ fontSize: 13, fontWeight: 700, lineHeight: "18px", color: C.ink }}>{title}</span>
-        <span style={{ fontSize: 12, fontWeight: 500, lineHeight: "17px", color: C.mute }}>{text}</span>
-      </span>
-    </div>
+  // four equal panels of three rows; every row is a marker in a fixed 76px slot, a bold title and one short line
+  const panel = (title, rows) => (
+    <section style={{ minWidth: 0, borderRadius: 16, background: C.soft2, border: `1px solid ${C.line}`, padding: "12px 16px 6px" }}>
+      <h3 style={{ margin: 0, padding: "0 0 10px", fontSize: 12.5, fontWeight: 800, lineHeight: "18px", color: C.acc }}>{title}</h3>
+      {rows.map((r, i) => <div key={i} style={{ display: "flex", alignItems: "center", gap: 14, height: 58, borderTop: `1px solid ${C.line}` }}>{r}</div>)}
+    </section>
   );
-  const tag = (txt, color, bg) => <span style={{ display: "inline-flex", alignItems: "center", gap: 5, height: 28, padding: "0 10px", borderRadius: 999, fontSize: 12.5, fontWeight: 800, color, background: bg, whiteSpace: "nowrap" }}>{txt}</span>;
+  const row = (el, title, text) => (
+    <>
+      <span style={{ flex: "none", width: 76, display: "flex", justifyContent: "center" }}>{el}</span>
+      <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+        <span style={{ fontSize: 13, fontWeight: 700, lineHeight: "18px", color: C.ink }}>{title}</span>
+        <span style={{ fontSize: 12, fontWeight: 500, lineHeight: "16px", color: C.mute }}>{text}</span>
+      </span>
+    </>
+  );
+  const scale = (title, soft, full) => (
+    <span style={{ flex: 1, minWidth: 0 }}>
+      <span style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontSize: 12, fontWeight: 600, lineHeight: "18px", color: C.mute, marginBottom: 5 }}>
+        <span>0 weak</span><b style={{ fontSize: 13, fontWeight: 700, color: C.ink }}>{title}</b><span>100 strong</span>
+      </span>
+      <span style={{ display: "block", height: 8, borderRadius: 4, background: `linear-gradient(90deg,${soft},${full})` }} />
+    </span>
+  );
+  const lock = (
+    <span style={{ width: 32, height: 32, borderRadius: 10, display: "inline-flex", alignItems: "center", justifyContent: "center", background: C.card, color: C.acc }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2.5" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+    </span>
+  );
+  const time = <span style={{ display: "inline-flex", alignItems: "center", gap: 5, height: 28, padding: "0 10px", borderRadius: 999, fontSize: 12.5, fontWeight: 800, color: C.acc, background: C.card, whiteSpace: "nowrap" }}>10:05 <span style={{ color: C.g }}>●</span></span>;
+  const dot = <span style={{ width: 5, height: 5, borderRadius: "50%", background: C.mute }} />;
   return (
     <Card title="How to read this page" right={<Chip onClick={onClose} aria-label="Close guide">✕ Close</Chip>} style={{ marginBottom: 16 }}>
       <div style={{ fontSize: 13, lineHeight: "20px", color: C.mute, margin: "-4px 0 14px" }}>
-        <b style={{ color: C.ink, fontWeight: 700 }}>SP</b> shows how strong a stock is on its own side, from 0 to 100. Each column is a time in the first hour (09:15 to 10:15). Final values are <b style={{ color: C.ink, fontWeight: 700 }}>locked for the day</b>; only the % change and Advance / decline stay live until the market closes.
+        <b style={{ color: C.ink, fontWeight: 700 }}>SP</b> shows how strong a stock is on its own side. Each column is a time in the first hour, 09:15 to 10:15.
       </div>
-      {/* nine cards: 3 x 3, or one column where the card is narrow, so no row is left half empty */}
       <div className="sp-guide"><div className="sp-guide-grid">
-        {item(<Pill v={{ side: "L", sp: 78 }} on />, "Long stock", "Green: higher SP means stronger.")}
-        {item(<Pill v={{ side: "S", sp: 64 }} on />, "Short stock", "Red: higher SP means weaker.")}
-        {item(<DuoPill v={{ side: "L", sp: 62, L: 62, S: 38 }} on />, "Long + Short view", "The stock's own side is filled.")}
-        {item(<Pill v={{ side: "L", sp: 100 }} />, "Super bullish", "The strongest Long signal.")}
-        {item(<Pill v={{ side: "S", sp: 100 }} />, "Super bearish", "The strongest Short signal.")}
-        {item(tag(<>10:05 <span style={{ color: C.g }}>●</span></>, C.acc, C.card), "Live column", "Stocks are ranked by this time.")}
-        {item(<Pill v={{ side: "L", sp: 41, live: true }} />, "Forming now", "Dashed: still updating live.")}
-        {item(<Pill v={{ side: "L", sp: 41, stale: true }} />, "Waiting for price", "Faded: last known value.")}
-        {item(<Pill v={{ side: "L", sp: null }} />, "Not finished yet", "Dot: no value for this time yet.")}
+        {panel("SP score", [
+          scale("Long", C.gb, C.g),
+          scale("Short", C.rb, C.r),
+          row(lock, "Locked when final", "% change stays live."),
+        ])}
+        {panel("Colours", [
+          row(<Pill v={{ side: "L", sp: 78 }} on />, "Long stock", "Green values."),
+          row(<Pill v={{ side: "S", sp: 64 }} on />, "Short stock", "Red values."),
+          row(<DuoPill v={{ side: "L", sp: 62, L: 62, S: 38 }} on />, "Long + Short view", "The stock's own side is filled."),
+        ])}
+        {panel("Signals and ranking", [
+          row(<Pill v={{ side: "L", sp: 100 }} />, "Super bullish", "The strongest Long signal."),
+          row(<Pill v={{ side: "S", sp: 100 }} />, "Super bearish", "The strongest Short signal."),
+          row(time, "Live column", "Stocks are ranked by this time."),
+        ])}
+        {panel("Value status", [
+          row(<Pill v={{ side: "L", sp: 41, live: true }} />, "Forming now", "Dashed: still updating live."),
+          row(<Pill v={{ side: "L", sp: 41, stale: true }} />, "Waiting for price", "Faded: last known value."),
+          row(dot, "Not finished yet", "Dot: no value for this time yet."),
+        ])}
       </div></div>
     </Card>
   );
@@ -724,8 +754,9 @@ export function SpStructureBoard({ data, error, loading, updatedAt, theme = "lig
         .sp-root input::placeholder { color: ${C.mute} }
         .sp-row, .sp-row .sp-stick { background: ${C.card}; transition: background .12s }
         .sp-guide { container-type: inline-size }
-        .sp-guide-grid { display: grid; gap: 10px; grid-auto-rows: 1fr; grid-template-columns: minmax(0,1fr) }
-        @container (min-width: 780px) { .sp-guide-grid { grid-template-columns: repeat(3,minmax(0,1fr)) } }
+        .sp-guide-grid { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr) }
+        @container (min-width: 620px) { .sp-guide-grid { grid-template-columns: repeat(2,minmax(0,1fr)) } }
+        @container (min-width: 1200px) { .sp-guide-grid { grid-template-columns: repeat(4,minmax(0,1fr)) } }
         .sp-row { content-visibility: auto; contain-intrinsic-size: auto 49px }
         .sp-row:hover, .sp-row:hover .sp-stick { background: ${C.hov} }
       `}</style>
