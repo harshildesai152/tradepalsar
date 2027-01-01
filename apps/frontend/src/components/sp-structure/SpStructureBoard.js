@@ -606,10 +606,10 @@ const SectorView = memo(function SectorView({ mode, stocks, sectorChg, sectors, 
 
 function HowTo({ onClose }) {
   const C = useT();
-  // each entry: a marker in a fixed 64px slot, a bold title and one short line, so every card reads the same way
+  // each entry: a marker in a fixed 76px slot, a bold title and one short line, so every card reads the same way
   const item = (el, title, text) => (
     <div style={{ display: "flex", alignItems: "center", gap: 14, minWidth: 0, padding: "12px 14px", borderRadius: 14, background: C.soft2, border: `1px solid ${C.line}` }}>
-      <span style={{ flex: "none", width: 64, display: "flex", justifyContent: "center" }}>{el}</span>
+      <span style={{ flex: "none", width: 76, display: "flex", justifyContent: "center" }}>{el}</span>
       <span style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
         <span style={{ fontSize: 13, fontWeight: 700, lineHeight: "18px", color: C.ink }}>{title}</span>
         <span style={{ fontSize: 12, fontWeight: 500, lineHeight: "17px", color: C.mute }}>{text}</span>
@@ -620,19 +620,20 @@ function HowTo({ onClose }) {
   return (
     <Card title="How to read this page" right={<Chip onClick={onClose} aria-label="Close guide">✕ Close</Chip>} style={{ marginBottom: 16 }}>
       <div style={{ fontSize: 13, lineHeight: "20px", color: C.mute, margin: "-4px 0 14px" }}>
-        <b style={{ color: C.ink, fontWeight: 700 }}>LONG SP</b> = (Close − Low) ÷ (High − Low) × 100 and <b style={{ color: C.ink, fontWeight: 700 }}>SHORT SP</b> = (High − Close) ÷ (High − Low) × 100, rounded to whole numbers. Every column uses one candle from <b style={{ color: C.ink, fontWeight: 700 }}>09:15 up to that time</b> (09:35 = 09:15–09:35). Hover any value to see its Open, High, Low and Close. About a minute after each close the value is set from the official exchange candle and <b style={{ color: C.ink, fontWeight: 700 }}>locked for the day</b>; only the % change and Advance / decline stay live until the market closes.
+        <b style={{ color: C.ink, fontWeight: 700 }}>SP</b> shows how strong a stock is on its own side, from 0 to 100. Each column is a time in the first hour (09:15 to 10:15). Final values are <b style={{ color: C.ink, fontWeight: 700 }}>locked for the day</b>; only the % change and Advance / decline stay live until the market closes.
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(270px,1fr))", gap: 10 }}>
-        {item(<Pill v={{ side: "L", sp: 78 }} on />, "Long stock", "First candle closed up. Higher SP = closer to the high.")}
-        {item(<Pill v={{ side: "S", sp: 64 }} on />, "Short stock", "First candle closed down. Higher SP = closer to the low.")}
-        {item(<Pill v={{ side: "L", sp: 100 }} />, "Super bullish", "Closed at the high (Long 100 or Short 0, after rounding).")}
-        {item(<Pill v={{ side: "S", sp: 100 }} />, "Super bearish", "Closed at the low (Short 100 or Long 0, after rounding).")}
-        {item(<DuoPill v={{ side: "L", sp: 62, L: 62, S: 38 }} on />, "Both view", "LONG (green) and SHORT (red); the stock's own side is filled.")}
-        {item(<Pill v={{ side: "L", sp: 41, live: true }} />, "Forming now", "Dashed: the candle has not closed yet, value updates live.")}
-        {item(<Pill v={{ side: "L", sp: 41, stale: true }} />, "Waiting for price", "Faded: the candle closed but its last price has not arrived; shows the last known value.")}
-        {item(<Pill v={{ side: "L", sp: null }} />, "Not finished yet", "A dot means that candle has not closed.")}
-        {item(tag(<>10:05 <span style={{ color: C.g }}>●</span></>, C.acc, C.card), "Live column", "Ranking follows the latest finished candle.")}
-      </div>
+      {/* nine cards: 3 x 3, or one column where the card is narrow, so no row is left half empty */}
+      <div className="sp-guide"><div className="sp-guide-grid">
+        {item(<Pill v={{ side: "L", sp: 78 }} on />, "Long stock", "Green: higher SP means stronger.")}
+        {item(<Pill v={{ side: "S", sp: 64 }} on />, "Short stock", "Red: higher SP means weaker.")}
+        {item(<DuoPill v={{ side: "L", sp: 62, L: 62, S: 38 }} on />, "Long + Short view", "The stock's own side is filled.")}
+        {item(<Pill v={{ side: "L", sp: 100 }} />, "Super bullish", "The strongest Long signal.")}
+        {item(<Pill v={{ side: "S", sp: 100 }} />, "Super bearish", "The strongest Short signal.")}
+        {item(tag(<>10:05 <span style={{ color: C.g }}>●</span></>, C.acc, C.card), "Live column", "Stocks are ranked by this time.")}
+        {item(<Pill v={{ side: "L", sp: 41, live: true }} />, "Forming now", "Dashed: still updating live.")}
+        {item(<Pill v={{ side: "L", sp: 41, stale: true }} />, "Waiting for price", "Faded: last known value.")}
+        {item(<Pill v={{ side: "L", sp: null }} />, "Not finished yet", "Dot: no value for this time yet.")}
+      </div></div>
     </Card>
   );
 }
@@ -722,6 +723,9 @@ export function SpStructureBoard({ data, error, loading, updatedAt, theme = "lig
         .sp-root ::-webkit-scrollbar-thumb { background: ${C.line2}; border-radius: 4px }
         .sp-root input::placeholder { color: ${C.mute} }
         .sp-row, .sp-row .sp-stick { background: ${C.card}; transition: background .12s }
+        .sp-guide { container-type: inline-size }
+        .sp-guide-grid { display: grid; gap: 10px; grid-auto-rows: 1fr; grid-template-columns: minmax(0,1fr) }
+        @container (min-width: 780px) { .sp-guide-grid { grid-template-columns: repeat(3,minmax(0,1fr)) } }
         .sp-row { content-visibility: auto; contain-intrinsic-size: auto 49px }
         .sp-row:hover, .sp-row:hover .sp-stick { background: ${C.hov} }
       `}</style>
