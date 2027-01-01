@@ -17,7 +17,7 @@ const Calendar = () => (
  *   tile = the picture in the list, face = the one on the closed button,
  *   tag = the small mark beside the closed button's text, line = rule below the row.
  */
-function Picker({ label, value, options, onChange, className = "" }) {
+export function Picker({ label, value, options, onChange, className = "" }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const root = useRef(null);

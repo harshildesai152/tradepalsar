@@ -1,7 +1,7 @@
 "use client";
 
 import React, { memo, useEffect, useRef, useState } from 'react';
-import { expiryText } from '../utils/buildupEngine';
+import { ExpiryBox } from './ExpiryBox';
 import { IndexCards } from './IndexCards';
 import './top.css';
 
@@ -23,19 +23,7 @@ export const ChainTools = memo(function ChainTools({ exp, expiries, onSelectExpi
           <b>Back to {live ? 'live' : 'latest'}</b>
         </button>
       )}
-      <label className="bd-exp">
-        <span>Expiry</span>
-        <select aria-label="Expiry" value={exp} onChange={(e) => onSelectExpiry(e.target.value)}>
-          {expiries.map((e) => (
-            <option key={e} value={e}>
-              {expiryText(e)}
-            </option>
-          ))}
-        </select>
-        <svg viewBox="0 0 12 12" aria-hidden="true">
-          <path d="m2.5 4.5 3.5 3.5 3.5-3.5" />
-        </svg>
-      </label>
+      <ExpiryBox value={exp} expiries={expiries} onChange={onSelectExpiry} />
     </>
   );
 });

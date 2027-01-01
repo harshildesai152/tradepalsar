@@ -1,0 +1,35 @@
+/* The expiry box and its list (ExpiryBox.js), in the first card and in the bar. */
+.bd-exp{position:relative;flex:none}
+.bd-exp.open{z-index:30}
+.panel.bw:has(.bd-exp.open){position:relative;z-index:5} /* the list may reach over the next card */
+.bd-exp .pk-btn{display:flex;align-items:center;gap:8px;height:38px;padding:0 10px 0 11px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-size:13.5px;white-space:nowrap;cursor:pointer;box-shadow:0 1px 2px rgba(15,23,42,.05);transition:border-color .15s,box-shadow .15s}
+.bd-exp .pk-btn:hover{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+.bd-exp .pk-btn:focus-visible,.bd-exp.open .pk-btn{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px rgba(var(--acc-rgb),.14)}
+.bd-exp .pk-cal{width:16px;height:16px;fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.bd-exp .pk-lbl{color:var(--muted);font-size:13px}
+.bd-exp .pk-now{font-weight:650;letter-spacing:-.005em;font-variant-numeric:tabular-nums}
+.bd-exp .pk-arrow{display:grid;margin-left:2px;color:var(--muted);transition:transform .18s,color .18s}
+.bd-exp.open .pk-arrow{color:var(--accent);transform:rotate(180deg)}
+.bd-exp .pk-list{position:absolute;top:calc(100% + 8px);right:0;width:min(296px,calc(100vw - 32px));max-height:min(380px,60vh);margin:0;padding:6px;overflow-y:auto;list-style:none;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:0 22px 48px -16px rgba(15,23,42,.34),0 4px 12px -4px rgba(15,23,42,.14);scroll-margin:16px;transform-origin:top right;animation:bd-exp-in .15s ease-out}
+@keyframes bd-exp-in{from{opacity:0;transform:translateY(-5px) scale(.98)}}
+.bd-exp .pk-row{display:flex;align-items:center;gap:12px;padding:7px 10px 7px 8px;border-radius:10px;cursor:pointer}
+.bd-exp .pk-row+.pk-row{margin-top:2px}
+.bd-exp .pk-row.at{background:rgba(var(--ink-rgb),.05)}
+.bd-exp .pk-row.on{background:rgba(var(--acc-rgb),.08)}
+.bd-exp .pk-row.on.at{background:rgba(var(--acc-rgb),.13)}
+/* a day as a calendar leaf */
+.bd-exp .pk-day{flex:none;display:block;width:40px;height:42px;overflow:hidden;border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line));border-radius:9px;background:var(--surface);text-align:center}
+.bd-exp .pk-day i{display:block;background:color-mix(in srgb,var(--accent) 14%,var(--surface));color:color-mix(in srgb,var(--accent) 85%,var(--ink));font-size:10.5px;font-style:normal;font-weight:650;line-height:15px}
+.bd-exp .pk-day b{display:block;font-size:16px;font-weight:700;line-height:25px;letter-spacing:-.02em}
+.bd-exp .pk-row.on .pk-day i{background:var(--accent);color:var(--on-solid)}
+.bd-exp .pk-txt{flex:1;min-width:0}
+.bd-exp .pk-txt b{display:block;font-size:14px;font-weight:650;line-height:20px;white-space:nowrap}
+.bd-exp .pk-txt small{display:block;color:var(--muted);font-size:12.5px;line-height:16px}
+.bd-exp .pk-note{flex:none;color:var(--muted);font-size:12.5px;font-weight:550;white-space:nowrap}
+.bd-exp .pk-tick{flex:none;color:var(--accent);visibility:hidden}
+.bd-exp .pk-row.on .pk-tick{visibility:visible}
+@media (prefers-reduced-motion:reduce){.bd-exp .pk-list{animation:none}}
+@container (max-width:520px){
+  .bd-exp .pk-lbl{display:none}
+  .bd-exp .pk-btn{gap:7px;padding:0 8px 0 10px;font-size:13px}
+}

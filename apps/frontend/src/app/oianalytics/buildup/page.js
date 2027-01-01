@@ -119,7 +119,7 @@ export default function OIBuildupIntraday() {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       const el = document.activeElement;
       // Fields and the scrollable grid use the arrows themselves.
-      if (/INPUT|SELECT|TEXTAREA/.test(el?.tagName) || el?.closest?.(".hm")) return;
+      if (/INPUT|SELECT|TEXTAREA/.test(el?.tagName) || el?.closest?.(".hm, [role=combobox]")) return;
       setS((prev) => {
         const next = clamp((prev.t ?? last) + (e.key === "ArrowLeft" ? -1 : 1), 0, last);
         return { ...prev, t: next >= last ? null : next };
