@@ -31,7 +31,6 @@ const CSS = `
 .rgx .rg-axis span{position:absolute;top:0;white-space:nowrap;transform:translateX(-50%)}
 .rgx .rg-axis span.s{transform:none}
 .rgx .rg-axis span.e{transform:translateX(-100%)}
-.rgx .rg-note{font-size:12px;color:var(--muted);margin-top:4px}
 @media(max-width:1100px){.rgx .rg-main{font-size:0}}
 @media(max-width:600px){.rgx .rg-axis span.ev{display:none}.rgx .rg-strip{gap:2px}.rgx .rg-slots{display:none}.rgx .rg-main{height:22px;border-radius:4px}}
 `;
@@ -227,10 +226,6 @@ export const RegimeSection = memo(function RegimeSection({ D, t, setTime, showTi
         <span className="e" style={{ left: '100%' }}>
           {endTm}
         </span>
-      </div>
-      <div className="rg-note">
-        Each block is 15 minutes, coloured by the regime seen most often in it. The small marks under it are its 3-minute
-        readings; click a block or a mark to view that time.
       </div>
     </section>
   );

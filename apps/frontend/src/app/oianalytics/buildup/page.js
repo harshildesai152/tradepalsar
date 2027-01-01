@@ -248,13 +248,6 @@ export default function OIBuildupIntraday() {
           />
           <TrendsGrid D={D} t={t} />
           <RegimeSection D={D} t={t} setTime={setTime} showTip={showTip} hideTip={hideTip} />
-
-          <p className="foot">
-            Open interest is two-sided: a rise can be fresh writing or fresh
-            buying. Regimes combine the change in OI with the change in price
-            and are inference, not confirmed intent. Values are in K (thousand),
-            L (lakh) and Cr (crore).
-          </p>
         </div>
         )}
       </main>
