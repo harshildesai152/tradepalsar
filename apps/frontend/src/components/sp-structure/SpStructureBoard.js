@@ -455,7 +455,8 @@ const Table = memo(function Table({ rows, tf, setTf, tcols, regular, follow, liv
   const both = useContext(ShowCtx) === "Both"; // two numbers per cell need wider columns
   const CW = both ? 96 : 74;
   useEffect(() => { if (regular && follow && box.current) box.current.scrollLeft = Math.max(0, SLOTS.indexOf(liveSlot) * CW - 280); }, [regular, follow, liveSlot]);
-  const cols = `46px ${regular ? "170px" : "minmax(170px,1.3fr)"} ${showSector ? "minmax(126px,1fr) " : ""}repeat(${tcols.length},${regular ? CW + "px" : both ? "minmax(96px,1fr)" : "minmax(78px,1fr)"}) 84px 56px`;
+  // Regular: the sector column takes the spare width; without it (one sector picked) the stock and time columns share it
+  const cols = `46px ${regular && showSector ? "170px" : "minmax(170px,1.3fr)"} ${showSector ? "minmax(126px,1fr) " : ""}repeat(${tcols.length},${regular ? (showSector ? CW + "px" : `minmax(${CW}px,1fr)`) : both ? "minmax(96px,1fr)" : "minmax(78px,1fr)"}) 84px 56px`;
   const stick = (left) => (regular ? { position: "sticky", left, background: C.soft2, zIndex: 2 } : {});
   const minW = regular ? 46 + 170 + (showSector ? 126 : 0) + tcols.length * CW + 84 + 56 + 24 : 900;
   return (
